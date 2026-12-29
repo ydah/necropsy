@@ -189,9 +189,25 @@ module Necropsy
               end
               if (arity = PROTOCOL_ARITIES[message])
                 metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] }
+              elsif message == 'each' && site.metadata['arguments']
+                metadata['arguments'] = iteration_arguments(site)
               end
             end
           )
+        end
+
+        def iteration_arguments(site)
+          arguments = site.metadata.fetch('arguments')
+          case site.message
+          when 'entries', 'reverse_each', 'to_a'
+            arguments
+          when 'each_entry', 'each_with_index', 'to_h'
+            return arguments unless arguments['complete'] && arguments['keywords']&.any?
+
+            arguments.merge('positional_count' => arguments.fetch('positional_count') + 1, 'keywords' => [])
+          else
+            { 'complete' => true, 'positional_count' => 0, 'keywords' => [] }
+          end
         end
 
         def protocol_receiver(site, receiver)
@@ -225,7 +241,7 @@ module Necropsy
         end
 
         def enumerable_protocol?(site)
-          return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
+          return false if site.metadata['empty_iteration'] || !RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
           site.metadata['enumerator_consumed'] || site.metadata['enumerator_consumption_unknown'] ||
             site.metadata['enumerator_escaped'] || !RubyProtocols.deferred_enumerator?(site)

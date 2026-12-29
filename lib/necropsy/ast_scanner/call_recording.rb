@@ -3,6 +3,7 @@
 module Necropsy
   class AstScanner
     ENUMERATOR_READS = (RubyProtocols::ENUMERABLE_MESSAGES | %w[each next next_values peek peek_values with_index with_object]).freeze
+    ITERATION_LIMITS = %w[cycle drop each_cons each_slice first max max_by min min_by take].to_set.freeze
 
     private
 
@@ -88,6 +89,12 @@ module Necropsy
     def record_enumerator(node, context, site, receiver_fact)
       flow = context.flow_result
       receiver = receiver_fact&.origin == 'call_result' ? receiver_fact : node.receiver
+      if ITERATION_LIMITS.include?(site.message)
+        count = arguments(node)[site.metadata['dynamic_dispatch'] ? 1 : 0]
+        if count.is_a?(Prism::IntegerNode) && (count.value.negative? || (count.value.zero? && site.message != 'drop'))
+          site.metadata['empty_iteration'] = true
+        end
+      end
       deferred = RubyProtocols.deferred_enumerator?(site)
       if deferred && !site.metadata['finite_dynamic_dispatch']
         result = flow&.fact_for(node)
@@ -96,22 +103,12 @@ module Necropsy
         (@enumerator_sources ||= {}.compare_by_identity)[key] = [site, receiver, bounded_flow]
         record_value_escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
       end
-      return unless enumerator_reader?(site, node)
-
       if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode)
         captured = node.receiver.is_a?(Prism::LocalVariableReadNode) && node.receiver.depth.positive?
         (@enumerator_reads ||= []) << [receiver, site, captured]
       elsif !deferred && !receiver_fact && receiver.is_a?(Prism::LocalVariableReadNode) && flow&.issues&.include?('step_budget')
         (@unresolved_enumerator_reads ||= {}.compare_by_identity)[flow] = true
       end
-    end
-
-    def enumerator_reader?(site, node)
-      if %w[first take min max min_by max_by].include?(site.message)
-        count = node.arguments&.arguments&.first
-        return false if count.is_a?(Prism::IntegerNode) && count.value.zero?
-      end
-      true
     end
 
     def link_enumerator_reads
@@ -126,7 +123,7 @@ module Necropsy
 
         uncertain = captured || @open_enumerators&.[](fact) || @escaped_values&.[](fact)
         reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
-        mark_enumerator_chain(fact, 'enumerator_consumed') unless RubyProtocols.deferred_enumerator?(reader)
+        mark_enumerator_chain(fact, 'enumerator_consumed') unless reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
       end
       @escaped_values&.each_key { |key| mark_enumerator_chain(key, 'enumerator_escaped') } if @enumerator_sources
       @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = @escaped_values = nil
@@ -134,7 +131,7 @@ module Necropsy
 
     def mark_enumerator_chain(key, flag)
       source, previous = @enumerator_sources[key]
-      while source && !source.metadata[flag]
+      while source && !source.metadata[flag] && !source.metadata['empty_iteration']
         source.metadata[flag] = true
         source, previous = @enumerator_sources[previous]
       end

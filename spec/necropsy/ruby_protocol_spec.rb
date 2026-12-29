@@ -173,6 +173,79 @@ RSpec.describe 'Ruby protocol dispatch' do
     expect(report.findings.select(&:actionable?).map { |f| f.node.symbol_id }).to include('Unrelated#each')
   end
 
+  it 'skips iteration for literal empty limits and retains drop(0) and positive counts' do
+    report = analyze(<<~RUBY)
+      class Bag
+        include Enumerable
+        def each = yield(1)
+      end
+      bag = Bag.new
+      bag.take(0)
+      bag.first(0)
+      bag.send(:first, 0)
+      bag.cycle(0) { |i| i }
+      bag.min(0)
+      bag.max(0)
+      bag.min_by(0) { |i| i }
+      bag.max_by(0) { |i| i }
+      bag.map.take(0)
+      bag.map.min_by(0).first
+      bag.drop(0)
+      bag.first(1)
+    RUBY
+
+    expect(protocol_sites(report, 'each').map { |site| site.metadata['implicit_from'] }).to contain_exactly('drop', 'first')
+  end
+
+  it 'does not confuse an empty result with a missing receiver on a zero-length read' do
+    report = analyze(<<~RUBY)
+      class Bag
+        include Enumerable
+        def each = yield(1)
+      end
+      class Other
+        def first(n) = n
+      end
+      Other.new
+      Bag.new.map.first(0)
+    RUBY
+
+    expect(runtime_methods(report)).not_to include('Other#first', 'Bag#each')
+  end
+
+  it 'passes the right number of arguments to each when resolving the protocol' do
+    report = analyze(<<~RUBY)
+      class NeedsOne
+        include Enumerable
+        def each(id) = yield(id)
+      end
+      NeedsOne.new.map { |i| i }
+      NeedsOne.new.each_with_object([]) { |value, array| array << value }
+      NeedsOne.new.to_a
+    RUBY
+
+    expect(runtime_methods(report)).not_to include('NeedsOne#each')
+    expect(protocol_sites(report, 'each').map { |site| site.metadata.dig('arguments', 'positional_count') }).to eq([0, 0, 0])
+  end
+
+  {
+    'to_a(1)' => 'id', 'to_h(1)' => 'id', 'entries(id: 1)' => 'id:',
+    'each_with_index(1).to_a' => 'id', 'reverse_each(id: 1) { |v| v }' => 'id:',
+    'send(:each_entry, id: 1) { |v| v }' => 'options'
+  }.each do |operation, signature|
+    it "forwards arguments from #{operation} to each" do
+      report = analyze(<<~RUBY)
+        class Items
+          include Enumerable
+          def each(#{signature}) = yield([:id, 1])
+        end
+        Items.new.#{operation}
+      RUBY
+
+      expect(runtime_methods(report)).to include('Items#each')
+    end
+  end
+
   it 'keeps literal Array and Hash receivers out of unrelated classes and subclasses' do
     report = analyze(<<~RUBY)
       class Other
