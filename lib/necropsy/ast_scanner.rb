@@ -143,7 +143,7 @@ module Necropsy
     def initialize(project:, files:, source_domains: nil, scope_diagnostics: {})
       @project = project
       @files = files
-      @definition_macro_overrides = Set.new
+      @definition_macro_overrides = {}
       @lifecycle_declarations = []
       @state = ScanState.new(
         nodes: [],

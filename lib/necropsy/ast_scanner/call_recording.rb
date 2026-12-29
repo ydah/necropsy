@@ -154,7 +154,7 @@ module Necropsy
     end
 
     def class_constructor?(expression, receiver, context)
-      return false if definition_macro_overridden?(context, :new, 'Class')
+      return false if definition_macro_override(context, :new, 'Class')
       return true if receiver[:name] == 'Class'
       return false unless constant_name(expression) == 'Class'
 

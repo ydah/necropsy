@@ -4,8 +4,8 @@ module Necropsy
   class AstScanner
     private
 
-    def definition_macro_overridden?(context, name, owner = context.owner)
-      @definition_macro_overrides.include?([context.relative_file, owner, name])
+    def definition_macro_override(context, name, owner = context.owner)
+      @definition_macro_overrides[[context.relative_file, owner, name]]
     end
 
     def visit_definition_loop(node, context)
@@ -37,7 +37,7 @@ module Necropsy
       kind = elements.first.is_a?(Prism::SymbolNode) ? :symbol_set : :string_set
       nested = context.dup
       nested.static_ancestry = false
-      if !context.singleton_scope && definition_macro_overridden?(context, call.name)
+      if !context.singleton_scope && definition_macro_override(context, call.name)
         fact = ValueFact.new(kind: kind, values: elements.map(&:unescaped), origin: :literal)
         nested.flow_result = FlowResult.new(value_facts: selectors.transform_values { fact })
         visit_ordinary_call(call, nested)

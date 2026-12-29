@@ -286,6 +286,36 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  %w[include prepend extend].each do |macro|
+    it "uses explicit super arguments when an overridden #{macro} is invoked" do
+      receiver = macro == 'extend' ? 'Host' : 'Host.new'
+      source = <<~RUBY
+        module Feature
+          def run = helper
+          def helper = :used
+        end
+        module Ignored
+          def run = :unused
+        end
+        class Host
+          def self.#{macro}(*mods) = super(Feature)
+          #{macro} Ignored
+        end
+        class Inactive
+          def self.#{macro}(*mods) = super(Feature)
+        end
+        #{receiver}.run
+      RUBY
+      expect(Module.new.module_eval(source)).to eq(:used)
+      report = analyze('bin/run.rb' => source)
+      key = { 'include' => :includes, 'prepend' => :prepends, 'extend' => :singleton_includes }.fetch(macro)
+      expect(report.graph.class_info('Host').public_send(key)).to eq(['Feature'])
+      expect(report.graph.class_info('Inactive').public_send(key)).to be_empty
+      expect(findings(report)).to eq('Ignored#run' => :unreachable, "Inactive.#{macro}" => :unreachable)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
   it 'resolves qualified ancestry through namespace aliases for instance and singleton super calls' do
     report = analyze('bin/run.rb' => <<~RUBY)
       module NS

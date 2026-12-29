@@ -24,7 +24,7 @@ module Necropsy
       %i[
         accessor_names add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
         ancestry_candidates constant_candidates constant_fact_for constant_name
-        convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_overridden? delegated_method_name handled_call
+        convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_override delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
         literal_argument literal_name? literal_value method_kind_and_separator project record_delegate_target
         record_delegated_message
@@ -44,14 +44,15 @@ module Necropsy
         owner = local ? context.owner : class_object_owner(node.receiver, context)
         singleton_scope = local && context.singleton_scope
         class_receiver = !local || (!singleton_scope && context.current_kind != :instance_method)
-        return if owner && class_receiver && definition_macro_overridden?(context, node.name, owner)
+        forwarded = definition_macro_override(context, node.name, owner) if owner && class_receiver
+        return if forwarded && forwarded.empty?
 
-        defer_lifecycle_callbacks(node.name, node, context, arguments(node))
+        defer_lifecycle_callbacks(node.name, node, context, arguments(node)) unless forwarded
         return unless owner || context.owner
 
         unless owner && context.static_ancestry
           owner ||= context.owner
-          constants = arguments(node).filter_map { |argument| constant_name(argument) }
+          constants = forwarded&.flatten || arguments(node).filter_map { |argument| constant_name(argument) }
           class_record(owner)[:dynamic] = true
           record_semantic_blocker(
             :dynamic_ancestry,
@@ -66,11 +67,13 @@ module Necropsy
         end
 
         data = class_record(owner)
+        key = module_relation_key(node.name, singleton_scope)
+        if forwarded
+          forwarded.each { |group| record_module_relation(data, key, group.dup, node.name, context) }
+          return
+        end
         if context.owner && node.name == :extend && arguments(node).any?(Prism::SelfNode)
-          group = [context.owner]
-          data[:extends] << group
-          data[:singleton_includes] << group
-          (data[:test_module_relations] ||= {}.compare_by_identity)[group] = true if context.test
+          record_module_relation(data, key, [context.owner], node.name, context)
         end
 
         dynamic_arguments = arguments(node).reject do |argument|
@@ -88,15 +91,16 @@ module Necropsy
           )
         end
 
-        key = module_relation_key(node.name, singleton_scope)
         arguments(node).reverse_each do |argument|
           candidates = ancestry_candidates(argument, context.lexical_nesting, context.flow_result)
-          next if candidates.empty?
-
-          data[key] << candidates
-          (data[:test_module_relations] ||= {}.compare_by_identity)[candidates] = true if context.test
-          data[:extends] << candidates if key == :singleton_includes && node.name == :extend
+          record_module_relation(data, key, candidates, node.name, context) unless candidates.empty?
         end
+      end
+
+      def record_module_relation(data, key, group, name, context)
+        data[key] << group
+        (data[:test_module_relations] ||= {}.compare_by_identity)[group] = true if context.test
+        data[:extends] << group if name == :extend
       end
 
       def class_object_owner(receiver, context)
@@ -264,7 +268,7 @@ module Necropsy
       def handle_node_pattern(node, context)
         return false unless context.owner && !context.singleton_scope && context.current_caller_id == context.root_id
         return false unless node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
-        return false if definition_macro_overridden?(context, node.name)
+        return false if definition_macro_override(context, node.name)
 
         args = arguments(node)
         return false unless args.length == 2 || (args.length == 3 && args.last.is_a?(Prism::KeywordHashNode))
@@ -533,7 +537,7 @@ module Necropsy
 
         owner = local ? context.owner : class_object_owner(node.receiver, context)
         return false unless owner
-        return false if !(local && context.singleton_scope) && definition_macro_overridden?(context, node.name, owner)
+        return false if !(local && context.singleton_scope) && definition_macro_override(context, node.name, owner)
 
         names, complete = accessor_names(node)
         unless complete

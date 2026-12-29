@@ -117,7 +117,7 @@ module Necropsy
       )
       if kind == :singleton_method && context.static_ancestry && context.current_caller_id == context.root_id &&
          (DEFINITION_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
-        @definition_macro_overrides << [context.relative_file, owner, node.name]
+        @definition_macro_overrides[[context.relative_file, owner, node.name]] = []
       end
       method_signatures[definition.graph_id] = method_signature(node.parameters)
       record_module_function_copy(node, context, definition) if kind == :instance_method && context.module_function
@@ -415,6 +415,11 @@ module Necropsy
       if node.is_a?(Prism::SuperNode)
         args = arguments(node)
         defer_lifecycle_callbacks(origin, node, context, args) if lifecycle
+        if MODULE_RELATION_MACROS.include?(origin) && args.all? { |arg| constant_name(arg) }
+          groups = args.reverse.map { |arg| ancestry_candidates(arg, context.lexical_nesting, context.flow_result) }
+          definition_macro_override(context, origin)&.concat(groups)
+          return
+        end
         return if args.all? { |arg| constant_name(arg) || arg.is_a?(Prism::SelfNode) || literal_name?(arg) }
       end
       @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
