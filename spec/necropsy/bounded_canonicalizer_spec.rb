@@ -63,6 +63,18 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
     expect(described_class.dump(nested, max_depth: depth)).to eq(expected)
   end
 
+  it 'distinguishes nested records that expose the same object_id field' do
+    fields = Module.new { attr_reader :object_id }
+    record = Class.new(Hash) { include fields }
+    parent = record.new
+    parent[:child] = record.new.merge(id: 42)
+
+    expect(described_class.validate!(parent)).to be_nil
+    expect(described_class.dump(parent)).to include('["integer","42"]')
+    parent[:child][:parent] = parent
+    expect { described_class.validate!(parent) }.to raise_error(described_class::CycleError)
+  end
+
   it 'counts both the encoded hash pairs and their copies in the output toward the byte budget' do
     pair = '[["nil"],["boolean",true]]'
     expected = %(["hash",[#{pair}]])
@@ -96,6 +108,22 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
   end
 
   describe '.validate!' do
+    it 'counts strings, symbols and binary values at their exact encoded boundary' do
+      values = ['plain', :plain, :名前, 'あ', "\xFE".b, "\xFE".dup.force_encoding(Encoding::UTF_8), -12, 2**96, false, true]
+      bytes = described_class.dump(values).bytesize
+
+      expect(described_class.validate!(values, max_total_bytes: bytes)).to be_nil
+      expect { described_class.validate!(values, max_total_bytes: bytes - 1) }.to raise_error(described_class::LimitError)
+    end
+
+    it 'honors custom string conversion when checking byte limits' do
+      value = String.new('a')
+      def value.unpack1(_format) = 'ab' * 30
+
+      expect { described_class.dump(value, max_total_bytes: 32) }.to raise_error(described_class::LimitError)
+      expect { described_class.validate!(value, max_total_bytes: 32) }.to raise_error(described_class::LimitError)
+    end
+
     it 'charges nested hash copies and the transcoded string at the same byte boundary as dump' do
       latin1 = "\xE9".dup.force_encoding(Encoding::ISO_8859_1)
       payload = { nil => { true => latin1 } }

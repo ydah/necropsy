@@ -53,7 +53,7 @@ module Necropsy
     private
 
     def reset_state
-      @active_containers = {}
+      @active_containers = {}.compare_by_identity
       @items = 0
       @written_bytes = 0
     end
@@ -75,11 +75,12 @@ module Necropsy
       case value
       when Hash then start_hash(stack, value, depth, output)
       when Array then start_array(stack, value, depth, output)
-      when Symbol then append(output, encoded_string('symbol', value.to_s))
-      when String then append(output, encoded_string('string', value))
-      when Integer then append(output, %(["integer",#{json_string(value.to_s)}]))
+      when Symbol then append_string(output, 'symbol', value.name)
+      when String then append_string(output, 'string', value)
+      when Integer then append(output, %(["integer","#{value}"]))
       when Float then append(output, %(["float",#{json_string(canonical_float(value))}]))
-      when true, false then append(output, %(["boolean",#{value}]))
+      when true then append(output, '["boolean",true]')
+      when false then append(output, '["boolean",false]')
       when nil then append(output, '["nil"]')
       else start_object(stack, value, depth, output)
       end
@@ -205,12 +206,12 @@ module Necropsy
       append(output, bytes)
     end
 
-    def encoded_string(type, value)
+    def append_string(output, type, value)
       check_scalar_size!(value)
       normalized = value.encoding == Encoding::UTF_8 ? value : value.encode(Encoding::UTF_8)
-      %(["#{type}",["UTF-8","#{normalized.unpack1('H*')}"]])
+      append(output, %(["#{type}",["UTF-8","#{normalized.unpack1('H*')}"]]))
     rescue EncodingError
-      %(["#{type}",[#{json_string(value.encoding.name)},"#{value.unpack1('H*')}"]])
+      append(output, %(["#{type}",[#{json_string(value.encoding.name)},"#{value.unpack1('H*')}"]]))
     end
 
     def canonical_float(value)
@@ -235,14 +236,13 @@ module Necropsy
     end
 
     def enter_container!(value)
-      object_id = value.object_id
-      raise CycleError, "Canonical payload contains a cycle at #{value.class}" if @active_containers.key?(object_id)
+      raise CycleError, "Canonical payload contains a cycle at #{value.class}" if @active_containers.key?(value)
 
-      @active_containers[object_id] = true
+      @active_containers[value] = true
     end
 
     def leave_container(value)
-      @active_containers.delete(value.object_id)
+      @active_containers.delete(value)
     end
 
     def check_scalar_size!(value)
@@ -288,6 +288,15 @@ module Necropsy
         pair_bytes = payload_bytes - @hash_byte_starts.pop - HASH_OPEN.bytesize
         @copied_bytes += pair_bytes
         @written_bytes += pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
+        raise_byte_limit! if @written_bytes > @max_total_bytes
+      end
+
+      def append_string(_output, type, value)
+        return super unless value.instance_of?(String) && value.singleton_methods.empty?
+        return super unless value.encoding == Encoding::UTF_8 || (value.encoding == Encoding::US_ASCII && value.ascii_only?)
+
+        check_scalar_size!(value)
+        @written_bytes += '["",["UTF-8",""]]'.bytesize + type.bytesize + (2 * value.bytesize)
         raise_byte_limit! if @written_bytes > @max_total_bytes
       end
 
