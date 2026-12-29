@@ -13,14 +13,14 @@ module Necropsy
         return { kind: :implicit, name: context.owner, candidates: [context.owner].compact } unless receiver
         return { kind: :self, name: context.owner, candidates: [context.owner].compact } if receiver.is_a?(Prism::SelfNode)
 
-        constant = constant_name(receiver)
+        constant = receiver_constant_name(receiver, context)
         if constant
           candidates = constant_candidates(constant, context.lexical_nesting)
           return { kind: :constant, name: resolve_candidate_group(candidates), candidates: candidates }
         end
 
         if receiver.is_a?(Prism::CallNode) && receiver.name == :new
-          receiver_constant = constant_name(receiver.receiver)
+          receiver_constant = receiver_constant_name(receiver.receiver, context)
           if receiver_constant
             candidates = constant_candidates(receiver_constant, context.lexical_nesting)
             return { kind: :instance, name: resolve_candidate_group(candidates), candidates: candidates }
@@ -258,6 +258,14 @@ module Necropsy
       end
 
       private
+
+      def receiver_constant_name(expression, context)
+        name = constant_name(expression)
+        return unless name
+        return if context.flow_result&.fact_for(expression).equal?(UNKNOWN_CONSTANT_FACT)
+
+        name
+      end
 
       def class_data
         @state.class_data

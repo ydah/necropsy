@@ -219,6 +219,27 @@ RSpec.describe Necropsy::FlowInterpreter do
     )
   end
 
+  it 'isolates standalone constant writes and preserves initial facts on each analysis' do
+    source = Prism.parse('VALUE = :updated; VALUE').value
+    initial_fact = Necropsy::ValueFact.new(kind: :symbol_set, values: ['initial'])
+    facts = { VALUE: initial_fact }
+    resolver = ->(name) { name }
+
+    interpreter = described_class.new(constant_resolver: resolver, constant_facts: facts)
+    written = interpreter.analyze(source.statements)
+    reset = interpreter.analyze(source.statements.body.last)
+    read_only = described_class.new(
+      constant_resolver: resolver, constant_facts: facts, allow_constant_writes: false
+    ).analyze(source.statements)
+
+    expect(written.return_fact.values).to eq(['updated'])
+    expect(written.constant_facts.fetch('VALUE').values).to eq(['updated'])
+    expect(reset.return_fact).to eq(initial_fact)
+    expect(read_only.return_fact).to eq(initial_fact)
+    expect(read_only.constant_facts).to eq('VALUE' => initial_fact)
+    expect(facts).to eq(VALUE: initial_fact)
+  end
+
   it 'resolves finite literal registry lookups to the stored value fact' do
     source = Prism.parse('registry = { fast: Service.new }; registry[:fast].call').value
     result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
@@ -545,6 +566,131 @@ RSpec.describe 'FLOW01 receiver integration' do
 
       expect(callable_site.metadata.dig('receiver_value_fact', 'kind')).not_to eq('instance_types')
       expect(graph.method_lookup(callable_site)).to be_unknown
+    end
+  end
+
+  it 'selects the nearest lexical alias and respects an absolute alias' do
+    source = <<~RUBY
+      class RootHandler; end
+      class OuterHandler; end
+      class InnerHandler; end
+      TARGET = RootHandler
+
+      module Outer
+        TARGET = OuterHandler
+
+        class Inner
+          TARGET = InnerHandler
+
+          def dispatch
+            TARGET.instance_method(:run)
+            ::TARGET.instance_method(:run)
+            Outer::TARGET.instance_method(:run)
+          end
+        end
+
+        class Sibling
+          def dispatch
+            TARGET.instance_method(:run)
+          end
+        end
+      end
+
+      class Outer::Qualified
+        def dispatch
+          TARGET.instance_method(:run)
+        end
+      end
+    RUBY
+
+    with_project(files: { 'app/aliases.rb' => source }, config: { cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      resolve = lambda do |owner|
+        caller = scan.nodes.find { |node| node.symbol_id == "#{owner}#dispatch" }
+        scan.call_sites.select { |site| site.caller_id == caller.graph_id && site.message == 'run' }.map(&:receiver_name)
+      end
+
+      expect(resolve.call('Outer::Inner')).to eq(%w[InnerHandler RootHandler OuterHandler])
+      expect(resolve.call('Outer::Sibling')).to eq(['OuterHandler'])
+      expect(resolve.call('Outer::Qualified')).to eq(['RootHandler'])
+    end
+  end
+
+  it 'lets an inner class mask an outer constant alias' do
+    source = <<~RUBY
+      class Handler; end
+      module Outer
+        TARGET = Handler
+
+        class Inner
+          class TARGET; end
+
+          def dispatch
+            TARGET.instance_method(:run)
+          end
+        end
+      end
+    RUBY
+
+    with_project(files: { 'app/class_mask.rb' => source }, config: { cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      site = scan.call_sites.find { |call| call.message == 'run' }
+
+      expect(site.receiver_name).to eq('Outer::Inner::TARGET')
+    end
+  end
+
+  it 'keeps named Data and Struct classes available through constant aliases' do
+    source = <<~RUBY
+      module Records
+        Event = Data.define(:id)
+        User = Struct.new(:name)
+        ENTRY = Event
+        CLIENT = User
+        class Reader
+          def read
+            ENTRY.instance_method(:id)
+            CLIENT.instance_method(:name)
+          end
+        end
+      end
+    RUBY
+
+    with_project(files: { 'lib/records.rb' => source }) do |root|
+      scan = scan_project(root)
+      sites = scan.call_sites.select(&:unbound_reference?)
+      expect(sites.map(&:receiver_name)).to eq(%w[Records::Event Records::User])
+    end
+  end
+
+  it 'does not fall through to an outer registry when an inner value is ambiguous or unknown' do
+    source = <<~RUBY
+      class Handler; end
+      REGISTRY = { fast: Handler.new }
+      class Ambiguous
+        REGISTRY = { fast: Handler.new }
+        REGISTRY = {}
+
+        def dispatch
+          REGISTRY.fetch(:fast).call
+        end
+      end
+
+      class Runtime
+        REGISTRY = build_registry
+
+        def dispatch
+          REGISTRY.fetch(:fast).call
+        end
+      end
+    RUBY
+
+    with_project(files: { 'app/runtime_registry.rb' => source }, config: { cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      sites = scan.call_sites.select { |site| site.message == 'call' }
+
+      expect(sites.size).to eq(2)
+      expect(sites.map { |site| site.metadata['receiver_value_fact'] }).to eq([nil, nil])
     end
   end
 

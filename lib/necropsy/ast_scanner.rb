@@ -53,7 +53,6 @@ module Necropsy
     :method_signatures,
     :semantic_blockers,
     :constant_facts,
-    :ambiguous_constant_facts,
     :source_domains,
     :scope_diagnostics,
     :factory_methods,
@@ -64,6 +63,8 @@ module Necropsy
     extend Forwardable
 
     CallTraversal = Data.define(:receiver, :arguments, :block)
+    UNKNOWN_CONSTANT_FACT = ValueFact.unknown(:unresolved_constant)
+    private_constant :UNKNOWN_CONSTANT_FACT
     ATTR_MACROS = %i[attr_reader attr_writer attr_accessor].freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
@@ -132,7 +133,6 @@ module Necropsy
         method_signatures: {},
         semantic_blockers: [],
         constant_facts: {},
-        ambiguous_constant_facts: Set.new,
         source_domains: source_domains || files.to_h { |file| [project.relative_path(file), :analyze] },
         scope_diagnostics: scope_diagnostics,
         factory_methods: project.config.factory_methods.to_set(&:to_s),
@@ -176,10 +176,19 @@ module Necropsy
         index_constants(Prism.parse(File.read(file)).value)
       rescue SystemCallError, EncodingError, SystemStackError
         []
-      end
-      writes.each do |node, nesting|
-        fact = flow_result_for(node.value, nesting).return_fact
-        register_constant_fact(qualify_constant(node.name.to_s, nesting.first), fact) if fact.exact
+      end.group_by(&:first)
+      writes.each_key { |name| constant_facts[name] = UNKNOWN_CONSTANT_FACT }
+      writes.each do |name, assignments|
+        constant_facts[name] = assignments.reduce(nil) do |current, (_, value, nesting)|
+          fact = if struct_or_data_definition?(value)
+                   ValueFact.new(kind: :class_object, values: [name], origin: :constant)
+                 else
+                   flow_result_for(value, nesting).return_fact
+                 end
+          break UNKNOWN_CONSTANT_FACT unless fact.exact && (current.nil? || current == fact)
+
+          fact
+        end
       rescue EncodingError, SystemStackError
         next
       end
@@ -188,7 +197,7 @@ module Necropsy
     def flow_result_for(node, nesting)
       FlowInterpreter.new(
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
-        constant_facts: constant_facts_for(nesting),
+        constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         allow_constant_writes: false
       ).analyze(node)
     end
@@ -217,37 +226,19 @@ module Necropsy
         class_record(child_namespace) if child_namespace
         index_constants(node.body, [child_namespace, *nesting].compact.uniq)
       when Prism::ConstantWriteNode
-        [[node, nesting]]
+        name = qualify_constant(node.name.to_s, nesting.first)
+        class_record(name) if struct_or_data_definition?(node.value)
+        [[name, node.value, nesting]]
       else
         []
       end
     end
 
-    def register_constant_fact(name, fact)
-      return if name.nil? || ambiguous_constant_facts.include?(name)
-
-      current = constant_facts[name]
-      if current && current.to_h != fact.to_h
-        constant_facts.delete(name)
-        ambiguous_constant_facts.add(name)
-      else
-        constant_facts[name] = fact
-      end
-    end
-
-    def constant_facts_for(lexical_nesting)
-      lexical_nesting = Array(lexical_nesting).compact
-      constant_facts.each_with_object({}) do |(name, fact), result|
-        next if ambiguous_constant_facts.include?(name)
-
-        result[name] = fact
-        next unless name.include?('::')
-
-        namespace, local_name = name.rpartition('::').values_at(0, 2)
-        visible = lexical_nesting.any? do |scope|
-          scope == namespace || scope.start_with?("#{namespace}::")
-        end
-        result[local_name] ||= fact if visible
+    def constant_fact_for(name, nesting)
+      candidates = constant_candidates(name, nesting)
+      candidate = candidates.find { |key| constant_facts.key?(key) || class_data.key?(key) } || candidates.first
+      constant_facts.fetch(candidate) do
+        ValueFact.new(kind: :class_object, values: [candidate], origin: :constant)
       end
     end
 
@@ -281,6 +272,6 @@ module Necropsy
                    :entrypoint_hints, :file_statuses, :source_errors, :definition_ordinals,
                    :module_function_sources, :deferred_module_functions, :call_site_ordinals,
                    :source_domains, :scope_diagnostics, :method_signatures, :semantic_blockers,
-                   :constant_facts, :ambiguous_constant_facts, :factory_methods, :convention_rules
+                   :constant_facts, :factory_methods, :convention_rules
   end
 end

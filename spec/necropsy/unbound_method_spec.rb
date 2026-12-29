@@ -70,6 +70,29 @@ RSpec.describe 'unbound method references' do
     expect(findings(analyze(source, limit: 1))).to eq('Job.run_job' => :blocked, 'Task.run_job' => :blocked)
   end
 
+  it 'does not fall through an unresolved inner constant to a class of the same name' do
+    source = <<~RUBY
+      class TARGET
+        def run; end
+        def self.work; end
+      end
+      class Job
+        def run; end
+        def self.work; end
+      end
+      class Caller
+        TARGET = [Job].first
+        def self.run
+          TARGET.instance_method(:run).bind_call(Job.new)
+          TARGET.singleton_class.instance_method(:work).bind_call(Job)
+        end
+      end
+    RUBY
+
+    expect(findings(analyze(source))).to be_empty
+    expect(findings(analyze(source, limit: 1))).to include('Job#run' => :blocked, 'Job.work' => :blocked)
+  end
+
   it 'follows aliases of singleton classes and keeps dynamic lookup on their own ancestors' do
     report = analyze(<<~RUBY)
       module Actions

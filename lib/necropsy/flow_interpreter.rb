@@ -10,8 +10,10 @@ module Necropsy
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
 
-    def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true)
+    def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
+                   constant_lookup: nil)
       @constant_resolver = constant_resolver
+      @constant_lookup = constant_lookup
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -97,7 +99,7 @@ module Necropsy
               when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
                 evaluate_interpolated(node)
               when Prism::ConstantReadNode, Prism::ConstantPathNode
-                constant_value(node) || class_object(node)
+                constant_value(node)
               when Prism::ConstantWriteNode
                 assign_constant(node)
               else
@@ -493,16 +495,12 @@ module Necropsy
       )
     end
 
-    def class_object(node)
+    def constant_value(node)
       name = constant_name(node)
       return ValueFact.unknown(:dynamic_constant) unless name
 
-      ValueFact.new(kind: :class_object, values: [@constant_resolver.call(name)], origin: :constant)
-    end
-
-    def constant_value(node)
-      name = constant_name(node)
-      @constant_facts[name] if name && @constant_facts.key?(name)
+      @constant_facts[name] || @constant_lookup&.call(name) ||
+        ValueFact.new(kind: :class_object, values: [@constant_resolver.call(name)], origin: :constant)
     end
 
     def assign_constant(node)
@@ -526,7 +524,7 @@ module Necropsy
         node.name.to_s
       when Prism::ConstantPathNode
         prefix = node.parent ? constant_name(node.parent) : ''
-        [prefix, node.name.to_s].join('::')
+        [prefix, node.name.to_s].join('::') if prefix
       end
     end
 
