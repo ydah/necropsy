@@ -147,6 +147,42 @@ module Necropsy
       end
     end
 
+    def method_name_guard(node)
+      enumeration = node.receiver
+      return unless %i[select filter find_all each].include?(node.name) && arguments(node).empty?
+      return unless enumeration.is_a?(Prism::CallNode) && enumeration.name == :public_instance_methods
+      return if enumeration.receiver || enumeration.block || arguments(enumeration).any?
+
+      block = node.block
+      return unless block.parameters.is_a?(Prism::BlockParametersNode)
+
+      parameters = block.parameters.parameters
+      parameter = parameters&.requireds&.first
+      return unless parameter.is_a?(Prism::RequiredParameterNode) && parameters.compact_child_nodes.one?
+      return unless block.body.is_a?(Prism::StatementsNode) && block.body.body.one?
+
+      condition = block.body.body.first
+      return unless condition.is_a?(Prism::AndNode)
+
+      test = condition.left
+      return unless test.is_a?(Prism::CallNode) && test.name == :start_with? && !test.block
+      return unless test.receiver.is_a?(Prism::LocalVariableReadNode) && test.receiver.name == parameter.name
+
+      # The guarded lookup must run before any other expression on the right can reassign the name.
+      lookup = condition.right
+      lookup = lookup.receiver while lookup.is_a?(Prism::CallNode) && lookup.receiver.is_a?(Prism::CallNode)
+      return unless lookup.is_a?(Prism::CallNode) && !lookup.receiver && %i[instance_method public_instance_method].include?(lookup.name)
+
+      argument = arguments(lookup).first
+      return unless arguments(lookup).one? && argument.is_a?(Prism::LocalVariableReadNode) && argument.name == parameter.name
+
+      prefixes = arguments(test)
+      return unless prefixes.length.between?(1, FlowInterpreter::MAX_ATOMS)
+      return unless prefixes.all? { |arg| arg.is_a?(Prism::StringNode) && arg.unescaped.ascii_only? && !arg.unescaped.empty? }
+
+      { lookup => prefixes.map(&:unescaped) }.compare_by_identity
+    end
+
     def record_dynamic_unbound_reference(node, context, receivers, messages)
       owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
       return record_uncertainty_at(node, context) if owners.empty?
@@ -154,10 +190,13 @@ module Necropsy
       receiver = receivers.first
       reason = messages.empty? ? 'Unbound method name is computed at runtime' : 'Unbound lookup can use a different method table'
       (messages.empty? ? [nil] : messages).each do |message|
+        details = { 'message' => message, 'method_table_self' => receiver[:method_table_self] }
+        prefixes = context.method_name_guard&.[](node)
+        details['method_name_prefixes'] = prefixes if prefixes
         record_semantic_blocker(
           :dynamic_unbound_method, node, context, reason,
           scope_owner: owners, receiver_kind: receiver.fetch(:kind), suggested_action: :review_receiver_flow,
-          details: { 'message' => message, 'method_table_self' => receiver[:method_table_self] }
+          details: details
         )
       end
     end

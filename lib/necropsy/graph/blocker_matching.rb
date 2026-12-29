@@ -45,7 +45,8 @@ module Necropsy
         blocker.kind, blocker.scope_kind, blocker.scope_value, blocker_scope_match(blocker), blocker.message,
         metadata['receiver_kind'] || metadata[:receiver_kind], metadata['caller_kind'] || metadata[:caller_kind],
         metadata['original_message'] || metadata[:original_message], respond_to_include_private(metadata),
-        metadata.values_at('unbound_reference', 'semantic_operation', 'method_table_self', 'visibilities', 'inherit', 'owner_scope')
+        metadata.values_at('unbound_reference', 'semantic_operation', 'method_table_self', 'visibilities', 'inherit', 'owner_scope'),
+        metadata['method_name_prefixes']
       ]
     end
 
@@ -159,7 +160,6 @@ module Necropsy
       messages = @blockers_by_message.fetch(node.name, [])
       symbols = @exact_blockers_by_scope[:symbol].fetch(node.symbol_id, [])
       candidates = messages + symbols
-      # These two indexes previously shared a bucket, so keep their insertion order.
       candidates.sort_by! { |blocker| @message_blocker_order.fetch(blocker) } if messages.any? && symbols.any?
       candidates.concat(exact_scope_blocker_candidates(node))
       candidates.concat(unmessaged_owner_blocker_candidates(node))
@@ -222,6 +222,7 @@ module Necropsy
         metadata['caller_kind'] || metadata[:caller_kind],
         metadata['receiver_kind'] || metadata[:receiver_kind],
         metadata['method_table_self'],
+        metadata['method_name_prefixes'] && canonical_key_value(metadata['method_name_prefixes']),
         metadata['original_message'] || metadata[:original_message],
         metadata['call_site_id'] || metadata[:call_site_id],
         metadata['producer'] || metadata[:producer],
@@ -317,6 +318,13 @@ module Necropsy
       return true if blocker.scope_kind.to_sym == :symbol
       if blocker.scope_kind.to_sym == :message && blocker_scope_match(blocker) == :glob
         return scope_patterns(blocker).any? { |pattern| File.fnmatch?(pattern, node.name) }
+      end
+
+      prefixes = blocker.metadata['method_name_prefixes'] if blocker.kind == :dynamic_unbound_method
+      if prefixes.is_a?(Array) && prefixes.any? && blocker.message.nil? &&
+         !nodes_by_name.key?('public_instance_methods') && !nodes.key?('Symbol#start_with?') &&
+         prefixes.all? { |prefix| prefix.is_a?(String) && prefix.ascii_only? }
+        return node.name.start_with?(*prefixes)
       end
 
       blocker.message.nil? || blocker.message.to_s == node.name

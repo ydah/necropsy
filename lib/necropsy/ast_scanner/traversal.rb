@@ -249,6 +249,10 @@ module Necropsy
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
       return if visit_block && node.name == :each && visit_definition_loop(node, context)
 
+      if visit_block && node.block.is_a?(Prism::BlockNode) && context.current_kind == :singleton_method && (guard = method_name_guard(node))
+        context = context.dup
+        context.method_name_guard = guard
+      end
       visit(node.block, context) if node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
     end
 

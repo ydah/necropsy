@@ -118,6 +118,7 @@ module Necropsy
       :module_function,
       :static_ancestry,
       :flow_result,
+      :method_name_guard,
       keyword_init: true
     )
 
