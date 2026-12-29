@@ -62,9 +62,45 @@ module Necropsy
     def visit_generic_node(node, context)
       return visit_children(node, context) unless ANCESTRY_CONTROL_FLOW_TYPES.include?(node.type)
 
+      if node.is_a?(Prism::CaseNode) && node.predicate
+        node.conditions.each do |clause|
+          clause.conditions.each { |condition| record_case_comparison(condition, context) }
+        end
+      end
       nested_context = context.dup
       nested_context.static_ancestry = false
       visit_children(node, nested_context)
+    end
+
+    def record_case_comparison(condition, context)
+      return if condition.is_a?(Prism::SplatNode)
+
+      fact = context.flow_result&.fact_for(condition)
+      if fact&.exact_instance_types? || fact&.exact_class_object?
+        owners = fact.values.select { |owner| class_data.key?(owner) }
+        return if owners.empty?
+
+        kind = fact.kind == :instance_types ? :instance : :constant
+        value_fact = fact.to_h.merge('values' => owners)
+      else
+        receiver = classify_receiver(condition, context)
+        return unless class_data.key?(receiver[:name])
+
+        owners = [receiver[:name]]
+        kind = receiver[:kind]
+        value_fact = receiver[:value_fact]
+      end
+
+      metadata = {
+        'original_message' => '===', 'implicit_from' => 'when', 'implicit_private_dispatch' => true,
+        'receiver_candidates' => owners,
+        'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
+      }
+      metadata['receiver_value_fact'] = value_fact if value_fact
+      add_scanned_call_site(
+        source_node: condition, context: context, role: :call, message: '===',
+        receiver_kind: kind, receiver_name: owners.first, metadata: metadata
+      )
     end
 
     def visit_namespace(node, context)

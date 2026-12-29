@@ -737,7 +737,7 @@ module Necropsy
           end
         end
         return incomplete_method_lookup(result.targets, result.lookup_chain, 'virtual_self_lookup') if virtual_self_scope(site)
-        return result if !result.unknown? || singleton
+        return result if !result.unknown? || singleton || site.case_comparison?
 
         fallback_method_lookup(site, reason: 'self_lookup_fallback')
       end

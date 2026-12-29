@@ -347,9 +347,14 @@ module Necropsy
       message == 'initialize' && (metadata['implicit_from'] || metadata[:implicit_from]).to_s == 'new'
     end
 
+    def case_comparison?
+      message == '===' && metadata['implicit_from'] == 'when'
+    end
+
     def direct_lookup?
       unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true ||
-        metadata['relative_lifecycle_receiver'] == true || metadata['value_factory'] == true
+        metadata['relative_lifecycle_receiver'] == true || metadata['value_factory'] == true ||
+        (case_comparison? && receiver_kind != :self)
     end
 
     def public_only_reference?
