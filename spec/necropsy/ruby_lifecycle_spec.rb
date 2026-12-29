@@ -158,10 +158,47 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
 
   it 'does not invoke built-in mixin hooks through a locally overridden include' do
     report = analyze(
-      'bin/run.rb' => 'class Host; def self.include(feature); end; include Feature; end',
+      'bin/run.rb' => 'class Host; def self.include(feature); end; include Feature; end; Host.include Feature',
       'lib/modules.rb' => 'module Feature; def self.included(host); end; end'
     )
     expect(findings(report)).to eq('Feature.included' => :unreachable)
+  end
+
+  it 'follows mixin overrides that delegate to Ruby and attaches explicit relations to the receiver' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module First
+        def self.included(host); end
+        def first = :first
+      end
+      module Second
+        def self.extended(host); end
+        def second = :second
+      end
+      class Host
+        def self.include(mod) = super
+        self.include First
+      end
+      class Installer
+        Host.extend(Second)
+      end
+      Host.new.first
+      Host.second
+    RUBY
+    host = report.graph.class_info('Host')
+    expect(host.includes).to eq(['First'])
+    expect(host.singleton_includes).to eq(['Second'])
+    expect(report.graph.class_info('Installer').dynamic).to be(false)
+    expect(report.findings).to be_empty
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'does not manufacture inherited calls from a local replacement for Class.new' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Parent; def self.inherited(child); end; end
+      class Class; def self.new(parent) = parent; end
+      Class.new(Parent)
+    RUBY
+    expect(findings(report)).to eq('Parent.inherited' => :unreachable)
   end
 
   it 'dispatches inherited for Class.new and parenthesized superclasses at the caller' do

@@ -39,49 +39,54 @@ module Necropsy
 
       def handle_module_relation(node, context)
         return unless MODULE_RELATION_MACROS.include?(node.name)
-        return if !context.singleton_scope && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)) &&
-                  definition_macro_overridden?(context, node.name)
+
+        local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+        owner = local ? context.owner : module_relation_receiver(node.receiver, context)
+        singleton_scope = local && context.singleton_scope
+        return if owner && !singleton_scope && definition_macro_overridden?(context, node.name, owner)
 
         defer_lifecycle_callbacks(node.name, node, context, arguments(node))
-        return unless context.owner
+        return unless owner || context.owner
 
-        unless static_module_relation?(node, context)
+        unless owner && context.static_ancestry
+          owner ||= context.owner
           constants = arguments(node).filter_map { |argument| constant_name(argument) }
-          class_record(context.owner)[:dynamic] = true
+          class_record(owner)[:dynamic] = true
           record_semantic_blocker(
             :dynamic_ancestry,
             node,
             context,
             "#{node.name} is not an unconditional load-time ancestry mutation",
             suggested_action: :make_ancestry_static,
-            scope_owner: [context.owner, *constants].uniq,
-            force_global: %w[BasicObject Kernel Object].include?(context.owner)
+            scope_owner: [owner, *constants].uniq,
+            force_global: %w[BasicObject Kernel Object].include?(owner)
           )
           return
         end
 
-        if node.name == :extend && arguments(node).any?(Prism::SelfNode)
-          class_record(context.owner)[:extends] << [context.owner]
-          class_record(context.owner)[:singleton_includes] << [context.owner]
+        data = class_record(owner)
+        if context.owner && node.name == :extend && arguments(node).any?(Prism::SelfNode)
+          data[:extends] << [context.owner]
+          data[:singleton_includes] << [context.owner]
         end
 
         dynamic_arguments = arguments(node).reject do |argument|
           constant_name(argument) || (node.name == :extend && argument.is_a?(Prism::SelfNode))
         end
         unless dynamic_arguments.empty?
-          class_record(context.owner)[:dynamic] = true
+          data[:dynamic] = true
           record_semantic_blocker(
             :dynamic_ancestry,
             node,
             context,
             "#{node.name} has a runtime-computed module and lookup cannot be closed",
-            suggested_action: :make_ancestry_static
+            suggested_action: :make_ancestry_static,
+            scope_owner: owner
           )
         end
 
         constants = arguments(node).filter_map { |argument| constant_name(argument) }
-        data = class_record(context.owner)
-        key = module_relation_key(node.name, context)
+        key = module_relation_key(node.name, singleton_scope)
         constants.reverse_each do |constant|
           candidates = ancestry_candidates(constant, context.lexical_nesting)
           data[key] << candidates
@@ -90,13 +95,14 @@ module Necropsy
         end
       end
 
-      def static_module_relation?(node, context)
-        context.static_ancestry && node.receiver.nil?
+      def module_relation_receiver(receiver, context)
+        fact = context.flow_result&.fact_for(receiver)
+        fact.values.first if fact&.exact_class_object? && fact.values.one?
       end
 
-      def module_relation_key(name, context)
-        return :singleton_includes if context.singleton_scope && name == :include
-        return :singleton_prepends if context.singleton_scope && name == :prepend
+      def module_relation_key(name, singleton_scope)
+        return :singleton_includes if singleton_scope && name == :include
+        return :singleton_prepends if singleton_scope && name == :prepend
         return :singleton_includes if name == :extend
 
         :"#{name}s"

@@ -4,8 +4,8 @@ module Necropsy
   class AstScanner
     private
 
-    def definition_macro_overridden?(context, name)
-      @definition_macro_overrides.include?([context.relative_file, context.owner, name])
+    def definition_macro_overridden?(context, name, owner = context.owner)
+      @definition_macro_overrides.include?([context.relative_file, owner, name])
     end
 
     def visit_definition_loop(node, context)

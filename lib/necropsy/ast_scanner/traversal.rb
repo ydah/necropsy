@@ -107,9 +107,8 @@ module Necropsy
         name: node.name.to_s,
         visibility: node.receiver ? :public : context.visibility
       )
-      if kind == :singleton_method &&
-         (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name) || MODULE_RELATION_MACROS.include?(node.name)) &&
-         context.static_ancestry && context.current_caller_id == context.root_id
+      if kind == :singleton_method && context.static_ancestry && context.current_caller_id == context.root_id &&
+         (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
         @definition_macro_overrides << [context.relative_file, owner, node.name]
       end
       method_signatures[definition.graph_id] = method_signature(node.parameters)
@@ -142,6 +141,10 @@ module Necropsy
         parameter.value if parameter.respond_to?(:value)
       end
       defaults.each { |default| visit(default, context) }
+    end
+
+    def lifecycle_macro?(owner, name)
+      MODULE_RELATION_MACROS.include?(name) || (owner == 'Class' && name == :new)
     end
 
     def lifecycle_receivers(argument, context)
@@ -393,6 +396,9 @@ module Necropsy
     def visit_super(node, context)
       method_name = context.current_method_name
       if method_name
+        if context.current_kind == :singleton_method && lifecycle_macro?(context.owner, method_name.to_sym)
+          @definition_macro_overrides.delete([context.relative_file, context.owner, method_name.to_sym])
+        end
         add_scanned_call_site(
           source_node: node,
           context: context,
