@@ -138,10 +138,14 @@ module Necropsy
     end
 
     def record_semantic_blocker(kind, node, context, reason, suggested_action: :review,
-                                scope_owner: context.owner, receiver_kind: nil, force_global: false)
-      global = force_global || !scope_owner
-      scope_kind = global ? :global : :owner
-      scope_value = global ? '*' : scope_owner
+                                scope_owner: context.owner, receiver_kind: nil, force_global: false, details: nil)
+      scope_kind = :owner
+      scope_value = scope_owner
+      if force_global || !scope_owner
+        message = details&.fetch('message', nil) unless force_global
+        scope_kind = message ? :message : :global
+        scope_value = message || '*'
+      end
       metadata = {
         'caller_domain' => context.test ? 'test' : 'runtime',
         'caller_id' => context.current_caller_id,
@@ -152,6 +156,7 @@ module Necropsy
         'reason_code' => kind.to_s
       }
       metadata['receiver_kind'] = receiver_kind.to_s if receiver_kind
+      metadata.merge!(details) if details
       semantic_blockers << Blocker.new(
         kind: kind,
         scope_kind: scope_kind,

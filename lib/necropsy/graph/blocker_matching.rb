@@ -298,6 +298,14 @@ module Necropsy
 
       metadata = blocker.metadata
       receiver_kind = (metadata['receiver_kind'] || metadata[:receiver_kind])&.to_sym
+      if blocker.kind == :method_presence
+        return false unless presence_visibility_matches?(blocker, node, receiver_kind)
+        return true unless blocker.scope_kind == :message
+        return node.kind == :instance_method unless receiver_kind == :constant
+
+        return node.kind == :singleton_method || (metadata['inherit'] && class_info(node.owner)&.kind == :module)
+      end
+
       original_message = (metadata['original_message'] || metadata[:original_message])&.to_s
       if metadata['unbound_reference'] || blocker.kind == :dynamic_unbound_method
         return false if metadata['unbound_reference'] == 'instance' && receiver_kind == :unknown && node.kind != :instance_method
@@ -316,6 +324,28 @@ module Necropsy
       node.visibility != :private
     end
 
+    def presence_visibility_matches?(blocker, node, receiver_kind)
+      visibilities = blocker.metadata['visibilities']
+      return true unless visibilities.is_a?(Array)
+      return true if visibilities.include?(node.visibility.to_s)
+      return false unless blocker.metadata['inherit']
+
+      owners = blocker.scope_kind == :owner ? Array(blocker.scope_value) : [node.owner]
+      owners.any? do |owner|
+        entries = if receiver_kind == :constant
+                    singleton_lookup_entries(owner)
+                  else
+                    cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
+                  end
+        index = entries.index([node.owner, node.kind == :singleton_method ? '.' : '#'])
+        next false unless index
+
+        entries.drop(index + 1).any? do |candidate, separator|
+          definitions_for("#{candidate}#{separator}#{node.name}").any? { |target| visibilities.include?(target.visibility.to_s) }
+        end
+      end
+    end
+
     def respond_to_include_private(metadata)
       return metadata['include_private'] if metadata.key?('include_private')
       return metadata[:include_private] if metadata.key?(:include_private)
@@ -325,7 +355,12 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
-      if blocker.kind == :dynamic_unbound_method || (blocker.kind == :visibility_activation && receiver_kind)
+      if blocker.kind == :method_presence && !blocker.metadata['inherit']
+        expected_kind = receiver_kind == :constant ? :singleton_method : :instance_method
+        return node.owner == owner && node.kind == expected_kind
+      end
+
+      if %i[dynamic_unbound_method method_presence].include?(blocker.kind) || (blocker.kind == :visibility_activation && receiver_kind)
         if receiver_kind == :constant
           separator = node.kind == :singleton_method ? '.' : '#'
           return singleton_lookup_entries(owner).include?([node.owner, separator])

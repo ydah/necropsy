@@ -45,14 +45,18 @@ module Necropsy
     end
 
     def record_symbol_reference(node, context)
-      return unless SYMBOL_REFERENCE_CALLS.include?(node.name)
+      visibilities = METHOD_PRESENCE_QUERIES[node.name]
+      return unless visibilities || SYMBOL_REFERENCE_CALLS.include?(node.name)
+      return if arguments(node).empty?
 
       literal = literal_argument(node, index: 0)
       messages = literal ? [literal] : finite_message_names(node, context)
-      unbound = %i[instance_method public_instance_method].include?(node.name)
-      return if messages.empty? && (!unbound || arguments(node).empty?)
+      return record_method_presence(node, context, messages, visibilities) if visibilities
 
-      receivers = unbound ? unbound_receivers(node, context) : [classify_receiver(node.receiver, context)]
+      unbound = %i[instance_method public_instance_method].include?(node.name)
+      return if messages.empty? && !unbound
+
+      receivers = unbound ? method_table_receivers(node, context) : [classify_receiver(node.receiver, context)]
       return record_dynamic_unbound_reference(node, context, receivers) if messages.empty?
 
       messages.product(receivers) do |message, receiver|
@@ -72,7 +76,7 @@ module Necropsy
       end
     end
 
-    def unbound_receivers(node, context)
+    def method_table_receivers(node, context)
       fact = context.flow_result&.fact_for(node.receiver)
       if fact&.exact && %i[class_object singleton_class].include?(fact.kind) && fact.values.any?
         kind = fact.kind == :singleton_class ? :constant : :instance
@@ -91,6 +95,24 @@ module Necropsy
         [receiver.merge(kind: context.singleton_scope ? :constant : :instance)]
       else
         [receiver]
+      end
+    end
+
+    def record_method_presence(node, context, messages, visibilities)
+      receivers = method_table_receivers(node, context)
+      owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
+      return record_uncertainty_at(node, context) if owners.empty? && messages.empty?
+
+      receiver_kind = receivers.first.fetch(:kind)
+      receiver_kind = :constant if receiver_kind == :unknown && receivers.first[:singleton_class]
+      inherit = !%i[false_node nil_node].include?(arguments(node)[1]&.type)
+      reason = "#{node.name} checks whether a method is defined#{' locally' unless inherit}"
+      (messages.empty? ? [nil] : messages).each do |message|
+        record_semantic_blocker(
+          :method_presence, node, context, reason,
+          scope_owner: owners.empty? ? nil : owners, receiver_kind: receiver_kind,
+          details: { 'message' => message, 'visibilities' => visibilities, 'inherit' => inherit }
+        )
       end
     end
 

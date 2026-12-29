@@ -34,6 +34,8 @@ and external references visible as blockers.
   flow
 - Reflective calls through `method`, `public_method`, `instance_method` and
   `public_instance_method`, including `bind_call` and `bind(...).call`
+- Visibility-aware checks with `method_defined?`, `public_method_defined?`,
+  `protected_method_defined?` and `private_method_defined?`
 - Rails routes, callbacks, views, components, migrations, plain Ruby, and test
   entry points
 - Optional positive runtime evidence from TracePoint, Ruby Coverage, and
@@ -127,6 +129,13 @@ bundle exec necropsy explain 'LegacyService#unused' --root .
 Logical symbols that resolve to multiple physical definitions are reported as
 ambiguous. Pass the complete `definition_id` shown by the diagnostic output to
 review one definition at a time.
+
+A `method_presence` blocker means that removing a definition may change the
+result of a Ruby method existence check. For example,
+`Job.private_method_defined?(:run)` can change from false to true if removing
+a public override reveals an inherited private method. The check alone does
+not make calls inside `run` reachable. Passing `false` as the second argument
+limits the check to methods defined directly on the receiver.
 
 ## Safe Removal Workflow
 
