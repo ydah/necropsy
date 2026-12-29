@@ -1,19 +1,21 @@
 # frozen_string_literal: true
 
 require 'digest'
-require_relative '../../ruby_protocols'
+require_relative 'protocol_sites'
+require_relative 'zip_iteration'
 
 module Necropsy
   module Analyzers
     module Static
       class RTA < Analyzer
+        include ProtocolSites
+
         COMPARISON_MESSAGES = %w[sort sort_by max min minmax].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
         ONE_TO_ONE_TRANSFORMS = %w[
           chain zip lazy eager collect map each each_entry each_with_index each_with_object with_index with_object
         ].to_set.freeze
-        PROTOCOL_ARITIES = { 'to_s' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
 
         attr_reader :pruning, :emit_redundant_edges
 
@@ -284,7 +286,8 @@ module Necropsy
 
           if site.message == 'zip' && site.metadata.key?('collection_argument_sizes')
             size = site.metadata['collection_receiver_size'] || parent&.metadata&.fetch('collection_receiver_size', nil)
-            append_zip_arguments(graph, queue, expanded[id], site, native, state, size&.zero?, limit)
+            zip = ZipIteration.new(graph, site, native: native, state: state, empty: size&.zero?, limit: limit)
+            expanded[id].concat(zip.expand(queue))
             return if state == :setup
 
             expanded[id].concat(implicit_sites(activation_site(site, state), graph: graph)) unless native == 'Array'
@@ -315,13 +318,6 @@ module Necropsy
           queue << [parent, state, parent_limit, forwarded_arity(site, arity)]
         end
 
-        def may_forward_iteration?(graph, lookup)
-          lookup.targets.any? do |target|
-            target.defined_via == :alias_method || graph.method_signatures.dig(target.graph_id, 'uses_self') ||
-              graph.call_sites_for_caller(target.graph_id).any?
-          end
-        end
-
         def chain_input_state(graph, expanded, site, native, arity, state)
           override = derived_protocol_site(site, 'each', :collection_result, index: 1)
           lookup = graph.method_lookup(override)
@@ -335,171 +331,6 @@ module Necropsy
           return if arity.is_a?(Integer) && arity.positive? && %w[Array Hash].include?(native)
 
           state
-        end
-
-        def append_zip_arguments(graph, queue, expanded, site, native, state, empty, limit)
-          array = native == 'Array'
-          lazy = native == 'Enumerator::Lazy' && RubyProtocols.deferred_enumerator?(site)
-          offset = site.metadata['dynamic_dispatch'] ? 1 : 0
-          fallback = nil
-          pending = []
-          guarded = state == :escaped
-          active_site = activation_site(site, state)
-          read = !lazy || (state != :setup && !empty)
-          site.metadata.fetch('collection_argument_sizes').each_with_index do |size, index|
-            argument = [:collection_argument, index + offset]
-            each = derived_protocol_site(active_site, 'each', argument, index: index + 2)
-            id = site.metadata.dig('collection_argument_source_ids', index.to_s)
-            source = id && graph.unique_call_site(id)
-            break if size == false && (!array || !empty)
-
-            if each.receiver_kind == :unknown && !source
-              guarded = true
-              fallback = :possible unless array
-              next
-            end
-
-            each_targets = zip_targets(graph, each)
-            conversion = if !array && fallback == :certain
-                           :iterable
-                         else
-                           zip_conversion(graph, expanded, site, argument, index, each, guarded || (!array && fallback == :possible))
-                         end
-            operand = [argument, index, each, each_targets, source]
-            if conversion == :array && (array || fallback.nil?)
-              pending << operand if lazy && read
-              next
-            end
-
-            if array && empty
-              guarded ||= conversion == :unknown
-              next
-            end
-
-            # Enumerable stops checking to_ary at the first iterable and wraps the remaining raw operands.
-            needs_check = array || lazy || fallback.nil?
-            available = if needs_check
-                          zip_iteration_availability(graph, expanded, site, argument, index, each, each_targets, array, source,
-                                                     guarded || conversion == :unknown || fallback == :possible)
-                        else
-                          :available
-                        end
-            break if available == :missing && conversion == :iterable
-
-            possible = guarded || conversion == :unknown || available != :available || fallback == :possible
-            guarded ||= possible
-            fallback = possible ? :possible : :certain unless array
-            next unless read
-
-            # A lazy fallback creates enumerators from the original arguments, including the converted prefix.
-            pending << operand
-            pending.each do |input|
-              zip_dispatch_iteration(graph, queue, expanded, site, *input, array, lazy, state, empty, possible, limit)
-            end
-            pending.clear
-          end
-        end
-
-        def zip_conversion(graph, expanded, site, argument, index, each, possible)
-          if each.receiver_kind == :instance
-            owners = each.metadata.fetch('receiver_candidates', [])
-            return :array if owners.any? && owners.all? { |owner| zip_array_type?(graph, owner) }
-          end
-          return :iterable if each.receiver_kind == :unknown
-
-          conversion = zip_callback(site, 'to_ary', argument, index, 0, possible: possible)
-          targets = zip_targets(graph, conversion)
-          converter = targets.select { |target| target.name == 'to_ary' }
-          custom = zip_availability_hooks(graph, expanded, site, argument, index, known: converter.any?, possible: possible)
-          expanded << conversion if converter.any? && !custom
-          expanded << conversion.with(metadata: conversion.metadata.merge('possible_iteration' => true)) if custom && targets.any?
-
-          return custom ? :unknown : :iterable if converter.empty?
-          return :unknown if custom
-
-          results = converter.map { |target| graph.method_signatures.dig(target.graph_id, 'conversion_result') }.uniq
-          return :array if results == ['array']
-          return :iterable if results == ['nil']
-
-          :unknown
-        end
-
-        def zip_array_type?(graph, owner)
-          parents = Set.new
-          while owner && parents.add?(owner)
-            return true if owner == 'Array'
-
-            owner = graph.class_info(owner)&.superclass
-          end
-          false
-        end
-
-        def zip_iteration_availability(graph, expanded, site, argument, index, each, each_targets, array, source, possible)
-          methods = each_targets.select { |target| target.name == 'each' && (array || target.visibility == :public) }
-          core = source || (each.receiver_kind == :instance && RubyProtocols::CORE_ENUMERABLE_RECEIVERS.include?(each.receiver_name))
-          if each.receiver_kind == :unknown
-            return source && graph.core_collection_operation(source) ? :available : :unknown
-          end
-
-          custom = zip_availability_hooks(graph, expanded, site, argument, index, known: core || methods.any?, possible: possible)
-          return :unknown if custom
-          return :available if core || methods.any?
-
-          :missing
-        end
-
-        def zip_availability_hooks(graph, expanded, site, argument, index, known:, possible:)
-          hook = zip_callback(site, 'respond_to?', argument, index, nil, possible: possible)
-          custom = zip_targets(graph, hook).any? { |target| target.name == 'respond_to?' }
-          expanded << hook if custom
-          return custom if known
-
-          missing = zip_callback(site, 'respond_to_missing?', argument, index, 2, possible: possible || custom)
-          responds_to_missing = zip_targets(graph, missing).any? { |target| target.name == 'respond_to_missing?' }
-          expanded << missing if responds_to_missing
-          custom || responds_to_missing
-        end
-
-        def zip_dispatch_iteration(graph, queue, expanded, site, argument, index, each, each_targets, source, array, lazy, state, empty, possible,
-                                   limit)
-          possible ||= state == :escaped
-          unless array || each.receiver_kind == :unknown
-            enum = zip_callback(site, 'to_enum', argument, index, lazy ? 0 : 1, possible: possible)
-            lookup = graph.method_lookup(enum)
-            targets = zip_targets(graph, enum, lookup).select { |target| target.name == 'to_enum' }
-            if targets.any?
-              expanded << enum
-              return unless may_forward_iteration?(graph, lookup)
-
-              possible = true
-            elsif lookup.rejected_targets.any? { |target| target.reason == 'arity_mismatch' }
-              return
-            end
-          end
-          return if empty
-
-          if source
-            queue << [source, possible ? :escaped : state, limit]
-          elsif each_targets.any?
-            metadata = each.metadata.merge('collection_argument' => true)
-            metadata.delete('implicit_private_dispatch') unless array
-            metadata['possible_iteration'] = true if possible
-            expanded << each.with(metadata: metadata)
-          end
-        end
-
-        def zip_callback(site, message, argument, index, arity, possible:)
-          callback = derived_protocol_site(site, message, argument, index: index + 2)
-          metadata = callback.metadata.merge('collection_argument' => true)
-          metadata['possible_iteration'] = true if possible
-          metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] } if arity
-          callback.with(metadata: metadata)
-        end
-
-        def zip_targets(graph, site, lookup = graph.method_lookup(site))
-          return [] if lookup.reason == 'constructor_result_unproven'
-
-          site.test ? lookup.targets : lookup.targets.reject(&:test)
         end
 
         def append_collection_arguments(graph, queue, expanded, site, state, native, limit, arity)
@@ -532,119 +363,6 @@ module Necropsy
           metadata = each.metadata.merge('collection_argument' => true)
           metadata.delete('implicit_private_dispatch') unless native == 'Array' && site.message == 'zip'
           each.with(metadata: metadata)
-        end
-
-        def activation_site(site, state, arity = nil)
-          metadata = site.metadata.merge('enumerator_consumed' => state == :consumed, "enumerator_#{state}" => true)
-          metadata['chain_arity'] = arity if site.message == 'chain' && arity && arity != 0
-          site.with(metadata: metadata)
-        end
-
-        def declared_protocol_sites(graph, site, protocol, message)
-          return [] unless graph
-
-          graph.core_protocol_sites(site, protocol).map.with_index do |receiver, index|
-            derived_protocol_site(receiver, message, :same_receiver, index: index)
-          end
-        end
-
-        def derived_protocol_site(site, message, receiver, index: 0)
-          receiver_kind, receiver_name, receiver_metadata = protocol_receiver(site, receiver)
-          receiver_label = protocol_receiver_label(receiver)
-          discriminator = "#{receiver_label}:#{index}" if index.positive?
-          discriminator = "#{receiver_label}:#{index}:#{site.metadata['chain_arity']}" if site.metadata['chain_arity']
-          CallSite.new(
-            call_site_id: CallSiteIdentity.derived_id(
-              parent_call_site_id: site.call_site_id,
-              derivation: :rta_implicit,
-              caller_definition_id: site.caller_id,
-              message: message,
-              discriminator: discriminator
-            ),
-            caller_id: site.caller_id,
-            message: message,
-            receiver_kind: receiver_kind,
-            receiver_name: receiver_name,
-            file: site.file,
-            line: site.line,
-            test: site.test,
-            dynamic: false,
-            metadata: receiver_metadata.merge(
-              'implicit_from' => site.message,
-              'implicit_private_dispatch' => true,
-              'protocol_receiver' => receiver_label,
-              'derived_from_call_site_id' => site.call_site_id,
-              'derived_via' => 'rta_implicit'
-            ).tap do |metadata|
-              uncertain = metadata.dig('receiver_value_fact', 'origin') == 'possible_collection_input'
-              if message == 'each' && (uncertain || (site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']))
-                metadata['possible_iteration'] = true
-              end
-              if (arity = PROTOCOL_ARITIES[message])
-                metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] }
-              elsif message == 'each' && site.metadata['arguments']
-                metadata['arguments'] = iteration_arguments(site)
-              end
-            end
-          )
-        end
-
-        def iteration_arguments(site)
-          arguments = site.metadata.fetch('arguments')
-          case site.message
-          when 'chain'
-            arity = site.metadata.fetch('chain_arity', 0)
-            { 'complete' => arity != :unknown, 'positional_count' => arity == :unknown ? 0 : arity, 'keywords' => [] }
-          when 'entries', 'reverse_each', 'to_a'
-            arguments
-          when 'each_entry', 'each_with_index', 'to_h'
-            return arguments unless arguments['complete'] && arguments['keywords']&.any?
-
-            arguments.merge('positional_count' => arguments.fetch('positional_count') + 1, 'keywords' => [])
-          else
-            { 'complete' => true, 'positional_count' => 0, 'keywords' => [] }
-          end
-        end
-
-        def protocol_receiver(site, receiver)
-          if receiver == :core_container
-            owner = RubyProtocols.core_container_owner(site)
-            return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]
-          end
-
-          if receiver == :same_receiver
-            metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin',
-                                           'core_container')
-            return [site.receiver_kind, site.receiver_name, metadata]
-          end
-
-          return [:instance, 'Enumerator::Chain', { 'receiver_call_site_id' => site.call_site_id }] if receiver == :collection_result
-
-          argument_index = receiver[1] if receiver.is_a?(Array) && %i[argument collection_argument].include?(receiver.first)
-          if argument_index
-            facts = site.metadata['collection_argument_facts'] if receiver.first == :collection_argument
-            fact = (facts || site.metadata['argument_value_facts'])&.[](argument_index)
-          end
-          fact = site.metadata.dig('receiver_value_fact', 'summary', 'element_fact') if receiver == :element_receiver
-          if receiver.is_a?(Array) && receiver.first == :collection_argument && fact&.fetch('kind', nil) == 'container'
-            owner = RubyProtocols::CONTAINER_OWNERS[fact.dig('summary', 'type')]
-            return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }] if owner
-          end
-          return receiver_from_fact(fact) if fact
-
-          [:unknown, nil, { 'receiver_candidates' => [] }]
-        end
-
-        def receiver_from_fact(fact)
-          return [:unknown, nil, { 'receiver_candidates' => [] }] unless fact.is_a?(Hash)
-
-          kind = { 'instance_types' => :instance, 'class_object' => :constant }[fact['kind'].to_s]
-          return [:unknown, nil, { 'receiver_candidates' => [] }] unless kind && fact['exact'] == true
-
-          values = Array(fact['values']).map(&:to_s).reject(&:empty?).uniq.sort
-          return [:unknown, nil, { 'receiver_candidates' => [] }] if values.empty?
-
-          [kind, values.first, { 'receiver_candidates' => values, 'receiver_value_fact' => fact }]
         end
 
         def unknown_enumerator_target(graph, site)
@@ -744,14 +462,6 @@ module Necropsy
           count = [facts.length, site.metadata.dig('arguments', 'positional_count').to_i].max
           count = 1 if count.zero? && !site.metadata.key?('arguments')
           count.times.map { |index| ['to_s', [:argument, index]] }
-        end
-
-        def protocol_receiver_label(receiver)
-          return 'same_receiver' if receiver == :core_container
-          return 'first_argument' if receiver == [:argument, 0]
-          return "argument_#{receiver[1]}" if receiver.is_a?(Array) && %i[argument collection_argument].include?(receiver.first)
-
-          receiver.to_s
         end
 
         def kernel_output_call?(site, graph)
