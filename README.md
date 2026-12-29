@@ -315,6 +315,35 @@ An override such as `def self.include(*) = super(Feature)` installs
 `Feature` when called. Conditional mixins can change the lookup order at
 runtime. Check the reported blockers before removing methods on those paths.
 
+### Implicit Ruby calls
+
+With the default analyzers, Necropsy follows calls made by Ruby on a
+known receiver. A comparison such as `price < limit` can reach
+`Price#<=>` through `Comparable`. In `case value`, a `when matcher`
+condition calls `matcher === value`. If a class makes a method private
+or undefines it, an explicit call can reach its `method_missing` hook.
+
+For a class that includes `Enumerable`, the point where iteration starts
+matters. In this example `first` can reach `Jobs#each`.
+
+```ruby
+class Jobs
+  include Enumerable
+
+  def each
+    yield :pending
+  end
+end
+
+pending = Jobs.new.select
+pending.first
+```
+
+Creating and discarding the enumerator does not start iteration. If a
+method returns the enumerator or passes it to another method, Necropsy
+may report `each` and its helpers as `blocked`. Check where the caller
+reads the result before removing them.
+
 ### RuboCop extensions
 
 Necropsy detects RuboCop in dependency files. If those files are outside
