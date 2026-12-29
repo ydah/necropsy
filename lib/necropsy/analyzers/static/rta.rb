@@ -116,16 +116,11 @@ module Necropsy
         end
 
         def expanded_call_sites(graph)
-          graph.call_sites.each_with_object([]) do |site, sites|
-            sites << site
-            next if site.metadata['derived_via'] == 'test_mixin'
-
-            implicit_sites(site, graph: graph).each do |call|
-              sites << call
-              variant = graph.test_mixin_site(call)
-              sites << variant if variant
-            end
+          sites = graph.call_sites.each_with_object([]) do |site, expanded|
+            expanded << site
+            expanded.concat(implicit_sites(site, graph: graph)) unless site.metadata['derived_via'] == 'test_mixin'
           end
+          sites.concat(graph.test_mixin_sites(sites) { |site| rta_candidates(graph, site) })
         end
 
         def implicit_sites(site, graph: nil)

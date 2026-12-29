@@ -814,7 +814,7 @@ module Necropsy
       end
 
       def method_missing_lookup(site, entries, reason, completeness_entries, force_partial)
-        return if site.unbound_reference?
+        return if site.unbound_reference? || site.synthetic_initialize?
 
         missing_index = entries.index do |owner, separator|
           definitions_for("#{owner}#{separator}method_missing").any?

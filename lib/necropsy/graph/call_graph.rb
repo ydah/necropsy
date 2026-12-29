@@ -94,7 +94,10 @@ module Necropsy
       register_incomplete_source_blockers
       scan_result.semantic_blockers.each { |blocker| add_blocker(blocker) }
       retain_known_instantiated_classes
-      register_test_mixin_sites if @class_infos.each_value.any?(&:test_relations)
+      if @class_infos.each_value.any?(&:test_relations)
+        @test_dispatch = Graph::RubyDispatch.new(self, test: true)
+        @test_mixin_messages = @test_dispatch.test_mixin_messages
+      end
       @evidence_ledger = Graph::EvidenceLedger.new(self)
     end
 
@@ -451,19 +454,28 @@ module Necropsy
       dispatch_for(site).method_lookup(site)
     end
 
-    def test_mixin_site(site)
-      return if !@test_dispatch || site.test
-      return unless @test_mixin_messages.include?(site.message) || @test_mixin_messages.include?('method_missing')
+    def test_mixin_sites(sites = call_sites)
+      return [] unless @test_dispatch
 
-      variant = site.with(test: true)
-      targets = @test_dispatch.cha_method_lookup(variant).targets
-      return if targets.empty? || (targets - @dispatch.cha_method_lookup(site).targets).empty?
+      registered = Set.new
+      sites.each do |site|
+        registered << site.metadata['derived_from_call_site_id'] if site.metadata['derived_via'] == 'test_mixin'
+      end
+      intercepts_missing = @test_mixin_messages.include?('method_missing')
+      sites.filter_map do |site|
+        next if site.test || registered.include?(site.call_site_id)
+        next unless intercepts_missing || @test_mixin_messages.include?(site.message)
 
-      variant.with(
-        call_site_id: CallSiteIdentity.derived_id(parent_call_site_id: site.call_site_id, derivation: :test_mixin,
-                                                  caller_definition_id: site.caller_id, message: site.message),
-        metadata: site.metadata.merge('derived_via' => 'test_mixin', 'derived_from_call_site_id' => site.call_site_id)
-      )
+        variant = site.with(test: true)
+        targets = yield(variant)
+        next if targets.empty? || (targets - yield(site)).empty?
+
+        variant.with(
+          call_site_id: CallSiteIdentity.derived_id(parent_call_site_id: site.call_site_id, derivation: :test_mixin,
+                                                    caller_definition_id: site.caller_id, message: site.message),
+          metadata: site.metadata.merge('derived_via' => 'test_mixin', 'derived_from_call_site_id' => site.call_site_id)
+        )
+      end
     end
 
     def retain_rta_candidates(candidates, site)
@@ -495,16 +507,6 @@ module Necropsy
     end
 
     private
-
-    def register_test_mixin_sites
-      @test_dispatch = Graph::RubyDispatch.new(self, test: true)
-      @test_mixin_messages = @test_dispatch.test_mixin_messages
-      variants = call_sites.filter_map { |site| test_mixin_site(site) }
-      return if variants.empty?
-
-      @call_sites = call_sites.dup
-      variants.each { |site| register_derived_call_site(site) }
-    end
 
     def test_mixin_edge?(record)
       details = record.metadata['metadata']
@@ -568,15 +570,13 @@ module Necropsy
 
     def register_result_call_sites(result)
       sites = result.respond_to?(:derived_call_sites) ? result.derived_call_sites : []
-      Array(sites).each { |site| register_derived_call_site(site) }
-    end
+      Array(sites).each do |site|
+        raise TypeError, 'derived call sites must be CallSite values' unless site.is_a?(CallSite)
+        next unless resolution_ledger.register_call_site(site)
 
-    def register_derived_call_site(site)
-      raise TypeError, 'derived call sites must be CallSite values' unless site.is_a?(CallSite)
-      return unless resolution_ledger.register_call_site(site)
-
-      @call_sites_by_message = nil
-      reset_dispatch if site.receiver_kind == :super && site.message == 'new'
+        @call_sites_by_message = nil
+        reset_dispatch if site.receiver_kind == :super && site.message == 'new'
+      end
     end
 
     def register_duplicate_definition_blockers
@@ -835,7 +835,7 @@ module Necropsy
 
     def retain_known_instantiated_classes
       known_owners = method_nodes.map(&:owner).compact.to_set
-      instantiated_classes.select! { |name| known_owners.include?(name) }
+      instantiated_classes.select! { |name| class_infos[name]&.kind == :class || known_owners.include?(name) }
     end
 
     # Private compatibility surface used by blocker matching and legacy specs.

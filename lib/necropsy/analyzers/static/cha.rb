@@ -6,7 +6,9 @@ module Necropsy
       class CHA < Analyzer
         def analyze(graph, _project)
           edge_evidences = []
-          resolutions = graph.call_sites.map do |site|
+          derived_sites = graph.test_mixin_sites { |site| graph.cha_method_lookup(site).targets }
+          sites = derived_sites.empty? ? graph.call_sites : graph.call_sites + derived_sites
+          resolutions = sites.map do |site|
             lookup = graph.cha_method_lookup(site)
             targets = lookup.targets
             site_edges = targets.map do |candidate|
@@ -46,6 +48,7 @@ module Necropsy
             uncertainties: {},
             observation: {},
             resolutions: resolutions,
+            derived_call_sites: derived_sites,
             evidences: result_evidences(edge_evidences)
           )
         end

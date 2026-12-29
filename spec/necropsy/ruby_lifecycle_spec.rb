@@ -230,6 +230,16 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       'spec/app_spec.rb' => 'Host.prepend Fake; App.run'
     )
     expect(findings(report)).to include('Fake#to_s' => :test_only_reachable, 'Fake#method_missing' => :test_only_reachable)
+    edges = report.graph.incoming_edges('Fake#method_missing')
+    expect(edges.flat_map(&:evidences).map { |evidence| evidence.metadata['message'] }.uniq).to eq(['other'])
+  end
+
+  it 'does not treat the built-in initializer as missing after a test prepend' do
+    report = analyze(
+      'lib/app.rb' => 'module Fake; def method_missing(*) = :unused; end; class Host; end; class App; def self.run = Host.new; end',
+      'spec/app_spec.rb' => 'Host.prepend Fake; App.run'
+    )
+    expect(findings(report)).to include('Fake#method_missing' => :unreachable)
   end
 
   it 'follows test-only includes and extensions through a caller with no production roots' do
@@ -275,6 +285,64 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(graph.edges_from(fake, domain: :test)).to have_key(real)
     expect(report.reachability.runtime_paths[real]).to eq(graph.nodes.fetch('App.run').graph_id)
     expect(findings(report)).to eq('Instrumentation#run' => :test_only_reachable)
+  end
+
+  %w[name_resolution cha rta].each do |analyzer|
+    it "resolves a test mixin using #{analyzer} even when the same target exists on a subclass" do
+      files = {
+        'lib/app.rb' => <<~RUBY,
+          module Fake
+            def hello = help
+            def help = :actual
+          end
+          class Host; end
+          class Child < Host
+            include Fake
+          end
+          class App
+            def self.run = Host.new.hello
+          end
+        RUBY
+        'spec/app_spec.rb' => 'Host.include Fake; App.run'
+      }
+      report = analyze(files, { analyzers: { static: [analyzer] } })
+      expect(findings(report)).to include('Fake#help' => :test_only_reachable)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'checks test-only RTA targets after narrowing by instantiated classes' do
+    files = {
+      'lib/app.rb' => <<~RUBY,
+        module Fake
+          def hello = help
+          def help = :actual
+        end
+        class Host; end
+        class App
+          def self.run(obj = Host.new) = obj.hello
+        end
+      RUBY
+      'spec/app_spec.rb' => 'Host.include Fake; App.run'
+    }
+    report = analyze(files, { analyzers: { static: ['rta'] } })
+    expect(findings(report)).to include('Fake#help' => :test_only_reachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+
+    files['lib/alternatives.rb'] = 4.times.map { |i| "class Option#{i}; def hello = #{i}; end" }.join("\n")
+    report = analyze(files)
+    expect(findings(report)).to include('Fake#help' => :test_only_reachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'does not add unresolved test sites when static analyzers are disabled' do
+    files = {
+      'lib/app.rb' => 'module Fake; def method_missing(*) = :actual; end; class Host; end; class App; def self.run = Host.new.unknown; end',
+      'spec/app_spec.rb' => 'Host.prepend Fake; App.run'
+    }
+    report = analyze(files, { analyzers: { static: [] } })
+    expect(report.graph.call_sites.map { |site| site.metadata['derived_via'] }).not_to include('test_mixin')
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
   it 'does not duplicate unrelated production calls with the same selector' do

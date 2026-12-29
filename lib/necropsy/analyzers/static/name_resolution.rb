@@ -9,7 +9,9 @@ module Necropsy
           resolutions = []
           uncertainties = {}
           blockers = []
-          graph.call_sites.each do |site|
+          derived_sites = graph.test_mixin_sites { |site| graph.method_lookup(site).targets }
+          sites = derived_sites.empty? ? graph.call_sites : graph.call_sites + derived_sites
+          sites.each do |site|
             lookup = graph.method_lookup(site)
             candidates = lookup.targets
             fallback = %w[
@@ -38,6 +40,7 @@ module Necropsy
             observation: {},
             blockers: blockers,
             resolutions: resolutions,
+            derived_call_sites: derived_sites,
             evidences: result_evidences(edge_evidences)
           )
         end

@@ -242,15 +242,16 @@ RSpec.describe Necropsy::CallGraph do
     graph = graph_with(
       nodes: [caller, base, child, unused],
       call_sites: [site],
-      instantiated_classes: Set['Child', 'Missing'],
+      instantiated_classes: Set['Child', 'Leaf', 'Missing'],
       class_infos: [
         class_info('Base'),
         class_info('Child', superclass: 'Base'),
+        class_info('Leaf', superclass: 'Child'),
         class_info('Unused')
       ]
     )
 
-    expect(graph.instantiated_classes).to eq(Set['Child'])
+    expect(graph.instantiated_classes).to eq(Set['Child', 'Leaf'])
     expect(graph.resolve_call_site(site).map(&:id)).to eq(['Base#render'])
     expect(graph.resolve_call_site(site, rta: true).map(&:id)).to eq([])
   end
