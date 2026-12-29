@@ -59,6 +59,10 @@ module Necropsy
       resolution_ledger.call_sites_resolving_definition(definition_id)
     end
 
+    def unique_call_site(call_site_id)
+      resolution_ledger.unique_call_site(call_site_id)
+    end
+
     def resolution_conflicts
       resolution_ledger.resolution_conflicts
     end

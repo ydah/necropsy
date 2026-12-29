@@ -182,6 +182,10 @@ module Necropsy
       end
 
       def residual_scope_for(site)
+        if site.metadata['receiver_call_site_id'] && enumerator_receiver?(site)
+          return UnknownScope.new(scope_kind: :owner, scope_value: ['Enumerator'], match: :exact)
+        end
+
         virtual_scope = virtual_self_scope(site)
         return virtual_scope if virtual_scope
 
@@ -205,6 +209,9 @@ module Necropsy
         return constructor_alias_target_lookup(site) if site.metadata['constructor_alias']
         return relative_lifecycle_lookup(site) if site.metadata['relative_lifecycle_receiver']
         return callable_method_lookup(site) if flow_callable?(site)
+        if site.metadata['receiver_call_site_id'] && enumerator_receiver?(site)
+          return MethodLookup.new(targets: [], status: :complete, lookup_chain: ['Enumerator'], reason: 'core_enumerator')
+        end
 
         if (owners = flow_receiver_types(site, :instance_types))
           return fallback_method_lookup(site, reason: 'constructor_result_unproven') if unproven_constructor_receiver?(site, owners)
@@ -685,10 +692,32 @@ module Necropsy
       end
 
       def rta_candidates_for_receiver(site)
-        exact = method_lookup(site).targets
-        return exact if !exact.empty? || virtual_self_scope(site)
+        lookup = method_lookup(site)
+        return lookup.targets if lookup.complete? || lookup.targets.any? || virtual_self_scope(site)
 
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
+      end
+
+      def enumerator_receiver?(site)
+        return false if class_info('Enumerator')
+
+        source_id = site.metadata['receiver_call_site_id']
+        seen = Set.new
+        while source_id && seen.add?(source_id)
+          source = graph.unique_call_site(source_id)
+          return false unless source && source.caller_id == site.caller_id && RubyProtocols.deferred_enumerator?(source)
+
+          source_id = source.metadata['receiver_call_site_id']
+          next if source_id
+          return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(source.message)
+
+          container = RubyProtocols.core_container_owner(source)
+          return true if container && !class_info(container)
+          return false if unproven_constructor_receiver?(source, flow_receiver_types(source, :instance_types))
+
+          return core_protocol_site(source, 'Enumerable') == source
+        end
+        false
       end
 
       def uses_protocol?(owner, singleton, site, protocol, after: nil)

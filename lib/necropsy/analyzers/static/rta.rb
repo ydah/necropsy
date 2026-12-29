@@ -8,7 +8,6 @@ module Necropsy
     module Static
       class RTA < Analyzer
         COMPARISON_MESSAGES = %w[sort sort_by max min minmax].freeze
-        CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
         PROTOCOL_ARITIES = { 'to_s' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
@@ -116,7 +115,7 @@ module Necropsy
 
           summaries = []
           if enumerable_protocol?(site)
-            owner = core_container_owner(site)
+            owner = RubyProtocols.core_container_owner(site)
             return declared_protocol_sites(graph, site, 'Enumerable', 'each') unless owner
 
             if graph&.class_info(owner)
@@ -192,7 +191,7 @@ module Necropsy
 
         def protocol_receiver(site, receiver)
           if receiver == :core_container
-            owner = core_container_owner(site)
+            owner = RubyProtocols.core_container_owner(site)
             return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]
           end
 
@@ -221,7 +220,9 @@ module Necropsy
         end
 
         def enumerable_protocol?(site)
-          RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message) && !RubyProtocols.deferred_enumerator?(site)
+          return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
+
+          site.metadata['enumerator_consumed'] || !RubyProtocols.deferred_enumerator?(site)
         end
 
         def comparison_protocol?(site)
@@ -253,15 +254,6 @@ module Necropsy
           return "argument_#{receiver[1]}" if receiver.is_a?(Array) && receiver.first == :argument
 
           receiver.to_s
-        end
-
-        def core_container_owner(site)
-          return site.receiver_name if site.receiver_kind == :instance && CORE_ENUMERABLE_RECEIVERS.include?(site.receiver_name)
-
-          fact = site.metadata['receiver_value_fact']
-          return unless fact.is_a?(Hash) && fact['kind'].to_s == 'container' && fact['exact'] == true
-
-          { 'array' => 'Array', 'hash' => 'Hash' }[fact.dig('summary', 'type').to_s]
         end
 
         def kernel_output_call?(site, graph)

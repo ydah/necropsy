@@ -2,6 +2,8 @@
 
 module Necropsy
   class AstScanner
+    ENUMERATOR_READS = (RubyProtocols::ENUMERABLE_MESSAGES | %w[each next next_values peek peek_values with_index with_object]).freeze
+
     private
 
     def build_call_sites(node, context)
@@ -51,7 +53,7 @@ module Necropsy
 
       return nil unless message
 
-      scanned_call_site(
+      site = scanned_call_site(
         source_node: node,
         context: context,
         role: :call,
@@ -61,6 +63,36 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
+      if RubyProtocols.deferred_enumerator?(site) && !message_override
+        result = context.flow_result&.fact_for(node)
+        (@enumerator_sources ||= {}.compare_by_identity)[result] = [site, receiver_fact] if result&.origin == 'call_result'
+      end
+      (@enumerator_reads ||= []) << [receiver_fact, site] if receiver_fact&.origin == 'call_result' && enumerator_reader?(site, node)
+      site
+    end
+
+    def enumerator_reader?(site, node)
+      if %w[first take min max min_by max_by].include?(site.message)
+        count = node.arguments&.arguments&.first
+        return false if count.is_a?(Prism::IntegerNode) && count.value.zero?
+      end
+      ENUMERATOR_READS.include?(site.message)
+    end
+
+    def link_enumerator_reads
+      @enumerator_reads&.each do |fact, reader|
+        source, previous = @enumerator_sources&.[](fact)
+        next unless source
+
+        reader.metadata['receiver_call_site_id'] = source.call_site_id
+        next if RubyProtocols.deferred_enumerator?(reader)
+
+        while source && !source.metadata['enumerator_consumed']
+          source.metadata['enumerator_consumed'] = true
+          source, previous = @enumerator_sources[previous]
+        end
+      end
+      @enumerator_sources = @enumerator_reads = nil
     end
 
     def finite_message_names(node, context)
@@ -328,7 +360,6 @@ module Necropsy
     def visibility_candidates(symbol_id, definitions)
       @visibility_candidates ||= {}
       @visibility_indexed_count ||= 0
-      # Visibility changes replace definitions in place, so their indexes stay valid.
       @visibility_indexed_count.upto(definitions.length - 1) do |index|
         (@visibility_candidates[definitions[index].symbol_id] ||= []) << index
       end

@@ -1,0 +1,116 @@
+# frozen_string_literal: true
+
+RSpec.describe 'Enumerable result consumption' do
+  def analyze(source)
+    project_source = <<~RUBY
+      class Bag
+        include Enumerable
+        def each = yield(4)
+      end
+      #{source}
+    RUBY
+
+    with_project(files: { 'bin/main.rb' => project_source }) do |root|
+      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+    end
+  end
+
+  def iterations(report)
+    report.graph.call_sites.select { |site| site.message == 'each' && site.metadata['derived_via'] == 'rta_implicit' }
+  end
+
+  {
+    'Bag.new.map.to_a' => %w[map to_a none],
+    'Bag.new.map.take(1)' => %w[map take none],
+    'Bag.new.map.find_index(4)' => %w[map find_index none],
+    'Bag.new.map(&nil).entries' => %w[map entries nil],
+    'Bag.new.select.each { |value| value > 1 }' => %w[select each none],
+    'iterator = Bag.new.map; iterator.next' => %w[map next none],
+    'iterator = Bag.new.find_index; saved = iterator; iterator = nil; saved.peek' => %w[find_index peek none]
+  }.each do |source, (producer, consumer, block_kind)|
+    it "activates the original each for #{source}" do
+      report = analyze(source)
+      sites = report.graph.call_sites
+      origin = sites.find { |site| site.message == producer }
+      use = sites.find { |site| site.message == consumer && !site.metadata['derived_via'] }
+
+      expect(origin.metadata.fetch('block_kind')).to eq(block_kind)
+      expect(use.metadata['receiver_call_site_id']).to eq(origin.call_site_id)
+      expect(iterations(report).map { |site| site.metadata['derived_from_call_site_id'] }).to eq([origin.call_site_id])
+      expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+    end
+  end
+
+  it 'does not activate a discarded, unconsumed or replaced result' do
+    report = analyze(<<~RUBY)
+      Bag.new.map
+      Bag.new.map(&nil).size
+      Bag.new.map.take(0)
+      Bag.new.map.first(0)
+      Bag.new.map.find_index
+      Bag.new.map.with_index
+      Bag.new.map.select
+      Bag.new.select.each
+      Bag.new.map.each(&nil)
+      iterator = Bag.new.find_index
+      iterator = (1..3).to_enum
+      iterator.next
+    RUBY
+
+    expect(iterations(report)).to be_empty
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+  end
+
+  it 'resolves the outer each on the enumerator without activating another allocated class' do
+    report = analyze(<<~RUBY)
+      class Other
+        def each = yield(0)
+      end
+      Other.new
+      Bag.new.select.each { |value| value > 1 }
+    RUBY
+
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#each').graph_id)
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to include('Other#each')
+  end
+
+  it 'keeps ordinary dispatch when a replacement operation returns another iterable' do
+    report = analyze(<<~RUBY)
+      class Other
+        def each = yield(0)
+      end
+      class Bag
+        def select = Other.new
+      end
+      Bag.new.select.each { |value| value }
+    RUBY
+
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Other#each').graph_id)
+  end
+
+  it 'tracks a sequence of deferred reads until a terminal operation starts iteration' do
+    report = analyze('iterator = Bag.new.map.with_index; iterator.select.to_a')
+
+    expect(iterations(report).map { |site| site.metadata['implicit_from'] }).to eq(['map'])
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+  end
+
+  it 'does not conflate separate producer calls or activate an overridden map' do
+    report = analyze(<<~RUBY)
+      class Other
+        include Enumerable
+        def each = yield(7)
+        def map = [1, 2]
+      end
+      first = Bag.new.map
+      Bag.new.map
+      Other.new.map.to_a
+      first.next
+    RUBY
+
+    sources = report.graph.call_sites.select { |site| site.message == 'map' }
+    expect(iterations(report).map { |site| site.metadata['derived_from_call_site_id'] }).to eq([sources.first.call_site_id])
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#each').graph_id)
+  end
+end

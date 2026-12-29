@@ -7,6 +7,8 @@ module Necropsy
     class ResolutionLedger
       include ResolutionStore
 
+      public :unique_call_site
+
       alias stored_resolution_records resolution_records
       alias stored_resolution_status_counts resolution_status_counts
       alias stored_call_sites_resolving_definition call_sites_resolving_definition

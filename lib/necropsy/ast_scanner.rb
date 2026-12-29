@@ -2,6 +2,7 @@
 
 require 'prism'
 require 'forwardable'
+require_relative 'ruby_protocols'
 require_relative 'ast_scanner/definition_emitter'
 require_relative 'ast_scanner/file_scanner'
 require_relative 'ast_scanner/call_site_emitter'
@@ -284,6 +285,7 @@ module Necropsy
         record_parse_errors: method(:record_parse_errors),
         record_source_failure: method(:record_source_failure)
       ).scan(parsed)
+      link_enumerator_reads
     end
 
     def index_constants(node, nesting, writes, file, conditional: false)

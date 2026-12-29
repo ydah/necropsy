@@ -2,6 +2,7 @@
 
 module Necropsy
   module RubyProtocols
+    CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
     ENUMERABLE_MESSAGES = %w[
       all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
       each_slice each_with_index each_with_object entries filter filter_map find find_all find_index
@@ -11,9 +12,9 @@ module Necropsy
     ].to_set.freeze
     COMPARABLE_MESSAGES = %w[< <= == > >= between? clamp].to_set.freeze
     DEFERRED_ENUMERATORS = %w[
-      collect collect_concat cycle detect drop_while each_cons each_entry each_slice
+      collect collect_concat cycle detect drop_while each each_cons each_entry each_slice
       each_with_index each_with_object filter filter_map find find_all flat_map group_by
-      map max_by min_by minmax_by partition reject reverse_each select sort_by take_while
+      map max_by min_by minmax_by partition reject reverse_each select sort_by take_while with_index with_object
     ].to_set.freeze
 
     def self.deferred_enumerator?(site)
@@ -21,6 +22,15 @@ module Necropsy
       return false if site.message == 'find_index' && site.metadata.dig('arguments', 'positional_count') != 0
 
       %w[none nil].include?(site.metadata['block_kind'])
+    end
+
+    def self.core_container_owner(site)
+      return site.receiver_name if site.receiver_kind == :instance && CORE_ENUMERABLE_RECEIVERS.include?(site.receiver_name)
+
+      fact = site.metadata['receiver_value_fact']
+      return unless fact.is_a?(Hash) && fact['kind'].to_s == 'container' && fact['exact'] == true
+
+      { 'array' => 'Array', 'hash' => 'Hash' }[fact.dig('summary', 'type').to_s]
     end
 
     def self.owner(message)
