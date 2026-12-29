@@ -156,7 +156,9 @@ module Necropsy
     end
 
     def roots_for(paths)
-      paths.filter_map { |path| file_roots_by_path[path] }.uniq(&:graph_id).sort_by(&:graph_id)
+      paths.filter_map do |path|
+        file_roots_by_path[path] || file_roots_by_path[project.canonical_source_path(path)]
+      end.uniq(&:graph_id).sort_by(&:graph_id)
     end
 
     def file_roots

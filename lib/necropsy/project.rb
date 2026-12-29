@@ -80,6 +80,18 @@ module Necropsy
       false
     end
 
+    def canonical_source_path(relative)
+      file = File.absolute_path(relative, root)
+      return unless file.start_with?(@root_prefix) && File.file?(file)
+      return if symlink_path?(file)
+
+      prefix = File.join(@real_root ||= File.realpath(root), '')
+      actual = File.realpath(file)
+      actual.delete_prefix(prefix) if actual.start_with?(prefix)
+    rescue ArgumentError, SystemCallError, EncodingError
+      nil
+    end
+
     def frameworks
       @frameworks ||= config.frameworks(
         detected_frameworks: FrameworkDetector.new(root: root).detect(reference_files)

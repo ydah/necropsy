@@ -110,6 +110,31 @@ RSpec.describe Necropsy::LoadGraph do
     end
   end
 
+  it 'resolves differently cased paths only when the file system identifies the same file' do
+    files = {
+      'bin/tool' => <<~'SOURCE',
+        #!/usr/bin/env ruby
+        require "#{__dir__}/../lib/Worker"
+      SOURCE
+      'lib/worker.rb' => "class Worker; def self.run = true; end\nWorker.run\n"
+    }
+    with_project(files: files) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      same_file = File.identical?(File.join(root, 'lib/Worker.rb'), File.join(root, 'lib/worker.rb'))
+      expect(graph.observation.dig('load_graph', 'resolved_count')).to eq(same_file ? 1 : 0)
+      expect(report.reachability.runtime_alive.include?(graph.nodes.fetch('Worker.run').graph_id)).to eq(same_file)
+    end
+  end
+
+  it 'does not follow skipped symlinks to find a spelling of a file' do
+    with_project(files: { 'lib/loader.rb' => "require_relative 'linked'\n", 'lib/real.rb' => "REAL = true\n" }) do |root|
+      File.symlink('real.rb', File.join(root, 'lib/linked.rb'))
+      graph = Necropsy.analyze(root: root).graph
+      expect(graph.observation.dig('load_graph', 'resolved_count')).to eq(0)
+    end
+  end
+
   it 'keeps generated names on the calling instance conservative without affecting other class bodies' do
     files = {
       'lib/loader.rb' => <<~'SOURCE',
