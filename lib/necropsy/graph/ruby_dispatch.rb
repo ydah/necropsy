@@ -1021,6 +1021,8 @@ module Necropsy
                      method_lookup_chain(extension).map { |candidate| [candidate, '#'] }
                    end
                    [*prepends, [owner, '.'], *extensions, *singleton_lookup_entries(info.superclass, seen)]
+                 elsif (parent = implicit_core_parent(owner))
+                   [[owner, '.'], *singleton_lookup_entries(parent, seen)]
                  else
                    [[owner, '.']]
                  end
@@ -1098,9 +1100,14 @@ module Necropsy
         prepends = info ? info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
         includes = info ? info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
         includes.concat(method_lookup_chain('Kernel', seen)) if owner == 'Object' && class_info('Kernel')
-        parent = info&.superclass || CORE_PARENTS[owner]
-        parent = nil if owner == 'Object' && !info && !class_info('BasicObject')
+        parent = info&.superclass || implicit_core_parent(owner)
         prepends + [owner] + includes + method_lookup_chain(parent, seen)
+      end
+
+      def implicit_core_parent(owner)
+        return if owner == 'Object' && !class_info('BasicObject')
+
+        CORE_PARENTS[owner]
       end
 
       def ancestor_chain(owner)

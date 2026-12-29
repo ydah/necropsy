@@ -31,6 +31,21 @@ RSpec.describe 'Ruby super lookup' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'checks inherited singleton methods before Class even without a scanned Object' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class BasicObject
+        def self.fetch = :inherited
+      end
+      class Class
+        def fetch = :shadowed
+      end
+      class Host; end
+      Host.fetch
+    RUBY
+    expect(report.findings.map { |finding| finding.node.symbol_id }).to eq(['Class#fetch'])
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
   it 'reaches Object and Kernel on class objects and BasicObject on instances' do
     report = analyze('bin/run.rb' => <<~RUBY)
       class Object
