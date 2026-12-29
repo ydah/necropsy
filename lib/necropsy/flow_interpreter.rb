@@ -8,6 +8,7 @@ module Necropsy
     MAX_ATOMS = 8
     REFLECTIVE_CALLS = %i[method public_method instance_method public_instance_method].freeze
     SEND_CALLS = %i[send public_send __send__].freeze
+    LAMBDA_CALLS = %i[call [] === yield].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       delete_if fill force_encoding insert keep_if pop prepend push rehash replace setbyte shift store unshift update
@@ -205,9 +206,9 @@ module Necropsy
       evaluate(node.statements)
     end
 
-    def evaluate_branch(branch)
+    def evaluate_branch(branch, locals = @locals)
       previous = @locals
-      @locals = previous.dup
+      @locals = locals.dup
       value = evaluate(branch)
       [value, @locals, transfer?(value) ? value.kind : nil]
     ensure
@@ -249,7 +250,8 @@ module Necropsy
     end
 
     def evaluate_call(node)
-      receiver_fact = evaluate(node.receiver) if node.receiver
+      lambda = invoked_lambda(node)
+      receiver_fact = evaluate(node.receiver) if node.receiver && !lambda
       return receiver_fact if transfer?(receiver_fact)
 
       arguments = Array(node.arguments&.arguments)
@@ -257,9 +259,15 @@ module Necropsy
         argument_fact = evaluate(argument)
         return argument_fact if transfer?(argument_fact)
       end
+      if lambda
+        invalidate_block_effects(lambda, nil, arguments)
+        receiver_fact = evaluate(node.receiver)
+      end
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       invalidate_block_effects(node.block, receiver_fact, arguments) if node.block.is_a?(Prism::BlockNode)
+      return callable_result(receiver_fact) if lambda
+
       invalidate_mutable_fact(receiver_fact) if mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
 
@@ -414,7 +422,8 @@ module Necropsy
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
-      value, = evaluate_branch(node.body)
+      locals = node.locals.empty? ? @locals : @locals.except(*node.locals)
+      value, = evaluate_branch(node.body, locals)
       value = return_fact(value)
       ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                     summary: { 'return_fact' => value.to_h })
@@ -547,18 +556,32 @@ module Necropsy
       names.uniq
     end
 
+    def invoked_lambda(node)
+      return unless node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name)
+
+      receiver = node.receiver
+      while receiver.is_a?(Prism::ParenthesesNode)
+        consume_step!
+        body = receiver.body
+        return unless body.is_a?(Prism::StatementsNode) && body.body.one?
+
+        receiver = body.body.first
+      end
+      receiver if receiver.is_a?(Prism::LambdaNode)
+    end
+
     def invalidate_block_effects(block, call_receiver, arguments)
-      pending = [[block, 0]]
+      pending = [[block, 0, true]]
       captures = {}
       writes = {}
       mutation_receivers = []
       ambiguous_mutation = false
       until pending.empty?
-        node, depth = pending.pop
+        node, depth, invoked = pending.pop
         consume_step!
-        next if node.is_a?(Prism::LambdaNode)
+        next if node.is_a?(Prism::LambdaNode) && !invoked
 
-        depth += 1 if node.is_a?(Prism::BlockNode)
+        depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
         if LOCAL_WRITE.match?(node.type) && node.depth >= depth
           writes[node.name] = true
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
@@ -573,7 +596,11 @@ module Necropsy
             ambiguous_mutation = true
           end
         end
-        enclosing_scope_children(node).each { |child| pending << [child, depth] }
+        lambda = invoked_lambda(node)
+        pending << [lambda, depth, true] if lambda
+        enclosing_scope_children(node).each do |child|
+          pending << [child, depth] unless lambda && child.equal?(node.receiver)
+        end
       end
 
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
@@ -595,7 +622,7 @@ module Necropsy
       if SEND_CALLS.include?(name)
         names = selector_fact&.values if selector_fact&.exact && %i[string_set symbol_set].include?(selector_fact.kind)
         names ||= [literal_key(selector)&.last].compact
-        return names.any? { |method| mutating_method?(method.to_sym) }
+        return names.empty? || names.any? { |method| mutating_method?(method.to_sym) }
       end
 
       mutating_method?(name)
