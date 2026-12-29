@@ -11,9 +11,10 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil)
+                   constant_lookup: nil, const_get_lookup: nil)
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
+      @const_get_lookup = const_get_lookup
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -224,6 +225,7 @@ module Necropsy
       end
       return receiver_fact.with(summary: receiver_fact.summary.merge('bound' => true)) if node.name == :bind && receiver_fact&.from_unbound_method?
       return reflective_callable(node, receiver_fact) if REFLECTIVE_CALLS.include?(node.name)
+      return reflected_constant(receiver_fact, arguments) if node.name == :const_get && @const_get_lookup && receiver_fact&.exact_class_object?
       return ValueFact.instance_types(receiver_fact.values) if node.name == :new && receiver_fact&.exact_class_object?
       return concatenate_strings(receiver_fact, arguments.first) if node.name == :+ && receiver_fact
 
@@ -530,6 +532,23 @@ module Necropsy
       return ValueFact.new(kind: :method_table_set, exact: false, origin: :atom_budget) if tables.size > MAX_ATOMS
 
       ValueFact.new(kind: :method_table_set, origin: :branch_join, summary: { 'tables' => tables })
+    end
+
+    def reflected_constant(receiver, arguments)
+      names = @value_facts[arguments.first]
+      return ValueFact.unknown(:dynamic_constant) unless names&.exact && %i[symbol_set string_set].include?(names.kind)
+
+      literal_flag = arguments.size == 2 && %i[true_node false_node nil_node].include?(arguments.last.type)
+      return ValueFact.unknown(:dynamic_constant) unless arguments.one? || literal_flag
+      return ValueFact.unknown(:atom_budget) if receiver.values.size * names.values.size > MAX_ATOMS
+
+      inherit = arguments.one? || arguments.last.is_a?(Prism::TrueNode)
+      join_facts(receiver.values.product(names.values).map do |owner, name|
+        return ValueFact.unknown(:invalid_constant) unless name.ascii_only? && name.match?(/\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\z/)
+        return ValueFact.unknown(:invalid_constant) if names.kind == :symbol_set && name.include?('::')
+
+        @const_get_lookup.call(owner, name, inherit)
+      end)
     end
 
     def constant_value(node)

@@ -180,6 +180,9 @@ module Necropsy
     def collect_constant_facts(files)
       @unresolved_constant_writes = Set.new
       @uncertain_constant_ancestry = Set.new
+      @const_get_overrides = Set.new
+      @dynamic_const_get_override = false
+      @const_get_lookup = method(:reflected_constant_fact)
       @constant_mixins = {}
       @constant_prepends = Set.new
       indexed_writes = files.flat_map do |file|
@@ -236,6 +239,7 @@ module Necropsy
       FlowInterpreter.new(
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
+        const_get_lookup: @const_get_lookup,
         allow_constant_writes: false
       ).analyze(node)
     end
@@ -255,7 +259,17 @@ module Necropsy
 
     def index_constants(node, nesting, writes, conditional: false)
       case node
-      when nil, Prism::DefNode, Prism::SingletonClassNode
+      when nil
+        return
+      when Prism::DefNode
+        mark_const_get_override(node.receiver, nesting) if node.name == :const_get
+        @dynamic_const_get_override ||= installs_const_get?(node.body) if node.body&.slice&.include?('const_get')
+        return
+      when Prism::SingletonClassNode
+        mark_const_get_override(node.expression, nesting)
+        return
+      when Prism::AliasMethodNode
+        mark_const_get_override(nil, nesting) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
         return
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
@@ -281,6 +295,14 @@ module Necropsy
       when Prism::ConstantPathAndWriteNode, Prism::ConstantPathOrWriteNode, Prism::ConstantPathOperatorWriteNode
         writes << [node.target, nil, nesting]
       when Prism::CallNode
+        case node.name
+        when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
+          mark_const_get_override(node.receiver, nesting)
+        when :define_singleton_method, :alias_method, :define_method
+          mark_const_get_override(node.receiver, nesting) if [nil, 'const_get'].include?(literal_argument(node, index: 0))
+        when :include, :prepend
+          mark_const_get_override(node.receiver, nesting) if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
+        end
         if nesting.first && %i[include prepend].include?(node.name) && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
           mixins = (@constant_mixins[nesting.first] ||= [])
           @constant_prepends << nesting.first if node.name == :prepend
@@ -311,6 +333,75 @@ module Necropsy
       "#{owner}::#{target.name}"
     end
 
+    def mark_const_get_override(receiver, nesting)
+      receiver = receiver.receiver if receiver.is_a?(Prism::CallNode) && receiver.name == :singleton_class
+      if !receiver || receiver.is_a?(Prism::SelfNode)
+        @const_get_overrides << nesting.first
+      elsif (name = constant_name(receiver))
+        @const_get_overrides.merge(constant_candidates(name, nesting))
+      else
+        @dynamic_const_get_override = true
+      end
+    end
+
+    def installs_const_get?(node)
+      case node
+      when Prism::DefNode
+        return true if node.name == :const_get
+      when Prism::CallNode
+        return true if %i[define_singleton_method alias_method define_method].include?(node.name) && literal_argument(node, index: 0) == 'const_get'
+      end
+
+      node.compact_child_nodes.any? { |child| installs_const_get?(child) }
+    end
+
+    def builtin_const_get?(owner)
+      return false if @dynamic_const_get_override || @constant_mixins.key?('Class') || @constant_prepends.include?('Module')
+
+      seen = Set.new(%w[Module Class])
+      loop do
+        return false if !seen.add?(owner) || @uncertain_constant_ancestry.include?(owner)
+        break if %w[Object BasicObject].include?(owner)
+
+        parents = class_data.dig(owner, :superclass_candidates)
+        return false unless parents
+        break if parents.empty?
+
+        key = known_constant_key(parents) || parents.last
+        owner = constant_namespace(fact_for_constant_key(key))
+      end
+
+      return false if @const_get_overrides.intersect?(seen)
+
+      @const_get_overrides.none? do |name|
+        fact = constant_facts[name]
+        fact && (!fact.exact_class_object? || fact.values.any? { |value| seen.include?(value) })
+      end
+    end
+
+    def reflected_constant_fact(owner, name, inherit)
+      return UNKNOWN_CONSTANT_FACT unless builtin_const_get?(owner)
+
+      owner = 'Object' if name.start_with?('::')
+      fact = nil
+      name.delete_prefix('::').split('::').each do |segment|
+        return UNKNOWN_CONSTANT_FACT unless owner && !@unresolved_constant_writes.include?(segment)
+
+        key = owner == 'Object' ? segment : "#{owner}::#{segment}"
+        fact = if constant_facts.key?(key) || class_data.key?(key)
+                 fact_for_constant_key(key)
+               elsif inherit
+                 ancestral_constant_fact(owner, segment, qualified: true)
+               end
+        return UNKNOWN_CONSTANT_FACT unless fact
+
+        owner = constant_namespace(fact)
+      end
+      return UNKNOWN_CONSTANT_FACT unless fact.exact_class_object? && fact.values.all? { |value| class_data.key?(value) }
+
+      fact
+    end
+
     def constant_fact_for(name, nesting)
       return lexical_constant_fact(name, nesting) unless name.include?('::')
 
@@ -336,7 +427,7 @@ module Necropsy
 
       owner = nesting.first
       ancestral_constant_fact(owner, name, qualified: false) ||
-        fact_for_constant_key(known_constant_key([name]) || "#{owner}::#{name}")
+        fact_for_constant_key(name == 'Object' || known_constant_key([name]) ? name : "#{owner}::#{name}")
     end
 
     def known_constant_key(candidates)
