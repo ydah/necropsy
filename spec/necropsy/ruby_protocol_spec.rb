@@ -219,6 +219,21 @@ RSpec.describe 'Ruby protocol dispatch' do
     expect(runtime_methods(report)).to include('Visit#each', 'Hash#map')
   end
 
+  it 'scans calls on receivers that can be either an Array or a Hash' do
+    report = analyze(<<~RUBY)
+      class Array
+        def tag = :array
+      end
+      class Hash
+        def tag = :hash
+      end
+      items = flag ? [1] : { key: 2 }
+      items.tag
+    RUBY
+
+    expect(runtime_methods(report)).to include('Array#tag', 'Hash#tag')
+  end
+
   it 'preserves the core ancestors and per-object extensions of a literal' do
     report = analyze(<<~RUBY)
       module Enumerable

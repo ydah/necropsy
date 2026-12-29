@@ -22,6 +22,21 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.issues).to eq([])
   end
 
+  it 'joins alternative containers by type while keeping all possible entries' do
+    source = Prism.parse('items = flag ? [Red.new] : [Blue.new]; items.first; items[0]').value
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+
+    expect(result.fact_for(source.statements.body[1].receiver).summary).to eq('type' => 'array')
+    expect(result.return_fact).to have_attributes(kind: :instance_types, values: %w[Blue Red])
+  end
+
+  it 'does not restore a precise type after merging an array with a mixed container' do
+    source = Prism.parse('other = flag ? [1] : { id: 1 }; items = second ? [1] : other; items').value
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+
+    expect(result.return_fact.summary).to be_nil
+  end
+
   it 'records exact literal array element types and call block presence for protocol summaries' do
     source = <<~RUBY
       class Item

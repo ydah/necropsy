@@ -200,7 +200,7 @@ module Necropsy
       else
         return unless fact&.kind == :container && fact.exact && !@escaped_values&.[](fact)
 
-        RubyProtocols::CONTAINER_OWNERS[fact.summary['type']]
+        RubyProtocols::CONTAINER_OWNERS[fact.summary&.fetch('type', nil)]
       end
     end
 

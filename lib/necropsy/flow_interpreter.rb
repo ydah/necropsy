@@ -732,9 +732,18 @@ module Necropsy
         exact: true,
         nilable: facts.any?(&:nilable),
         origin: :branch_join,
-        summary: facts.map(&:summary).compact.uniq.one? ? facts.first.summary : nil
+        summary: joined_summary(facts)
       )
       mutable_kind?(fact.kind) ? track_joined_fact(fact, facts) : fact
+    end
+
+    def joined_summary(facts)
+      summary = facts.first.summary
+      return summary if facts.all? { |fact| fact.summary == summary }
+      return unless facts.first.kind == :container
+
+      type = summary&.fetch('type', nil)
+      { 'type' => type } if type && facts.all? { |fact| fact.summary&.fetch('type', nil) == type }
     end
 
     def track_joined_fact(fact, inputs)
