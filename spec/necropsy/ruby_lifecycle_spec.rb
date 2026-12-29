@@ -163,4 +163,73 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     )
     expect(findings(report)).to eq('Feature.included' => :unreachable)
   end
+
+  it 'dispatches inherited for Class.new and parenthesized superclasses at the caller' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Parent
+        def self.inherited(child) = register(child)
+        def self.register(child) = child
+      end
+      class Factory
+        def self.build
+          parent = Parent
+          Class.new(parent)
+        end
+      end
+      Factory.build
+      class Named < (Parent); end
+      ::Class.new(Parent)
+    RUBY
+    graph = report.graph
+    calls = graph.call_sites.select { |site| site.message == 'inherited' }
+    expect(calls.map { |site| [graph.nodes.fetch(site.caller_id).symbol_id, site.line] }).to contain_exactly(
+      ['Factory.build', 8], ['file:bin/run.rb', 12], ['file:bin/run.rb', 13]
+    )
+    expect(report.findings).to be_empty
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'does not treat a namespaced Class constant as Ruby Class' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Parent; def self.inherited(child); end; end
+      module App
+        class Class; def self.new(parent) = parent; end
+        Class.new(Parent)
+      end
+    RUBY
+    expect(findings(report)).to eq('Parent.inherited' => :unreachable)
+  end
+
+  it 'ties explicit and conditional mixin hooks to the invoking method or file' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module Feature
+        def self.included(host) = register(host)
+        def self.prepended(host) = register(host)
+        def self.extended(host) = register(host)
+        def self.register(host) = host
+      end
+      class Host
+        def self.install
+          mixin = Feature
+          include mixin
+        end
+        def self.unused
+          extend Feature
+        end
+      end
+      Host.install
+      Host.prepend(Feature) if enabled?
+      Object.new.extend(Feature)
+      include Feature
+    RUBY
+
+    graph = report.graph
+    calls = graph.call_sites.select { |site| %w[included extended prepended].include?(site.message) }
+    expect(calls.map { |site| [graph.nodes.fetch(site.caller_id).symbol_id, site.message] }).to contain_exactly(
+      %w[Host.install included], %w[Host.unused extended], %w[file:bin/run.rb prepended],
+      %w[file:bin/run.rb extended], %w[file:bin/run.rb included]
+    )
+    expect(findings(report)).to eq('Host.unused' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
 end

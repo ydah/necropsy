@@ -72,6 +72,7 @@ module Necropsy
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
+      new: %w[inherited],
       include: %w[append_features included],
       prepend: %w[prepend_features prepended],
       extend: %w[extend_object extended]

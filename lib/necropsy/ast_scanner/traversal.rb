@@ -63,7 +63,7 @@ module Necropsy
       namespace = qualify_constant(constant_name(node.constant_path), context.namespace)
       record_class_info(node, namespace, context)
       if node.is_a?(Prism::ClassNode) && node.superclass
-        defer_lifecycle_callbacks(:class, node.superclass, context, [class_data.dig(namespace, :superclass_candidates)])
+        defer_lifecycle_callbacks(:class, node.superclass, context, [node.superclass])
         visit(node.superclass, context)
       end
       child_context = context.dup
@@ -144,13 +144,21 @@ module Necropsy
       defaults.each { |default| visit(default, context) }
     end
 
-    def defer_lifecycle_callbacks(origin, source, context, groups)
-      receivers = groups.filter_map do |candidates|
-        next unless candidates
+    def lifecycle_receivers(argument, context)
+      return [context.owner] if argument.is_a?(Prism::SelfNode) && context.owner && context.static_ancestry
 
-        key = known_constant_key(candidates) || candidates.first
-        constant_facts.key?(key) ? constant_namespace(constant_facts[key]) : key
-      end
+      fact = context.flow_result&.fact_for(argument)
+      return fact.values if fact&.exact_class_object?
+
+      name = constant_name(argument)
+      return [] unless name
+
+      candidates = ancestry_candidates(name, context.lexical_nesting)
+      [known_constant_key(candidates) || candidates.first]
+    end
+
+    def defer_lifecycle_callbacks(origin, source, context, arguments)
+      receivers = arguments.flat_map { |argument| lifecycle_receivers(argument, context) }
       return if receivers.empty?
 
       # A Prism node would keep its entire source file alive through the last scan.
@@ -158,7 +166,7 @@ module Necropsy
         caller_id: context.current_caller_id, file: context.relative_file, test: context.test,
         line: source.location.start_line, structural_digest: DefinitionIdentity.body_digest(source)
       }
-      receivers.each { |receiver| @lifecycle_declarations << [origin, receiver, location] }
+      receivers.reverse_each { |receiver| @lifecycle_declarations << [origin, receiver, location] }
     end
 
     def record_lifecycle_callbacks

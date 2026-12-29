@@ -39,8 +39,11 @@ module Necropsy
 
       def handle_module_relation(node, context)
         return unless MODULE_RELATION_MACROS.include?(node.name)
+        return if !context.singleton_scope && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)) &&
+                  definition_macro_overridden?(context, node.name)
+
+        defer_lifecycle_callbacks(node.name, node, context, arguments(node))
         return unless context.owner
-        return if node.receiver.nil? && !context.singleton_scope && definition_macro_overridden?(context, node.name)
 
         unless static_module_relation?(node, context)
           constants = arguments(node).filter_map { |argument| constant_name(argument) }
@@ -57,11 +60,9 @@ module Necropsy
           return
         end
 
-        groups = []
         if node.name == :extend && arguments(node).any?(Prism::SelfNode)
           class_record(context.owner)[:extends] << [context.owner]
           class_record(context.owner)[:singleton_includes] << [context.owner]
-          groups << [context.owner]
         end
 
         dynamic_arguments = arguments(node).reject do |argument|
@@ -83,12 +84,10 @@ module Necropsy
         key = module_relation_key(node.name, context)
         constants.reverse_each do |constant|
           candidates = ancestry_candidates(constant, context.lexical_nesting)
-          groups << candidates
           data[key] << candidates
           (data[:test_module_relations] ||= {}.compare_by_identity)[candidates] = true if context.test
           data[:extends] << candidates if key == :singleton_includes && node.name == :extend
         end
-        defer_lifecycle_callbacks(node.name, node, context, groups)
       end
 
       def static_module_relation?(node, context)

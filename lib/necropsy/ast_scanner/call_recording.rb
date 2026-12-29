@@ -143,10 +143,20 @@ module Necropsy
       receiver = class_object_receiver(receiver_fact, node.name) || class_receiver(node.receiver, context)
       return unless receiver[:kind] == :constant
 
+      if node.name == :new && arguments(node).one? && class_constructor?(node.receiver, receiver, context)
+        defer_lifecycle_callbacks(:new, node, context, arguments(node))
+      end
       Array(receiver[:candidates] || receiver[:name]).each do |name|
         instantiated_classes << name unless receiver[:relative] && class_data.dig(name, :kind) == :module
       end
       record_initialize_call(node, context, receiver)
+    end
+
+    def class_constructor?(expression, receiver, context)
+      return true if receiver[:name] == 'Class'
+      return false unless constant_name(expression) == 'Class'
+
+      !known_constant_key(constant_candidates('Class', context.lexical_nesting))
     end
 
     def class_object_receiver(fact, message)
