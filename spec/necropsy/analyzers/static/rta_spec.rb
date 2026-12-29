@@ -27,6 +27,23 @@ RSpec.describe Necropsy::Analyzers::Static::RTA do
     let(:site) { call_site(caller_id: caller.id, message: 'render', receiver_kind: :unknown) }
     let(:graph) { graph_with(nodes: [caller, live, dead], call_sites: [site], instantiated_classes: Set['Live']) }
 
+    it 'does not dispatch super outside a known lookup chain' do
+      current = node('Caller#render', owner: 'Caller')
+      site = call_site(caller_id: current.id, message: 'render', receiver_kind: :super)
+      graph = graph_with(nodes: [current, live], call_sites: [site], class_infos: [class_info('Caller')])
+
+      expect(analyzer.analyze(graph, nil).edge_evidences).to be_empty
+    end
+
+    it 'does not replace a complete visibility rejection with same-name targets' do
+      hidden = node('Dead#render', owner: 'Dead', visibility: :private)
+      site = call_site(caller_id: caller.id, message: 'render', receiver_kind: :instance, receiver_name: 'Dead')
+      graph = graph_with(nodes: [caller, live, hidden], call_sites: [site], class_infos: [class_info('Dead')],
+                         instantiated_classes: Set['Live', 'Dead'])
+
+      expect(analyzer.analyze(graph, nil).edge_evidences).to be_empty
+    end
+
     it 'filters instance call targets to instantiated classes' do
       expect(result.edge_evidences.map(&:callee_id)).to eq(['Live#render'])
       emitted = result.edge_evidences.first.evidence
@@ -301,12 +318,14 @@ RSpec.describe Necropsy::Analyzers::Static::RTA do
     it 'connects scanned literal container facts through the derived protocol edge' do
       source = <<~RUBY
         class Item
-          def <=>(other) = 0
+          private def <=>(other) = 0
+          protected def to_s = 'item'
         end
         class Client
           def run
             items = [Item.new, Item.new]
             items.sort
+            puts Item.new
           end
         end
       RUBY
@@ -319,7 +338,11 @@ RSpec.describe Necropsy::Analyzers::Static::RTA do
         target = scan.nodes.find { |node| node.symbol_id == 'Item#<=>' }
 
         expect(comparison).to have_attributes(receiver_kind: :instance, receiver_name: 'Item')
-        expect(result.edge_evidences).to include(have_attributes(callee_id: target.graph_id))
+        conversion = result.derived_call_sites.find { |derived| derived.message == 'to_s' }
+        expect(conversion.metadata).not_to have_key('argument_value_facts')
+        expect(comparison.metadata.dig('arguments', 'positional_count')).to eq(1)
+        expect(conversion.metadata.dig('arguments', 'positional_count')).to eq(0)
+        expect(result.edge_evidences.map(&:callee_id)).to include(target.graph_id, graph.nodes.fetch('Item#to_s').graph_id)
       end
     end
 

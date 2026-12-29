@@ -851,7 +851,7 @@ module Necropsy
 
       def protected_visibility_outcome(site, target)
         return :allow unless target.visibility == :protected
-        return :allow if site.synthetic_initialize?
+        return :allow if site.synthetic_initialize? || site.metadata['implicit_private_dispatch'] == true
 
         original = site.metadata['original_message'] || site.metadata[:original_message]
         return :reject if original.to_s == 'public_send' || site.public_only_reference?

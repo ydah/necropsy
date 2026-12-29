@@ -140,7 +140,8 @@ RSpec.describe 'Constructors on inherited receivers' do
       Job.build
     RUBY
 
-    expect(findings_for(source)).to be_empty
+    result = analyze(source)
+    expect(result.findings.map(&:node)).to contain_exactly(have_attributes(symbol_id: 'Parent.new', line: 6))
   end
 
   it 'starts super after the inherited constructor captured by an alias' do
@@ -166,6 +167,6 @@ RSpec.describe 'Constructors on inherited receivers' do
     call = graph.call_sites.find(&:synthetic_initialize?)
 
     expect(graph.method_lookup(call).targets.map(&:symbol_id)).to eq(['Job#initialize'])
-    expect(result.findings).to be_empty
+    expect(result.findings.map(&:node)).to contain_exactly(have_attributes(symbol_id: 'Job.new'))
   end
 end

@@ -17,6 +17,7 @@ module Necropsy
         CORE_COMPARISON_RECEIVERS = %w[Array].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
+        PROTOCOL_ARITIES = { 'to_s' => 0, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
         BLOCK_DEPENDENT_ENUMERABLE_MESSAGES = %w[
           all? any? chunk collect cycle detect drop_while each_cons each_entry each_slice
           each_with_index each_with_object filter find find_all flat_map group_by
@@ -156,21 +157,23 @@ module Necropsy
             line: site.line,
             test: site.test,
             dynamic: false,
-            metadata: site.metadata.except('receiver_candidates', 'receiver_value_fact').merge(
-              receiver_metadata,
+            metadata: receiver_metadata.merge(
               'implicit_from' => site.message,
+              'implicit_private_dispatch' => true,
               'protocol_receiver' => receiver_label,
               'derived_from_call_site_id' => site.call_site_id,
               'derived_via' => 'rta_implicit'
             ).tap do |metadata|
-              metadata['implicit_private_dispatch'] = true if message == 'respond_to_missing?'
+              if (arity = PROTOCOL_ARITIES[message])
+                metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] }
+              end
             end
           )
         end
 
         def protocol_receiver(site, receiver)
           if receiver == :same_receiver
-            metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact')
+            metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin')
             return [site.receiver_kind, site.receiver_name, metadata]
           end
 
@@ -268,10 +271,11 @@ module Necropsy
         end
 
         def rta_candidates(graph, site)
-          candidates = graph.cha_method_lookup(site).targets
-          return candidates if site.direct_lookup?
+          lookup = graph.cha_method_lookup(site)
+          candidates = lookup.targets
+          return candidates if site.direct_lookup? || site.receiver_kind == :super
 
-          candidates = fallback_candidates(graph, site) if candidates.empty?
+          candidates = fallback_candidates(graph, site) if candidates.empty? && !lookup.complete?
           graph.retain_rta_candidates(candidates, site)
         end
 
