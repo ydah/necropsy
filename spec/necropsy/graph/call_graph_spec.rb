@@ -118,6 +118,50 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph.to_h).to eq(original)
   end
 
+  it 'registers derived calls in order and ignores exact duplicates even when an ID is ambiguous' do
+    first = call_site(caller_id: 'Sample#run', message: 'render', call_site_id: 'call:v1:ambiguous')
+    second = first.with(line: 2)
+    third = call_site(caller_id: 'Sample#run', message: 'render', line: 3)
+    fourth = call_site(caller_id: 'Sample#run', message: 'render', line: 4)
+    graph = graph_with(nodes: [node('Sample#run')], call_sites: [first, second])
+    result = analyzer_result(derived_call_sites: [second.with(line: 2), third, fourth, third.with(line: 3)])
+    expect(graph.call_sites_for_message('render')).to eq([first, second])
+
+    2.times { graph.apply_result(result) }
+
+    expect(graph.call_sites).to eq([first, second, third, fourth])
+    expect(graph.call_sites_for_message('render')).to eq([first, second, third, fourth])
+  end
+
+  it 'registers derived calls without reading scanned call site IDs again' do
+    scanned = instance_double(Necropsy::CallSite, call_site_id: 'call:v1:scanned')
+    derived = call_site(caller_id: 'Sample#run', message: 'write')
+    graph = graph_with(nodes: [node('Sample#run')], call_sites: [scanned])
+    expect(scanned).not_to receive(:call_site_id)
+
+    graph.apply_result(analyzer_result(derived_call_sites: [derived]))
+
+    expect(graph.call_sites).to eq([scanned, derived])
+  end
+
+  it 'rolls back a derived call and its index entry when a later call conflicts' do
+    original = call_site(caller_id: 'Sample#run', message: 'render')
+    derived = call_site(caller_id: 'Sample#run', message: 'write')
+    replacement = derived.with(line: 2)
+    graph = graph_with(nodes: [node('Sample#run')], call_sites: [original])
+    expect(graph.call_sites_for_message('write')).to be_empty
+
+    expect { graph.apply_result(analyzer_result(derived_call_sites: [derived, replacement])) }.to raise_error(
+      Necropsy::Error, "Conflicting derived call site identity: #{derived.call_site_id}"
+    )
+    expect(graph.call_sites).to eq([original])
+    expect(graph.call_sites_for_message('write')).to be_empty
+
+    graph.apply_result(analyzer_result(derived_call_sites: [replacement]))
+
+    expect(graph.call_sites_for_message('write')).to eq([replacement])
+  end
+
   it 'resolves calls by receiver kind and RTA instantiated classes' do
     caller = node('Caller#run', owner: 'Caller', name: 'run')
     base = node('Base#render', owner: 'Base', name: 'render')

@@ -62,7 +62,16 @@ module Necropsy
       end
 
       def register_call_site(site)
-        @call_sites_by_id[site.call_site_id] = [site]
+        call_site_id = site.call_site_id
+        if (existing = @call_sites_by_id[call_site_id])
+          return false if existing.include?(site)
+
+          raise Error, "Conflicting derived call site identity: #{call_site_id}"
+        end
+
+        call_sites << site
+        @call_sites_by_id[call_site_id] = [site]
+        true
       end
 
       def refresh_resolution_derived_state

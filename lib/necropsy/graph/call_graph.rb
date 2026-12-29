@@ -525,12 +525,8 @@ module Necropsy
       Array(sites).each do |site|
         raise TypeError, 'derived call sites must be CallSite values' unless site.is_a?(CallSite)
 
-        existing = call_sites.select { |candidate| candidate.call_site_id == site.call_site_id }
-        next if existing.include?(site)
-        raise Error, "Conflicting derived call site identity: #{site.call_site_id}" if existing.any?
+        next unless resolution_ledger.register_call_site(site)
 
-        call_sites << site
-        resolution_ledger.register_call_site(site)
         @call_sites_by_message = nil
         @dispatch.reset! if site.receiver_kind == :super && site.message == 'new'
       end
