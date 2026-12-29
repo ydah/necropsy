@@ -6,13 +6,24 @@ module Necropsy
     # traversal and state. The scanner is passed as a narrow context so the
     # existing graph-building behavior remains unchanged.
     class DslRules
+      NODE_PATTERN_MACRO_OWNERS = %w[RuboCop::NodePattern::Macros RuboCop::AST::NodePattern::Macros].freeze
+
+      # shortcut: extracts helper tokens without validating the pattern, use a parser if validation is needed
+      NODE_PATTERN_HELPER_TOKENS = %r{
+        ".*?" | /(?:\\/|[^/])*(?<!\\)/[imxo]* | :[\w+@*/?!<>=~|%^&-]+ |
+        \#(?:[A-Z:][a-zA-Z_:]+\.[a-z][a-zA-Z0-9_]*[!?]?|([a-z][a-zA-Z0-9_]*[!?]?)) |
+        \#[^\n]*
+      }x
+      private_constant :NODE_PATTERN_MACRO_OWNERS, :NODE_PATTERN_HELPER_TOKENS
+
       def initialize(scanner)
         @scanner = scanner
       end
 
       %i[
-        add_definition add_generated_methods arguments callback_names class_record constant_candidates constant_name
-        convention_ancestors custom_validator_names delegated_method_name handled_call keyword_keys keyword_value
+        add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record constant_candidates constant_name
+        convention_ancestors custom_validator_names definition_macro_overridden? delegated_method_name handled_call
+        keyword_keys keyword_value known_constant_key
         literal_argument literal_name? literal_value method_kind_and_separator project record_delegate_target
         record_delegated_message
         entrypoint_hints record_semantic_blocker symbol_arguments visit visit_synthetic_body
@@ -70,6 +81,7 @@ module Necropsy
         constants.reverse_each do |constant|
           candidates = constant_candidates(constant, context.lexical_nesting)
           data[key] << candidates
+          (data[:test_module_relations] ||= {}.compare_by_identity)[candidates] = true if context.test
           data[:extends] << candidates if key == :singleton_includes && node.name == :extend
         end
       end
@@ -238,6 +250,7 @@ module Necropsy
       def handle_node_pattern(node, context)
         return false unless context.owner && !context.singleton_scope && context.current_caller_id == context.root_id
         return false unless node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+        return false if definition_macro_overridden?(context, node.name)
 
         args = arguments(node)
         return false unless args.length == 2 || (args.length == 3 && args.last.is_a?(Prism::KeywordHashNode))
@@ -246,7 +259,8 @@ module Necropsy
 
         name = literal_argument(node, index: 0)
         if name && !name.empty? && name.valid_encoding?
-          add_generated_methods(context, [name], node, defined_via: node.name)
+          definition = add_generated_methods(context, [name], node, defined_via: node.name).first
+          record_node_pattern_calls(args[1], context, definition)
         else
           record_semantic_blocker(
             :dynamic_generated_methods, node, context, "#{node.name} has a runtime-computed method name",
@@ -256,15 +270,38 @@ module Necropsy
         handled_call
       end
 
+      def record_node_pattern_calls(pattern, context, definition)
+        matcher_context = context.dup
+        matcher_context.current_caller_id = definition.graph_id
+        matcher_context.current_kind = definition.kind
+        unless pattern.is_a?(Prism::StringNode) && pattern.unescaped.valid_encoding?
+          record_semantic_blocker(
+            :dynamic_dispatch, pattern, matcher_context, 'NodePattern helper names are computed at runtime',
+            receiver_kind: :implicit, suggested_action: :make_pattern_literal,
+            details: { 'method_table_self' => 'instance_singleton_class' }
+          )
+          return
+        end
+
+        pattern.unescaped.scan(NODE_PATTERN_HELPER_TOKENS).flatten.compact.uniq.each do |message|
+          add_scanned_call_site(
+            source_node: pattern, context: matcher_context, role: :call,
+            message: message, receiver_kind: :implicit, receiver_name: context.owner,
+            metadata: { 'original_message' => message, 'receiver_candidates' => [context.owner] }
+          )
+        end
+      end
+
       def node_pattern_owner?(owner)
         convention_ancestors(owner).intersect?(%w[RuboCop::Cop::Base RuboCop::Cop::Cop]) ||
           class_record(owner)[:extends].any? do |names|
-            names.intersect?(%w[RuboCop::NodePattern::Macros RuboCop::AST::NodePattern::Macros])
+            resolved = names.find { |name| NODE_PATTERN_MACRO_OWNERS.include?(name) || known_constant_key([name]) }
+            NODE_PATTERN_MACRO_OWNERS.include?(resolved)
           end
       end
 
       def handle_generated_methods(node, context)
-        return handle_node_pattern(node, context) if %i[def_node_matcher def_node_search].include?(node.name)
+        return handle_node_pattern(node, context) if NODE_PATTERN_MACROS.include?(node.name)
         return false unless RAILS_GENERATED_METHOD_MACROS.include?(node.name)
         return false unless context.owner && !context.test && rails_framework_enabled?
 

@@ -29,6 +29,94 @@ RSpec.describe 'RuboCop node pattern methods' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'follows implicit matcher and search predicates from a RuboCop callback' do
+    source = <<~RUBY
+      class Checker < RuboCop::Cop::Base
+        def_node_matcher :candidate?, '(send #offending_receiver? :=== _)'
+        def_node_search :matches?, <<~PATTERN
+          (send $#captured? :=== [!#excluded? {"#quoted?" /#regexp?/ #Matcher.allowed? node_predicate?}]) # with #comment?
+        PATTERN
+        def_node_matcher :unused?, '(send #spare _ _)'
+
+        def on_send(node)
+          candidate?(node)
+          matches?(node)
+        end
+
+        private
+
+        def offending_receiver?(node) = helper(node)
+        def captured?(node) = node
+        def excluded?(node) = node
+        def helper(node) = node
+        def spare(node) = node
+      end
+    RUBY
+    root = create_project(files: { 'lib/cop.rb' => source }, config: { frameworks: ['rubocop'] })
+    report = Necropsy.analyze(root: root)
+    alive = %w[candidate? matches? offending_receiver? captured? excluded? helper].map do |name|
+      report.graph.nodes.fetch("Checker##{name}").graph_id
+    end
+
+    expect(report.reachability.runtime_alive).to include(*alive)
+    search = report.graph.nodes.fetch('Checker#matches?')
+    sites = report.graph.call_sites.select { |site| site.caller_id == search.graph_id }
+    expect(sites).to contain_exactly(
+      have_attributes(message: 'captured?', receiver_kind: :implicit, receiver_name: 'Checker'),
+      have_attributes(message: 'excluded?', receiver_kind: :implicit, receiver_name: 'Checker')
+    )
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to include('Checker#spare')
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'protects possible private predicates and their callees when a used matcher pattern is dynamic' do
+    source = <<~RUBY
+      class Checker < RuboCop::Cop::Base
+        def_node_matcher :candidate?, pattern_source
+        def on_send(node) = candidate?(node)
+        private def possible?(node) = Utility.new.handle(node)
+      end
+      class Utility
+        def handle(node) = node
+        private def unrelated = :unused
+      end
+    RUBY
+    root = create_project(files: { 'lib/cop.rb' => source }, config: { frameworks: ['rubocop'] })
+    report = Necropsy.analyze(root: root)
+    graph = report.graph
+    matcher = graph.nodes.fetch('Checker#candidate?')
+    expect(graph.matching_blockers('Checker#possible?')).to include(
+      have_attributes(kind: :dynamic_dispatch, scope_value: 'Checker', metadata: include('caller_id' => matcher.graph_id))
+    )
+    expect(graph.matching_blockers('Utility#handle')).to include(have_attributes(kind: :uncertain_caller))
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to include('Utility#unrelated')
+  end
+
+  it 'keeps macro overrides and lexically shadowed extensions as ordinary calls' do
+    scan = scan_source(<<~RUBY)
+      class Custom < RuboCop::Cop::Base
+        def self.def_node_matcher(name, pattern) = [name, pattern]
+        def_node_matcher :ignored, '(int _)'
+        def_node_search :generated, '(int _)'
+      end
+      module RuboCop
+        module Local
+          module NodePattern
+            module Macros; end
+          end
+          module Check
+            extend NodePattern::Macros
+            def_node_search :ignored, '(int _)'
+          end
+        end
+      end
+    RUBY
+
+    expect(scan.nodes.select { |node| %i[def_node_matcher def_node_search].include?(node.defined_via) }.map(&:symbol_id))
+      .to eq(['Custom#generated'])
+    expect(scan.call_sites.map(&:message)).to include('def_node_matcher', 'def_node_search')
+  end
+
   it 'preserves physical identities for explicit macro extensions including shorthand in RuboCop' do
     scan = scan_source(<<~SOURCE)
       module Patterns

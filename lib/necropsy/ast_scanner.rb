@@ -67,6 +67,7 @@ module Necropsy
     private_constant :UNKNOWN_CONSTANT_FACT
     ATTR_MACROS = %i[attr_reader attr_writer attr_accessor].freeze
     LITERAL_DEFINITION_MACROS = %i[define_method define_singleton_method].freeze
+    NODE_PATTERN_MACROS = %i[def_node_matcher def_node_search].freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
     RAILS_CALLBACK_MACROS = %i[

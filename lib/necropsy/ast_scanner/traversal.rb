@@ -103,7 +103,7 @@ module Necropsy
         name: node.name.to_s,
         visibility: node.receiver ? :public : context.visibility
       )
-      if kind == :singleton_method && LITERAL_DEFINITION_MACROS.include?(node.name) &&
+      if kind == :singleton_method && (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name)) &&
          context.static_ancestry && context.current_caller_id == context.root_id
         @definition_macro_overrides << [context.relative_file, owner, node.name]
       end
@@ -146,58 +146,93 @@ module Necropsy
       return if frameworks.empty?
 
       ancestors = {}
-      hosts = frameworks.include?('rubocop') ? rubocop_mixin_hosts : {}
+      rubocop = frameworks & ['rubocop']
+      cop_ancestors = rubocop.empty? ? {} : rubocop_cop_ancestors
+      mixin_hosts = rubocop_mixin_hosts(cop_ancestors.keys)
       nodes.each do |definition|
-        next unless definition.defined_via == :def && !definition.test
+        next if definition.test
 
-        host = hosts[definition.owner] if ConventionRules::RUBOCOP_EVENT_NAME.match?(definition.name)
-        owner = host || definition.owner
+        definition_frameworks = case definition.defined_via
+                                when :def then frameworks
+                                when :alias_method, :define_method, :define_singleton_method then rubocop
+                                else next
+                                end
+        next if definition_frameworks.empty?
+
+        host, kind = rubocop_mixin_host(definition, mixin_hosts)
+        owner = definition.owner
         hit = convention_rules.method_hit(
-          owner: definition.owner, method_name: definition.name, kind: definition.kind,
-          ancestors: ancestors[owner] ||= convention_ancestors(owner), frameworks: frameworks
+          owner: owner, method_name: definition.name, kind: kind || definition.kind,
+          ancestors: ancestors[owner] ||= convention_ancestors(owner), frameworks: definition_frameworks,
+          rubocop_ancestors: cop_ancestors[host || owner]
         )
         next unless hit
 
         evidence = { 'type' => 'convention_rule', **hit }
-        evidence['host'] = host if host
+        evidence['host'] = host if host && hit['rule_id'] == ConventionRules::RUBOCOP_EVENT.id
         entrypoint_hints << EntryPoint.new(node_id: definition.graph_id, reason: :convention_callback, evidence: evidence)
       end
     end
 
-    def rubocop_mixin_hosts
-      hosts = {}
-      class_data.each do |owner, data|
-        next unless data[:production_class] && (data[:includes].any? || data[:prepends].any?)
+    def rubocop_cop_ancestors
+      class_data.each_with_object({}) do |(owner, data), cops|
+        next unless data[:production_class]
 
-        chain = convention_ancestors(owner, %i[includes prepends])
-        next unless chain.intersect?(ConventionRules::RUBOCOP_EVENT.ancestor_patterns)
-
-        chain.each { |name| hosts[name] ||= owner if class_data.dig(name, :kind) == :module }
+        chain = convention_ancestors(owner, [])
+        cops[owner] = chain if chain.intersect?(ConventionRules::RUBOCOP_EVENT.ancestor_patterns)
       end
-      hosts
     end
 
-    def convention_ancestors(owner, relations = %i[includes prepends extends singleton_includes singleton_prepends])
+    def rubocop_mixin_hosts(cops)
+      { instance_method: %i[includes prepends], singleton_method: %i[singleton_includes singleton_prepends] }.transform_values do |relations|
+        cops.each_with_object({}) do |owner, hosts|
+          convention_relation_groups(class_data[owner], relations, production: true).each do |group|
+            name = resolve_candidate_group(group)
+            chain = [name, *convention_ancestors(name, %i[includes prepends], production: true)]
+            chain.each { |ancestor| hosts[ancestor] ||= owner if class_data.dig(ancestor, :kind) == :module }
+          end
+        end
+      end
+    end
+
+    def rubocop_mixin_host(definition, mixin_hosts)
+      return unless definition.kind == :instance_method
+
+      mixin_hosts.each do |kind, owners|
+        host = owners[definition.owner]
+        return [host, kind] if host && ConventionRules.rubocop_callback?(definition.name, kind)
+      end
+      nil
+    end
+
+    def convention_ancestors(owner, relations = %i[includes prepends extends singleton_includes singleton_prepends], production: false)
       ancestors = []
-      pending = convention_parent_candidates(class_data[owner], relations)
+      pending = convention_parent_candidates(class_data[owner], relations, production: production)
       until pending.empty?
         current = pending.shift
         next if ancestors.include?(current)
 
         ancestors << current
-        pending.concat(convention_parent_candidates(class_data[current], relations))
+        pending.concat(convention_parent_candidates(class_data[current], relations, production: production))
       end
       ancestors
     end
 
-    def convention_parent_candidates(data, relations)
+    def convention_parent_candidates(data, relations, production:)
       return [] unless data
 
-      groups = relations.flat_map { |relation| data[relation] }
+      groups = convention_relation_groups(data, relations, production: production)
       groups.unshift(data[:superclass_candidates])
       groups.flat_map do |candidates|
         candidates.find { |name| class_data.key?(name) } || candidates
       end
+    end
+
+    def convention_relation_groups(data, relations, production:)
+      groups = relations.flat_map { |relation| data[relation] }
+      test_relations = data[:test_module_relations] if production
+      groups.reject! { |group| test_relations.key?(group) } if test_relations
+      groups
     end
 
     def visit_call(node, context)

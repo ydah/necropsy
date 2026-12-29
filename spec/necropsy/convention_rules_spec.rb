@@ -12,6 +12,14 @@ RSpec.describe Necropsy::ConventionRules do
     expect(rules.method_hit(owner: 'Unrelated', method_name: 'on_send', ancestors: [], frameworks: ['rubocop'])).to be_nil
   end
 
+  it 'normalizes RuboCop ancestor inputs' do
+    options = { owner: 'CustomCop', method_name: :on_send, frameworks: ['rubocop'] }
+
+    expect(rules.method_hit(**options, ancestors: nil)).to be_nil
+    expect(rules.method_hit(**options, ancestors: 'RuboCop::Cop::Base')).to include('rule_id' => 'rubocop.event_callback')
+    expect(rules.method_hit(**options, ancestors: [:'RuboCop::Cop::Base'])).to include('rule_id' => 'rubocop.event_callback')
+  end
+
   it 'matches Rails callback symbols only in a scoped owner family' do
     hit = rules.method_hit(
       owner: 'AccountsController', method_name: 'before_action', ancestors: [], frameworks: ['rails']
@@ -43,6 +51,75 @@ RSpec.describe Necropsy::ConventionRules do
       expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch('Visitor#visit').graph_id)
       expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
         .to include('Visitor#spare', 'Visitor#ordinary', 'Visitor.on_send', 'Utility#on_call')
+    end
+  end
+
+  it 'roots RuboCop lifecycle hooks in their dispatch scope and follows their helpers' do
+    source = <<~RUBY
+      module VersionChecks
+        def support_target_rails_version?(version) = check_rails(version)
+        def check_rails(version) = version
+        def message = :unused
+      end
+      class Visitor < RuboCop::Cop::Base
+        extend VersionChecks
+
+        def initialize = setup
+        def validate_config = check_config
+        def message(range) = format_message(range)
+        def self.joining_forces = forces
+        def self.support_target_ruby_version?(version) = version
+        def self.autocorrect_incompatible_with = []
+
+        def setup = true
+        def check_config = true
+        def format_message(range) = range
+        def self.forces = []
+
+        def self.message = :unused
+        def joining_forces = :unused
+        def support_target_ruby_version?(version) = version
+      end
+    RUBY
+    with_project(files: { 'lib/visitor.rb' => source }, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      events = graph.entry_points.select { |entry| entry.evidence['rule_id'] == 'rubocop.event_callback' }
+      expect(events.map { |entry| graph.nodes.exact(entry.node_id).symbol_id }).to contain_exactly(
+        'VersionChecks#support_target_rails_version?', 'Visitor#initialize', 'Visitor#validate_config', 'Visitor#message',
+        'Visitor.joining_forces', 'Visitor.support_target_ruby_version?', 'Visitor.autocorrect_incompatible_with'
+      )
+      helpers = %w[VersionChecks#check_rails Visitor#setup Visitor#check_config Visitor#format_message Visitor.forces]
+      expect(report.reachability.runtime_paths).to include(*helpers.map { |name| graph.nodes.fetch(name).graph_id })
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to contain_exactly(
+        'VersionChecks#message', 'Visitor.message', 'Visitor#joining_forces', 'Visitor#support_target_ruby_version?'
+      )
+    end
+  end
+
+  it 'protects literal alias and define_method callbacks and their callees' do
+    source = <<~RUBY
+      class Visitor < RuboCop::Cop::Base
+        def handle_send(node) = node
+        def handle_int(node) = node
+        def handle_str(node) = node
+        alias on_send handle_send
+        alias_method :on_int, :handle_int
+        define_method(:on_str) { |node| handle_str(node) }
+        define_singleton_method(:joining_forces) { forces }
+        def self.forces = []
+        define_method(:unused) { false }
+      end
+    RUBY
+    with_project(files: { 'lib/visitor.rb' => source }, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      events = graph.entry_points.select { |entry| entry.evidence['rule_id'] == 'rubocop.event_callback' }
+      expect(events.map { |entry| graph.nodes.exact(entry.node_id).symbol_id })
+        .to contain_exactly('Visitor#on_send', 'Visitor#on_int', 'Visitor#on_str', 'Visitor.joining_forces')
+      helpers = %w[Visitor#handle_send Visitor#handle_int Visitor#handle_str Visitor.forces]
+      expect(report.reachability.runtime_paths).to include(*helpers.map { |name| graph.nodes.fetch(name).graph_id })
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to contain_exactly('Visitor#unused')
     end
   end
 
@@ -111,7 +188,7 @@ RSpec.describe Necropsy::ConventionRules do
     files = {
       'lib/callbacks.rb' => source,
       'lib/register.rb' => 'class Spacing; include VisitorHooks; extend Utility; end',
-      'spec/spacing_spec.rb' => 'class Spacing; end'
+      'spec/spacing_spec.rb' => 'class Spacing; include VisitorHooks; end'
     }
     with_project(files: files, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
       report = Necropsy.analyze(root: root)
@@ -136,6 +213,29 @@ RSpec.describe Necropsy::ConventionRules do
       scan = scan_project(root)
       visitor = scan.nodes.find { |node| node.symbol_id == 'Visitor#on_send' }
       expect(scan.entrypoint_hints.map(&:node_id)).not_to include(visitor.graph_id)
+    end
+  end
+
+  it 'does not promote test-only mixin registrations in production cop reopenings' do
+    files = {
+      'lib/visitor.rb' => <<~RUBY,
+        module Visitor
+          def on_unrelated = :unused
+          def joining_forces = []
+        end
+        module ProductionMixin; end
+        class TestHost < RuboCop::Cop::Base
+          include ProductionMixin
+        end
+      RUBY
+      'spec/visitor_spec.rb' => <<~RUBY
+        class TestHost; include Visitor; extend Visitor; end
+        module ProductionMixin; include Visitor; end
+      RUBY
+    }
+    with_project(files: files, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      expect(scan.entrypoint_hints).to be_empty
     end
   end
 

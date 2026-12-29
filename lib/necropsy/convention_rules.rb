@@ -34,6 +34,14 @@ module Necropsy
     end
 
     RUBOCOP_EVENT_NAME = /\A(?:on_|after_)/
+    RUBOCOP_INSTANCE_HOOKS = %w[
+      begin_investigation complete_investigation excluded_file? external_dependency_checksum
+      initialize message ready relevant_file? validate_config
+    ].freeze
+    RUBOCOP_SINGLETON_HOOKS = %w[
+      autocorrect_incompatible_with documentation_url joining_forces support_autocorrect?
+      support_multiple_source? support_target_rails_version? support_target_ruby_version?
+    ].freeze
     RUBOCOP_EVENT = Rule.new(
       id: 'rubocop.event_callback', family: :ancestor_scoped_hook,
       ancestor_patterns: %w[RuboCop::Cop RuboCop::Cop::Base RuboCop::Cop::Cop], frameworks: ['rubocop']
@@ -93,13 +101,24 @@ module Necropsy
       validate_rules!
     end
 
-    def method_hit(owner:, method_name:, ancestors:, frameworks: [], kind: :instance_method)
+    def self.rubocop_callback?(method_name, kind)
+      name = method_name.to_s
+      case kind
+      when :instance_method
+        RUBOCOP_EVENT_NAME.match?(name) || RUBOCOP_INSTANCE_HOOKS.include?(name)
+      when :singleton_method
+        RUBOCOP_SINGLETON_HOOKS.include?(name)
+      end
+    end
+
+    def method_hit(owner:, method_name:, ancestors:, frameworks: [], kind: :instance_method, rubocop_ancestors: ancestors)
       candidate = @rules.find do |rule|
         next false unless rule.method_names.empty? || rule.method_names.include?(method_name.to_s)
         next false unless framework_enabled?(rule, frameworks)
 
         if rule.equal?(RUBOCOP_EVENT)
-          next kind == :instance_method && RUBOCOP_EVENT_NAME.match?(method_name) && rule.ancestor_patterns.intersect?(ancestors)
+          next self.class.rubocop_callback?(method_name, kind) &&
+            rule.ancestor_patterns.intersect?(Array(rubocop_ancestors).map(&:to_s))
         end
 
         scoped_match?(rule, owner, ancestors)
