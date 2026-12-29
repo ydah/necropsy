@@ -125,4 +125,31 @@ RSpec.describe 'Ruby accessor declarations' do
     expect(result.call_sites.map(&:message)).to include('configured?', 'new')
     expect(result.semantic_blockers).to be_empty
   end
+
+  it 'dispatches the factory once even when also generating the members' do
+    source = <<~RUBY
+      class Data
+        class << self
+          alias original define
+          def define(*args)
+            register
+            original(*args)
+          end
+          def register = :registered
+        end
+      end
+      module Types; end
+      Types::Point = ::Data.define(:x)
+      Pair = ::Struct.new(:left, :right)
+      Types::Point.new(1).x
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      result = scan_project(root)
+      factories = result.call_sites.select { |site| %w[Data Struct].include?(site.receiver_name) && site.receiver_kind == :constant }
+      expect(factories.map(&:message)).to contain_exactly('define', 'new')
+      report = Necropsy.analyze(root: root)
+      expect(report.findings.map { |finding| finding.node.symbol_id }).not_to include('Data.define', 'Data.original', 'Data.register', 'Types::Point#x')
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
 end
