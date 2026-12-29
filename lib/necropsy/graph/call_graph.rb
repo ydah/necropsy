@@ -454,6 +454,13 @@ module Necropsy
       dispatch_for(site).method_lookup(site)
     end
 
+    def core_protocol_site(site, protocol)
+      receiver = dispatch_for(site).core_protocol_site(site, protocol)
+      return receiver if receiver || site.test || !@test_dispatch
+
+      @test_dispatch.core_protocol_site(site.with(test: true), protocol)
+    end
+
     def test_mixin_sites(sites = call_sites)
       return [] unless @test_dispatch
 
@@ -510,7 +517,7 @@ module Necropsy
 
     def test_mixin_edge?(record)
       details = record.metadata['metadata']
-      record.metadata['test'] == true && details.is_a?(Hash) && details['derived_via'] == 'test_mixin'
+      record.metadata['test'] == true && details.is_a?(Hash) && %w[test_mixin rta_implicit].include?(details['derived_via'])
     end
 
     def dispatch_for(site)

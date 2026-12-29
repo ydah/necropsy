@@ -7,23 +7,23 @@ module Necropsy
     module Static
       class RTA < Analyzer
         ENUMERABLE_MESSAGES = %w[
-          all? any? chunk collect count cycle detect drop drop_while each_cons each_entry
-          each_slice each_with_index each_with_object entries filter find find_all flat_map
-          grep group_by include? inject map max min none? one? partition reduce reject
-          reverse_each select sort sort_by take take_while to_a to_h
+          all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
+          each_slice each_with_index each_with_object entries filter filter_map find find_all find_index
+          first flat_map grep grep_v group_by include? inject map max max_by member? min min_by minmax
+          minmax_by none? one? partition reduce reject reverse_each select sort sort_by sum take
+          take_while tally to_a to_h to_set uniq zip
+        ].to_set.freeze
+        COMPARABLE_MESSAGES = %w[< <= == > >= between? clamp].freeze
+        BLOCK_DEPENDENT_ENUMERABLE_MESSAGES = %w[
+          collect collect_concat cycle detect drop_while each_cons each_entry each_slice
+          each_with_index each_with_object filter filter_map find find_all flat_map group_by
+          map max_by min_by minmax_by partition reject reverse_each select sort_by take_while
         ].freeze
-        COMPARISON_MESSAGES = %w[< <= > >= between? clamp sort sort_by max min].freeze
+        COMPARISON_MESSAGES = %w[sort sort_by max min minmax].freeze
         CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
-        CORE_COMPARISON_RECEIVERS = %w[Array].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
         PROTOCOL_ARITIES = { 'to_s' => 0, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
-        BLOCK_DEPENDENT_ENUMERABLE_MESSAGES = %w[
-          all? any? chunk collect cycle detect drop_while each_cons each_entry each_slice
-          each_with_index each_with_object filter find find_all flat_map group_by
-          map none? one? partition reject reverse_each select sort_by take_while
-        ].freeze
-        BLOCK_COMPARISON_MESSAGES = %w[max min sort].freeze
 
         attr_reader :pruning, :emit_redundant_edges
 
@@ -124,11 +124,23 @@ module Necropsy
         end
 
         def implicit_sites(site, graph: nil)
+          return [] if site.metadata['symbol_reference'] && !%w[try try!].include?(site.metadata['original_message'])
+
           summaries = []
-          summaries << ['each', :same_receiver] if core_enumerable_receiver?(site) && enumerable_protocol?(site)
-          summaries.concat(comparison_summaries(site)) if core_comparison_receiver?(site)
+          if enumerable_protocol?(site)
+            if (owner = core_container_owner(site))
+              summaries << ['each', :same_receiver]
+              summaries.concat(comparison_summaries(site)) if owner == 'Array'
+            elsif (receiver = graph&.core_protocol_site(site, 'Enumerable'))
+              return [derived_protocol_site(receiver, 'each', :same_receiver)]
+            end
+          elsif COMPARABLE_MESSAGES.include?(site.message) && (receiver = graph&.core_protocol_site(site, 'Comparable'))
+            return [derived_protocol_site(receiver, '<=>', :same_receiver)]
+          end
           summaries.concat(output_summaries(site)) if kernel_output_call?(site, graph)
           summaries << ['respond_to_missing?', :same_receiver] if reflection_hook_call?(site, graph)
+          return summaries if summaries.empty?
+
           summaries.map.with_index do |(message, receiver), index|
             derived_protocol_site(site, message, receiver, index: index)
           end
@@ -175,6 +187,10 @@ module Necropsy
 
         def protocol_receiver(site, receiver)
           if receiver == :same_receiver
+            if (owner = core_container_owner(site))
+              return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]
+            end
+
             metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin')
             return [site.receiver_kind, site.receiver_name, metadata]
           end
@@ -198,24 +214,16 @@ module Necropsy
           [:instance, values.first, { 'receiver_candidates' => values, 'receiver_value_fact' => fact }]
         end
 
-        def core_enumerable_receiver?(site)
-          receiver_owners(site).intersect?(CORE_ENUMERABLE_RECEIVERS)
-        end
-
-        def core_comparison_receiver?(site)
-          receiver_owners(site).intersect?(CORE_COMPARISON_RECEIVERS)
-        end
-
         def enumerable_protocol?(site)
-          return false unless ENUMERABLE_MESSAGES.include?(site.message) && site.message != 'each'
-          return true unless BLOCK_DEPENDENT_ENUMERABLE_MESSAGES.include?(site.message)
+          return false unless ENUMERABLE_MESSAGES.include?(site.message)
+          return true unless %w[none nil].include?(site.metadata['block_kind'])
+          return site.metadata.dig('arguments', 'positional_count') != 0 if site.message == 'find_index'
 
-          site.metadata['block_kind'] != 'none'
+          !BLOCK_DEPENDENT_ENUMERABLE_MESSAGES.include?(site.message)
         end
 
         def comparison_protocol?(site)
           return false unless COMPARISON_MESSAGES.include?(site.message)
-          return true unless BLOCK_COMPARISON_MESSAGES.include?(site.message)
 
           !site.metadata.key?('block_kind') || %w[none nil dynamic].include?(site.metadata['block_kind'])
         end
@@ -244,14 +252,10 @@ module Necropsy
           receiver.to_s
         end
 
-        def receiver_owners(site)
-          values = Array(site.metadata['receiver_candidates'])
-          values = [container_receiver_owner(site.metadata['receiver_value_fact'])] if values.empty?
-          values = [site.receiver_name] if values.empty?
-          values.compact.map(&:to_s)
-        end
+        def core_container_owner(site)
+          return site.receiver_name if site.receiver_kind == :instance && CORE_ENUMERABLE_RECEIVERS.include?(site.receiver_name)
 
-        def container_receiver_owner(fact)
+          fact = site.metadata['receiver_value_fact']
           return unless fact.is_a?(Hash) && fact['kind'].to_s == 'container' && fact['exact'] == true
 
           { 'array' => 'Array', 'hash' => 'Hash' }[fact.dig('summary', 'type').to_s]
@@ -273,6 +277,8 @@ module Necropsy
         end
 
         def rta_candidates(graph, site)
+          return graph.method_lookup(site).targets if site.metadata['core_container']
+
           lookup = graph.cha_method_lookup(site)
           candidates = lookup.targets
           return candidates if site.direct_lookup? || site.receiver_kind == :super

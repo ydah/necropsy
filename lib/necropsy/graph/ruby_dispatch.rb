@@ -250,6 +250,28 @@ module Necropsy
         candidates.select { |node| rta_candidate?(node, site) }
       end
 
+      def core_protocol_site(site, protocol)
+        if %i[self implicit super].include?(site.receiver_kind)
+          caller = nodes.exact(site.caller_id)
+          owner = caller&.owner || site.receiver_name
+          return unless owner && uses_protocol?(owner, singleton_self?(caller), site, protocol)
+
+          return site.receiver_kind == :super ? site.with(receiver_kind: :implicit) : site
+        end
+
+        singleton = site.receiver_kind == :constant
+        owners = flow_receiver_types(site, singleton ? :class_object : :instance_types)
+        return unless owners || singleton || site.receiver_kind == :instance
+
+        owners ||= [resolved_receiver_owner(site)]
+        matches = owners.select { |owner| uses_protocol?(owner, singleton, site, protocol) }
+        return if matches.empty?
+        return site if matches.size == owners.size
+
+        fact = hash_value(site.metadata, 'receiver_value_fact').merge('values' => matches)
+        site.with(receiver_name: matches.first, metadata: site.metadata.merge('receiver_candidates' => matches, 'receiver_value_fact' => fact))
+      end
+
       def fallback_resolution?(site, resolved: nil)
         resolved ||= resolve_call_site(site)
         return false if resolved.empty?
@@ -655,12 +677,33 @@ module Necropsy
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
       end
 
+      def uses_protocol?(owner, singleton, site, protocol)
+        return false unless singleton || cached_lookup_chain(owner).include?(protocol)
+
+        entries = singleton ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
+        if site.receiver_kind == :super
+          index = entries.index([owner, singleton ? '.' : '#'])
+          return false unless index
+
+          entries = entries.drop(index + 1)
+        end
+        entries.each do |name, separator|
+          return false if definitions_for("#{name}#{separator}#{site.message}").any?
+          return true if name == protocol && separator == '#'
+        end
+        false
+      end
+
+      def singleton_self?(caller)
+        caller&.kind != :instance_method && caller&.defined_via != :dynamic_define_method
+      end
+
       def self_method_lookup(site)
         caller = nodes.exact(site.caller_id)
         owner = caller&.owner || site.receiver_name
         return fallback_method_lookup(site, reason: 'unknown_self_owner') unless owner
 
-        singleton = caller&.kind != :instance_method && caller&.defined_via != :dynamic_define_method
+        singleton = singleton_self?(caller)
         entries = singleton ? singleton_dispatch_entries(owner, site.message) : instance_lookup_entries(owner)
         separator = singleton ? '.' : '#'
         result = ordered_method_lookup(
@@ -1060,12 +1103,16 @@ module Necropsy
         return false if singleton_on_instance?(site, node)
         return true unless node.kind == :instance_method
 
-        caller_owner = nodes[site.caller_id]&.owner
+        caller = nodes[site.caller_id]
+        caller_owner = caller&.owner
         return true if site.receiver_kind == :super
         if node.symbol_id == 'Class#new' && %i[constant self implicit].include?(site.receiver_kind)
           return receiver_candidates(site).any? { |owner| class_info(owner)&.kind == :class }
         end
 
+        if site.receiver_kind == :constant || (%i[self implicit].include?(site.receiver_kind) && singleton_self?(caller))
+          return method_lookup(site).targets.include?(node)
+        end
         return dispatched_instance_owner(caller_owner, site.message) == node.owner if %i[self implicit].include?(site.receiver_kind)
 
         return true if node.owner == caller_owner

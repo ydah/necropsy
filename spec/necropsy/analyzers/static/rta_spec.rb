@@ -67,6 +67,21 @@ RSpec.describe Necropsy::Analyzers::Static::RTA do
       )
     end
 
+    %i[constant implicit self].each do |kind|
+      it "resolves #{kind} calls through a class extension without instantiating its host" do
+        entry = node('Host.run', owner: 'Host', kind: :singleton_method)
+        extension = node('Helpers#render', owner: 'Helpers')
+        shadow = node('Host#render', owner: 'Host')
+        site = call_site(caller_id: entry.id, message: 'render', receiver_kind: kind, receiver_name: 'Host')
+        graph = graph_with(
+          nodes: [entry, extension, shadow], call_sites: [site],
+          class_infos: [class_info('Host', extends: ['Helpers']), class_info('Helpers', kind: :module)]
+        )
+
+        expect(analyzer.analyze(graph, nil).edge_evidences.map(&:callee_id)).to eq([extension.graph_id])
+      end
+    end
+
     it 'registers receiver-transformed protocol sites and their resolutions' do
       protocol_target = node('Live#to_s', owner: 'Live', name: 'to_s')
       wrong_receiver_target = node('Caller#to_s', owner: 'Caller', name: 'to_s')

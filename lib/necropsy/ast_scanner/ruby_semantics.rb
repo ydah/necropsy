@@ -250,7 +250,7 @@ module Necropsy
       end
 
       def resolve_candidate_group(group)
-        group.find { |candidate| class_data.key?(candidate) } || group.first
+        group.find { |candidate| class_data.key?(candidate) } || (CORE_CONSTANTS.include?(group.last) ? group.last : group.first)
       end
 
       def constant_candidates(name, lexical_nesting)

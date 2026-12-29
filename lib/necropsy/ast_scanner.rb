@@ -71,6 +71,7 @@ module Necropsy
     DEFINITION_MACROS = (LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
+    CORE_CONSTANTS = %w[Object Struct Data Enumerable Comparable].freeze
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
       new: %w[inherited],
@@ -483,7 +484,7 @@ module Necropsy
 
       owner = nesting.first
       ancestral_constant_fact(owner, name, qualified: false) ||
-        fact_for_constant_key(%w[Object Struct Data].include?(name) || known_constant_key([name]) ? name : "#{owner}::#{name}")
+        fact_for_constant_key(CORE_CONSTANTS.include?(name) || known_constant_key([name]) ? name : "#{owner}::#{name}")
     end
 
     def known_constant_key(candidates)
