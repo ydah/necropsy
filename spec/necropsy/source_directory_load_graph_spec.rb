@@ -60,6 +60,25 @@ RSpec.describe Necropsy::LoadGraph do
     end
   end
 
+  it 'appends .rb to dotted feature names for relative and load-path lookups' do
+    files = {
+      'bin/tool' => <<~'SOURCE',
+        #!/usr/bin/env ruby
+        require "#{__dir__}/../lib/worker.v1"
+        require_relative '../lib/worker.v2'
+        require 'worker.v3'
+      SOURCE
+      'lib/worker.v1.rb' => "class Worker; def self.run = true; end\nWorker.run\n",
+      'lib/worker.v2.rb' => "V2 = true\n",
+      'lib/worker.v3.rb' => "V3 = true\n"
+    }
+    with_project(files: files) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.graph.observation.fetch('load_graph')).to include('resolved_count' => 3, 'dynamic_count' => 0)
+      expect(report.reachability.runtime_alive).to include(report.graph.nodes.fetch('Worker.run').graph_id)
+    end
+  end
+
   it 'keeps implicit interpolation conservative when the project defines __dir__' do
     files = {
       'lib/a_loader.rb' => <<~'SOURCE',
@@ -71,6 +90,9 @@ RSpec.describe Necropsy::LoadGraph do
     }
     overrides = [
       "module Package; def self.__dir__ = ENV.fetch('PACKAGE_PATH'); end",
+      "class Loader; def boot; define_singleton_method(:__dir__) { 'alt' }; end; end",
+      "receiver.define_singleton_method(:__dir__, -> { 'alt' })",
+      "class Object; define_method(name) { 'alt' }; end",
       "def __dir__ = ENV.fetch('PACKAGE_PATH')",
       "define_method(:__dir__) { ENV.fetch('PACKAGE_PATH') }",
       "Object.define_method(:__dir__) { ENV.fetch('PACKAGE_PATH') }",
@@ -85,6 +107,40 @@ RSpec.describe Necropsy::LoadGraph do
 
       expect(graph.observation.fetch('load_graph')).to include('resolved_count' => 0, 'dynamic_count' => 1)
       expect(graph.blockers).to include(have_attributes(kind: :dynamic_load))
+    end
+  end
+
+  it 'keeps generated names on the calling instance conservative without affecting other class bodies' do
+    files = {
+      'lib/loader.rb' => <<~'SOURCE',
+        class Loader
+          define_method(name) { 'alt' }
+          def load_feature
+            require "#{__dir__}/thing"
+          end
+        end
+        module Other
+          autoload :Thing, "#{__dir__}/thing"
+        end
+      SOURCE
+      'lib/thing.rb' => "class Thing; end\n"
+    }
+    with_project(files: files) do |root|
+      loads = Necropsy.analyze(root: root).graph.observation.fetch('load_graph')
+      expect(loads.fetch('dynamic')).to contain_exactly(include('kind' => 'require'))
+      expect(loads.fetch('resolved')).to contain_exactly(include('kind' => 'autoload'))
+    end
+  end
+
+  it 'keeps full graph reports serializable for invalid bytes in load paths' do
+    source = <<~'SOURCE'
+      require "#{__dir__}/bad\xff"
+      require_relative "more\xff"
+    SOURCE
+    with_project(files: { 'lib/loader.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.graph.observation.dig('load_graph', 'dynamic_count')).to eq(2)
+      expect { JSON.parse(report.to_json(include_graph: true)) }.not_to raise_error
     end
   end
 end

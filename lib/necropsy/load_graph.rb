@@ -100,18 +100,28 @@ module Necropsy
     end
 
     def source_directory_path(site, suffix)
-      return if source_directory_override?
+      return if source_directory_override?(site)
 
       safe_relative_path("#{File.dirname(site.file)}#{suffix}")
     rescue Encoding::CompatibilityError
       nil
     end
 
-    def source_directory_override?
-      return @source_directory_override if defined?(@source_directory_override)
+    def source_directory_override?(site)
+      return true if graph.nodes_by_name.key?('__dir__')
 
-      @source_directory_override = graph.nodes_by_name.key?('__dir__') || graph.blockers.any? do |blocker|
-        blocker.scope_kind == :message && blocker.scope_value == '__dir__'
+      @directory_definitions ||= graph.blockers.select do |blocker|
+        %i[dynamic_definition dynamic_singleton_definition].include?(blocker.kind) &&
+          (blocker.message.nil? || blocker.message == '__dir__')
+      end
+      caller = graph.nodes.exact(site.caller_id)
+      @directory_definitions.any? do |blocker|
+        next true if blocker.message || blocker.kind == :dynamic_singleton_definition || blocker.scope_kind == :global
+        next true if blocker.metadata['receiver_kind'] == 'constant'
+
+        owner = blocker.scope_value
+        %w[Kernel BasicObject Object Module Class].include?(owner) ||
+          (caller&.owner && graph.owner_reachable_from_ancestor?(owner, caller.owner))
       end
     end
 
@@ -131,7 +141,7 @@ module Necropsy
     def source_candidates(path)
       return [] unless path
 
-      File.extname(path).empty? ? [path, "#{path}.rb"] : [path]
+      path.end_with?('.rb') ? [path] : [path, "#{path}.rb"]
     end
 
     def safe_relative_path(path)
