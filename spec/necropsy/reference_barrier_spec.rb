@@ -637,4 +637,45 @@ RSpec.describe Necropsy::ReferenceBarrier do
       expect(findings.fetch('QualifiedBar#also_bare')).to have_attributes(classification: :blocked)
     end
   end
+
+  it 'skips the name index in Ruby-only projects' do
+    with_project(files: { 'lib/job.rb' => 'class Job; def send_digest; end; end' }) do |root|
+      graph = graph_for_project(root)
+      barrier = described_class.new(graph: graph, project: project_for(root))
+      expect(barrier).not_to receive(:lower_camel_case)
+
+      expect(barrier.apply(graph.method_nodes)).to eq(0)
+      expect(graph.observation.fetch('non_ruby_reference_barrier')).to include(
+        'candidate_definitions' => 1, 'files_considered' => 0, 'matches' => 0
+      )
+    end
+  end
+
+  it 'checks the owners once per spelling and line across colliding names' do
+    files = {
+      'lib/targets.rb' => <<~RUBY,
+        class First
+          def send_digest; end
+          def 登録; end
+        end
+        class Second
+          def sendDigest; end
+          def 登録; end
+        end
+      RUBY
+      'config/tasks.yml' => "run: First#sendDigest sendDigest\nhandler: Second#登録\n"
+    }
+    with_project(files: files) do |root|
+      graph = graph_for_project(root)
+      barrier = described_class.new(graph: graph, project: project_for(root))
+      allow(barrier).to receive(:qualified_pattern).and_call_original
+
+      expect(barrier.apply(graph.method_nodes)).to eq(3)
+      expect(barrier).to have_received(:qualified_pattern).twice
+      matches = graph.blockers.select { |b| b.kind == :unparsed_external_reference }
+      expect(matches.map { |b| b.metadata.values_at('symbol_id', 'match_kind') }).to contain_exactly(
+        %w[First#send_digest qualified_owner], %w[Second#sendDigest method_name], %w[Second#登録 qualified_owner]
+      )
+    end
+  end
 end

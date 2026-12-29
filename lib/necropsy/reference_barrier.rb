@@ -31,10 +31,8 @@ module Necropsy
     end
 
     def apply(nodes)
-      @candidates = nodes.sort_by(&:graph_id)
-      @candidate_index = build_candidate_index
-      @non_token_index = build_non_token_index
-      @non_token_pattern = build_non_token_pattern
+      files = project.non_ruby_reference_files
+      @candidates = files.empty? ? nodes : nodes.sort_by(&:graph_id)
       @matches = Hash.new { |hash, key| hash[key] = [] }
       @skipped_counts = Hash.new(0)
       @skipped_samples = []
@@ -44,9 +42,9 @@ module Necropsy
       @bytes_scanned = 0
       @total_matches = 0
       @truncated_matches = 0
-      @scan_deadline = monotonic_time + MAX_SCAN_SECONDS
-      files = project.non_ruby_reference_files
-      unless candidates.empty?
+      if files.any? && candidates.any?
+        index_candidates
+        @scan_deadline = monotonic_time + MAX_SCAN_SECONDS
         runtime_files, test_files = files.partition { |file| !project.test_file?(file) }
         (runtime_files + test_files).each do |file|
           if time_budget_exceeded?
@@ -57,8 +55,8 @@ module Necropsy
             scan_file(file)
           end
         end
+        add_blockers
       end
-      add_blockers
       unsafe_blockers = add_unsafe_skip_blocker
       record_diagnostic(files)
       matches.values.sum(&:length) + unsafe_blockers
@@ -70,16 +68,20 @@ module Necropsy
                 :skipped_counts,
                 :skipped_samples, :ignored_paths, :unsafe_runtime_skips
 
-    def build_candidate_index
-      Hash.new { |hash, key| hash[key] = [] }.tap do |index|
-        candidates.each do |node|
-          reference_tokens(node.name).each { |token| index[token] << node }
+    def index_candidates
+      @candidate_index = Hash.new { |hash, key| hash[key] = [] }
+      @non_token_index = Hash.new { |hash, key| hash[key] = [] }
+      candidates.each do |node|
+        name = node.name
+        if name.match?(/\A[A-Za-z_][A-Za-z0-9_]*[!?=]?\z/)
+          candidate_index[name] << node
+          camel = lower_camel_case(name)
+          candidate_index[camel] << node unless camel == name
+        else
+          non_token_index[name] << node
         end
       end
-    end
-
-    def build_non_token_index
-      candidates.select { |node| reference_tokens(node.name).empty? }.group_by(&:name)
+      @non_token_pattern = build_non_token_pattern
     end
 
     def build_non_token_pattern
@@ -89,13 +91,9 @@ module Necropsy
       /(?<![[:alnum:]_])(?:#{alternatives})(?![[:alnum:]_])/u
     end
 
-    def reference_tokens(name)
-      return [] unless name.match?(/\A[A-Za-z_][A-Za-z0-9_]*[!?=]?\z/)
-
-      [name, lower_camel_case(name)].uniq
-    end
-
     def lower_camel_case(name)
+      return name unless name.include?('_')
+
       base = name.delete_suffix('!').delete_suffix('?').delete_suffix('=')
       suffix = name.delete_prefix(base)
       parts = base.split('_')
@@ -236,17 +234,18 @@ module Necropsy
     def scan_line(file, line, line_number, display_line: line)
       searchable_line = strip_comment(line, inline_comment_markers(file))
       searchable_line.scan(TOKEN_PATTERN).uniq.each do |token|
-        candidate_index.fetch(token, nil)&.each do |node|
-          kind = reference_kind(searchable_line, token, node, file)
-          record_match(node, file, line_number, display_line, token, kind) if kind
+        nodes = candidate_index.fetch(token, nil)
+        next unless nodes
+
+        each_reference(searchable_line, token, nodes, file) do |node, kind|
+          record_match(node, file, line_number, display_line, token, kind)
         end
       end
       return unless non_token_pattern
 
       searchable_line.scan(non_token_pattern).uniq.each do |name|
-        non_token_index.fetch(name).each do |node|
-          kind = non_token_reference_kind(searchable_line, node)
-          record_match(node, file, line_number, display_line, node.name, kind) if kind
+        each_reference(searchable_line, name, non_token_index.fetch(name), file, literal: true) do |node, kind|
+          record_match(node, file, line_number, display_line, name, kind)
         end
       end
     end
@@ -294,15 +293,29 @@ module Necropsy
       markers
     end
 
-    def reference_kind(line, token, node, file)
-      qualified_kind, remaining, qualified = qualified_reference(line, token, node)
-      return qualified_kind if qualified_kind
-      return if qualified && !direct_name_reference?(remaining, token)
-      return 'symbol_or_string' if symbolic_or_string_reference?(remaining, token)
-      return 'structured_reference' if common_name?(node.name) && structured_reference?(remaining, token, file)
-      return if common_name?(node.name)
+    def each_reference(line, token, nodes, file, literal: false)
+      pattern = qualified_pattern(token)
+      owners = line.scan(pattern).flatten
+      owners = owners.to_set if owners.size > 1
+      remaining = owners.empty? ? line : line.gsub(pattern, ' ')
+      direct = (!literal && owners.empty?) || direct_name_reference?(remaining, token)
+      symbolic = (direct || owners.empty?) && symbolic_or_string_reference?(remaining, token)
+      structured = nil
 
-      token == node.name ? 'method_name' : 'method_name_camelized'
+      nodes.each do |node|
+        break if @match_budget_exceeded
+
+        if owners.any? && (owners.include?(node.owner) || owners.include?(node.owner.to_s.split('::').last))
+          yield node, 'qualified_owner'
+        elsif symbolic
+          yield node, 'symbol_or_string'
+        elsif direct && common_name?(node.name)
+          structured = structured_reference?(remaining, token, file) if structured.nil?
+          yield node, 'structured_reference' if structured
+        elsif direct
+          yield node, token == node.name ? 'method_name' : 'method_name_camelized'
+        end
+      end
     end
 
     def common_name?(name)
@@ -316,17 +329,6 @@ module Necropsy
       line.match?(/(?:\A|[,{\s])(?:#{keys})\s*[:=]\s*#{Regexp.escape(token)}(?![A-Za-z0-9_])/i)
     end
 
-    def qualified_reference(line, token, node)
-      pattern = qualified_pattern(token)
-      owners = line.scan(pattern).flatten
-      return [nil, line, false] if owners.empty?
-
-      expected = [node.owner, node.owner.to_s.split('::').last].compact.reject(&:empty?).uniq
-      return ['qualified_owner', line, true] if owners.intersect?(expected)
-
-      [nil, line.gsub(pattern, ' '), true]
-    end
-
     def qualified_pattern(token)
       /(?<![A-Za-z0-9_:])([A-Z][A-Za-z0-9_:]*)(?:#|\.)#{Regexp.escape(token)}(?![A-Za-z0-9_])/
     end
@@ -334,16 +336,6 @@ module Necropsy
     def symbolic_or_string_reference?(line, token)
       escaped = Regexp.escape(token)
       line.match?(/(?:(?<![A-Za-z0-9_:]):#{escaped}(?![A-Za-z0-9_])|["']#{escaped}["'])/)
-    end
-
-    def non_token_reference_kind(line, node)
-      qualified_kind, remaining, qualified = qualified_reference(line, node.name, node)
-      return qualified_kind if qualified_kind
-      return if qualified && !direct_name_reference?(remaining, node.name)
-      return 'symbol_or_string' if symbolic_or_string_reference?(remaining, node.name)
-      return 'method_name' if direct_name_reference?(remaining, node.name)
-
-      nil
     end
 
     def direct_name_reference?(line, name)
