@@ -57,6 +57,19 @@ RSpec.describe 'method name guards on enumerated symbols' do
     expect(guarded(report)).to include('Base#spare', 'Job#before_send')
   end
 
+  it 'keeps unrelated names possible when Symbol prepends a different prefix test' do
+    override = <<~RUBY
+      module ::Prefix
+        def start_with?(*) = true
+      end
+      class ::Symbol
+        prepend ::Prefix
+      end
+    RUBY
+    report = analyze("name.start_with?('on_') && instance_method(name)", override: override)
+    expect(guarded(report)).to include('Base#spare', 'Job#before_send')
+  end
+
   it 'preserves independent prefix constraints on the same line' do
     report = analyze(%w[on_ after_].map { |prefix| "name.start_with?('#{prefix}') && instance_method(name)" })
     expect(guarded(report)).to include('Base#on_send', 'Job#after_send')

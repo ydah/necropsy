@@ -170,19 +170,22 @@ module Necropsy
       return unless test.is_a?(Prism::CallNode) && test.name == :start_with? && !test.block
       return unless test.receiver.is_a?(Prism::LocalVariableReadNode) && test.receiver.name == parameter.name
 
-      # The guarded lookup must run before any other expression on the right can reassign the name.
-      lookup = condition.right
-      lookup = lookup.receiver while lookup.is_a?(Prism::CallNode) && lookup.receiver.is_a?(Prism::CallNode)
-      return unless lookup.is_a?(Prism::CallNode) && !lookup.receiver && %i[instance_method public_instance_method].include?(lookup.name)
-
-      argument = arguments(lookup).first
-      return unless arguments(lookup).one? && argument.is_a?(Prism::LocalVariableReadNode) && argument.name == parameter.name
+      lookup = immediate_unbound_lookup(condition.right, parameter.name)
+      return unless lookup
 
       prefixes = arguments(test)
       return unless prefixes.length.between?(1, FlowInterpreter::MAX_ATOMS)
       return unless prefixes.all? { |arg| arg.is_a?(Prism::StringNode) && arg.unescaped.ascii_only? && !arg.unescaped.empty? }
 
       { lookup => prefixes.map(&:unescaped) }.compare_by_identity
+    end
+
+    def immediate_unbound_lookup(lookup, name)
+      lookup = lookup.receiver while lookup.is_a?(Prism::CallNode) && lookup.receiver.is_a?(Prism::CallNode)
+      return unless lookup.is_a?(Prism::CallNode) && !lookup.receiver && %i[instance_method public_instance_method].include?(lookup.name)
+
+      args = arguments(lookup)
+      lookup if args.one? && args.first.is_a?(Prism::LocalVariableReadNode) && args.first.name == name
     end
 
     def record_dynamic_unbound_reference(node, context, receivers, messages)

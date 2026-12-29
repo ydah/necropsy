@@ -322,7 +322,7 @@ module Necropsy
 
       prefixes = blocker.metadata['method_name_prefixes'] if blocker.kind == :dynamic_unbound_method
       if prefixes.is_a?(Array) && prefixes.any? && blocker.message.nil? &&
-         !nodes_by_name.key?('public_instance_methods') && !nodes.key?('Symbol#start_with?') &&
+         !nodes_by_name.key?('public_instance_methods') && !nodes_by_name.key?('start_with?') &&
          prefixes.all? { |prefix| prefix.is_a?(String) && prefix.ascii_only? }
         return node.name.start_with?(*prefixes)
       end
