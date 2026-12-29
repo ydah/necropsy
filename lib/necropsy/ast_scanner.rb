@@ -185,6 +185,7 @@ module Necropsy
       record_convention_callbacks
       resolve_deferred_module_function_sources
       copy_module_function_call_sites
+      record_test_mixin_calls
       ScanResult.new(
         nodes: nodes,
         call_sites: call_sites,

@@ -91,7 +91,16 @@ module Necropsy
       @resolution_ledger = Graph::ResolutionLedger.new(self)
       @duplicate_blockers_initialized = false
       scan_result.nodes.each { |node| add_node(node) }
-      @test_dispatch = Graph::RubyDispatch.new(self, test: true) if @class_infos.each_value.any?(&:test_relations)
+      if @class_infos.each_value.any?(&:test_relations)
+        @test_dispatch = Graph::RubyDispatch.new(self, test: true)
+        @mixin_site_domains = {}
+        call_sites.each do |site|
+          next unless site.metadata['derived_via'] == 'test_mixin'
+
+          @mixin_site_domains[site.metadata.fetch('derived_from_call_site_id')] = :runtime
+          @mixin_site_domains[site.call_site_id] = :test
+        end
+      end
       register_duplicate_definition_blockers
       @duplicate_blockers_initialized = true
       register_incomplete_source_blockers
@@ -266,7 +275,7 @@ module Necropsy
       }
     end
 
-    def edges_from(node_id, projection: :conservative, scope: nil)
+    def edges_from(node_id, projection: :conservative, scope: nil, domain: nil)
       projection = normalize_projection(projection)
       evidence_ids_by_callee = resolve_definitions(node_id).each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |definition, merged|
         store.physical_edges.fetch(definition.graph_id, {}).each do |callee_id, evidence_ids|
@@ -275,6 +284,10 @@ module Necropsy
       end
       evidence_ids_by_callee.each_with_object({}) do |(callee_id, evidence_ids), projected|
         records = projected_evidence_records(evidence_ids, projection: projection, scope: scope)
+        if domain && @mixin_site_domains
+          excluded = domain == :test ? :runtime : :test
+          records.reject! { |record| mixin_edge_domain(record) == excluded }
+        end
         projected[callee_id] = records unless records.empty?
       end
     end
@@ -478,6 +491,14 @@ module Necropsy
     end
 
     private
+
+    def mixin_edge_domain(record)
+      metadata = record.metadata
+      site_id = metadata['call_site_id']
+      details = metadata['metadata']
+      site_id = details['derived_from_call_site_id'] if details.is_a?(Hash) && details['derived_via'] == 'rta_implicit'
+      @mixin_site_domains[site_id]
+    end
 
     def dispatch_for(site)
       @test_dispatch && site.test ? @test_dispatch : @dispatch
@@ -771,7 +792,8 @@ module Necropsy
 
     def add_physical_edge(caller_id, callee_id, evidence)
       caller = nodes.exact(caller_id)
-      evidence_id = register_evidence(evidence, domain: caller&.test ? :test : :runtime)
+      domain = @mixin_site_domains && mixin_edge_domain(evidence)
+      evidence_id = register_evidence(evidence, domain: domain || (caller&.test ? :test : :runtime))
       return unless evidence_id
 
       store.physical_edges[caller_id] ||= {}

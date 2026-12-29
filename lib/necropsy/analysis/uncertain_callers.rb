@@ -52,7 +52,7 @@ module Necropsy
           activate_initializers(constructors[caller_id], constructor_shapes, &enqueue_target) if constructors.key?(caller_id)
 
           origin = origins.fetch(caller_id)
-          graph.edges_from(caller_id).each do |callee_id, evidence|
+          graph.edges_from(caller_id, domain: :runtime).each do |callee_id, evidence|
             next if origins.key?(callee_id) || production.key?(callee_id)
             next if graph.nodes.exact(callee_id).test || !invocation_edge?(evidence)
 

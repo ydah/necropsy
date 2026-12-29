@@ -151,6 +151,89 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     end
   end
 
+  it 'carries the test method table through a production caller shared by both domains' do
+    files = {
+      'bin/run.rb' => <<~RUBY,
+        module Fake
+          def hello = helper
+          def helper = :fake
+          def unused = :unused
+        end
+        class Host
+          def hello = :real
+        end
+        class App
+          def self.run = Host.new.hello
+        end
+        App.run
+      RUBY
+      'spec/example_spec.rb' => 'Host.prepend Fake; App.run'
+    }
+    with_project(files: files, config: { cache: { enabled: true } }) do |root|
+      2.times do
+        report = Necropsy.analyze(root: root)
+        graph = report.graph
+        real = graph.nodes.fetch('Host#hello').graph_id
+        fake = graph.nodes.fetch('Fake#hello').graph_id
+        expect(report.reachability.runtime_paths.keys).to include(real)
+        expect(report.reachability.runtime_paths.keys).not_to include(fake)
+        expect(report.reachability.test_paths.keys).to include(fake)
+        expect(report.reachability.test_paths.keys).not_to include(real)
+        expect(findings(report)).to eq(
+          'Fake#hello' => :test_only_reachable, 'Fake#helper' => :test_only_reachable, 'Fake#unused' => :unreachable
+        )
+        path = Necropsy::Diagnostics.new(report).why('Fake#hello')['path']
+        expect(path&.last&.dig('edge', 'evidences')).to include(include('metadata' => include('test' => true)))
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
+    end
+  end
+
+  it 'follows test-only includes and extensions through a caller with no production roots' do
+    report = analyze(
+      'lib/app.rb' => <<~RUBY,
+        module Utility
+          def value = :mixed_in
+        end
+        module Features
+          include Utility
+          def build = :extended
+        end
+        class Host; end
+        class App
+          def self.run = [Host.new.value, Host.build]
+        end
+      RUBY
+      'spec/app_spec.rb' => 'Host.include Features; Host.extend Features; App.run'
+    )
+    expect(findings(report)).to include('Utility#value' => :test_only_reachable, 'Features#build' => :test_only_reachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'keeps a test override and its super call on the test path' do
+    report = analyze(
+      'bin/run.rb' => <<~RUBY,
+        module Instrumentation
+          def run = super
+        end
+        class Host
+          def run = :real
+        end
+        class App
+          def self.run = Host.new.run
+        end
+        App.run
+      RUBY
+      'spec/app_spec.rb' => 'Host.prepend Instrumentation; App.run'
+    )
+    graph = report.graph
+    real = graph.nodes.fetch('Host#run').graph_id
+    fake = graph.nodes.fetch('Instrumentation#run').graph_id
+    expect(report.reachability.test_paths[real]).to eq(fake)
+    expect(report.reachability.runtime_paths[real]).to eq(graph.nodes.fetch('App.run').graph_id)
+    expect(findings(report)).to eq('Instrumentation#run' => :test_only_reachable)
+  end
+
   it 'uses lexical constant aliases before unrelated top-level names' do
     report = analyze(
       'bin/run.rb' => 'module App; Parent = Actual; Feature = Support; class Job < Parent; include Feature; end; class Child < Job; end; end',

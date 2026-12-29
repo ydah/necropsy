@@ -10,7 +10,7 @@ module Necropsy
     SOURCE_ROLES = %i[
       call initialize symbol_reference symbol_to_proc super alias_target delegate_target delegate_message
     ].freeze
-    DERIVATIONS = %i[module_function rta_implicit].freeze
+    DERIVATIONS = %i[module_function rta_implicit test_mixin].freeze
 
     module_function
 

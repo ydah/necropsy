@@ -195,7 +195,7 @@ module Necropsy
           while head < queue.length
             node_id = queue.fetch(head)
             head += 1
-            graph.edges_from(node_id).each_key do |callee_id|
+            graph.edges_from(node_id, domain: :runtime).each_key do |callee_id|
               next if paths.key?(callee_id)
 
               paths[callee_id] = paths.fetch(node_id)

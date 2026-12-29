@@ -36,6 +36,27 @@ module Necropsy
       end
     end
 
+    def record_test_mixin_calls
+      mixins = Set.new
+      class_data.each_value do |data|
+        data[:test_module_relations]&.each_key do |group|
+          name = resolve_candidate_group(group)
+          mixins.merge(convention_ancestors(name, %i[includes prepends])) if mixins.add?(name)
+        end
+      end
+      return if mixins.empty?
+
+      messages = Set.new
+      nodes.each { |node| messages << node.name if node.kind == :instance_method && mixins.include?(node.owner) }
+      return if messages.empty?
+
+      call_sites.concat(call_sites.filter_map do |site|
+        next if site.test || !messages.include?(site.message)
+
+        derived_call_site(site, derivation: :test_mixin).with(test: true)
+      end)
+    end
+
     def visit(node, context)
       return unless node.respond_to?(:child_nodes)
 

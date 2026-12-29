@@ -7,7 +7,7 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 54
+      VERSION = 55
 
       def initialize(project:)
         @project = project
@@ -180,6 +180,14 @@ module Necropsy
       end
 
       def deserialize_call_site(data)
+        metadata = data['metadata'] || {}
+        raise ArgumentError, 'invalid call site metadata' unless metadata.is_a?(Hash)
+
+        if metadata['derived_via'] == 'test_mixin'
+          parent = metadata.fetch('derived_from_call_site_id')
+          raise ArgumentError, 'invalid test mixin site' unless data['test'] == true && parent.is_a?(String) && !parent.empty?
+        end
+
         CallSite.new(
           call_site_id: data.fetch('call_site_id'),
           caller_id: data['caller_definition_id'] || data.fetch('caller_id'),
@@ -190,7 +198,7 @@ module Necropsy
           line: data['line'].to_i,
           test: data['test'],
           dynamic: data['dynamic'],
-          metadata: data['metadata'] || {}
+          metadata: metadata
         )
       end
 

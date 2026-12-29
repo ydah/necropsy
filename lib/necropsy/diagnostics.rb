@@ -125,7 +125,7 @@ module Necropsy
       end
       return step unless caller_id
 
-      evidences = graph.edges_from(caller_id).fetch(node_id, [])
+      evidences = graph.edges_from(caller_id, domain: root_domain).fetch(node_id, [])
       step['edge'] = {
         'caller_id' => caller_id,
         'callee_id' => node_id,
