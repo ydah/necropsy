@@ -26,6 +26,20 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
     expect(described_class.dump(latin1)).to eq(described_class.dump('é'))
   end
 
+  it 'preserves the canonical bytes and encoding of a mixed payload' do
+    latin1 = "\xE9".dup.force_encoding(Encoding::ISO_8859_1)
+    invalid_utf8 = "\xFF".dup.force_encoding(Encoding::UTF_8)
+    payload = [{ a: 1, 'a' => latin1 }, "\xFF".b, invalid_utf8, "a\n", -0.0, true, nil]
+    expected = '["array",[["hash",[[["string",["UTF-8","61"]],["string",["UTF-8","c3a9"]]],' \
+               '[["symbol",["UTF-8","61"]],["integer","1"]]]],["string",["ASCII-8BIT","ff"]],' \
+               '["string",["UTF-8","ff"]],["string",["UTF-8","610a"]],["float","-0.0"],["boolean",true],["nil"]]]'
+
+    result = described_class.dump(payload)
+
+    expect(result).to eq(expected)
+    expect(result.encoding).to eq(Encoding::BINARY)
+  end
+
   it 'rejects cycles, unsupported values, and configured limits with typed errors' do
     cyclic = []
     cyclic << cyclic

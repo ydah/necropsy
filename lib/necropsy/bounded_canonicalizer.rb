@@ -34,7 +34,7 @@ module Necropsy
     def dump(value)
       reset_state
       output = binary_string
-      process([[:value, value, 0, output]])
+      process([[:process_value, value, 0, output]])
       output
     rescue JSON::GeneratorError => e
       raise Error, "Could not encode canonical payload: #{e.message}"
@@ -53,7 +53,7 @@ module Necropsy
     def process(stack)
       until stack.empty?
         action, *arguments = stack.pop
-        send("process_#{action}", stack, *arguments)
+        send(action, stack, *arguments)
       end
     rescue SystemStackError => e
       raise CycleError, "Could not canonicalize payload: #{e.message}"
@@ -66,8 +66,8 @@ module Necropsy
       case value
       when Hash then start_hash(stack, value, depth, output)
       when Array then start_array(stack, value, depth, output)
-      when Symbol then append(output, %(["symbol",#{encoded_string(canonical_string(value.to_s))}]))
-      when String then append(output, %(["string",#{encoded_string(canonical_string(value))}]))
+      when Symbol then append(output, encoded_string('symbol', value.to_s))
+      when String then append(output, encoded_string('string', value))
       when Integer then append(output, %(["integer",#{json_string(value.to_s)}]))
       when Float then append(output, %(["float",#{json_string(canonical_float(value))}]))
       when true, false then append(output, %(["boolean",#{value}]))
@@ -79,7 +79,7 @@ module Necropsy
     def start_array(stack, value, depth, output)
       enter_container!(value)
       append(output, '["array",[')
-      stack << [:array_next, value, 0, depth, output]
+      stack << [:process_array_next, value, 0, depth, output]
     end
 
     def process_array_next(stack, value, index, depth, output)
@@ -90,24 +90,24 @@ module Necropsy
       end
 
       append(output, ',') if index.positive?
-      stack << [:array_next, value, index + 1, depth, output]
-      stack << [:value, value.fetch(index), depth + 1, output]
+      stack << [:process_array_next, value, index + 1, depth, output]
+      stack << [:process_value, value.fetch(index), depth + 1, output]
     end
 
     def start_hash(stack, value, depth, output)
       enter_container!(value)
-      stack << [:hash_next, value, value.each_pair, [], depth, output]
+      stack << [:process_hash_next, value, value.each_pair, [], depth, output]
     end
 
     def process_hash_next(stack, value, iterator, pairs, depth, output)
       key, item = iterator.next
       pair = binary_string
       append(pair, '[')
-      stack << [:hash_pair_complete, value, iterator, pairs, depth, output, pair]
-      stack << [:raw, pair, ']']
-      stack << [:value, item, depth + 1, pair]
-      stack << [:raw, pair, ',']
-      stack << [:value, key, depth + 1, pair]
+      stack << [:process_hash_pair_complete, value, iterator, pairs, depth, output, pair]
+      stack << [:process_raw, pair, ']']
+      stack << [:process_value, item, depth + 1, pair]
+      stack << [:process_raw, pair, ',']
+      stack << [:process_value, key, depth + 1, pair]
     rescue StopIteration
       append(output, '["hash",[')
       pairs.sort.each_with_index do |pair, index|
@@ -120,7 +120,7 @@ module Necropsy
 
     def process_hash_pair_complete(stack, value, iterator, pairs, depth, output, pair)
       pairs << pair
-      stack << [:hash_next, value, iterator, pairs, depth, output]
+      stack << [:process_hash_next, value, iterator, pairs, depth, output]
     end
 
     def start_object(stack, value, depth, output)
@@ -129,8 +129,8 @@ module Necropsy
       enter_container!(value)
       converted = value.to_h
       append(output, %(["object",#{json_string(value.class.name.to_s)},))
-      stack << [:object_complete, value, output]
-      stack << [:value, converted, depth + 1, output]
+      stack << [:process_object_complete, value, output]
+      stack << [:process_value, converted, depth + 1, output]
     rescue Error
       raise
     rescue StandardError => e
@@ -147,16 +147,12 @@ module Necropsy
       append(output, bytes)
     end
 
-    def encoded_string(value)
-      %([#{json_string(value.fetch(0))},#{json_string(value.fetch(1))}])
-    end
-
-    def canonical_string(value)
+    def encoded_string(type, value)
       check_scalar_size!(value)
-      normalized = value.encode(Encoding::UTF_8)
-      ['UTF-8', normalized.b.unpack1('H*')]
+      normalized = value.encoding == Encoding::UTF_8 ? value : value.encode(Encoding::UTF_8)
+      %(["#{type}",["UTF-8","#{normalized.unpack1('H*')}"]])
     rescue EncodingError
-      [value.encoding.name, value.b.unpack1('H*')]
+      %(["#{type}",[#{json_string(value.encoding.name)},"#{value.unpack1('H*')}"]])
     end
 
     def canonical_float(value)

@@ -32,11 +32,12 @@ module Necropsy
     attr_reader :report
 
     def resolution_issues
+      call_site_ids = graph.call_sites.to_set(&:call_site_id)
       graph.resolution_records.filter_map do |record|
         resolution = record.resolution
         if resolution.status == :complete && resolution.unknown_scope
           issue('complete_resolution_has_unknown_scope', resolution.call_site_id)
-        elsif graph.call_sites.none? { |site| site.call_site_id == resolution.call_site_id }
+        elsif !call_site_ids.include?(resolution.call_site_id)
           issue('resolution_call_site_missing', resolution.call_site_id)
         elsif resolution.target_definition_ids.any? { |definition_id| !graph.nodes.exact(definition_id) }
           issue('resolution_target_missing', resolution.call_site_id)

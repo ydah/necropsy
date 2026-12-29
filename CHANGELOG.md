@@ -8,6 +8,8 @@ All notable changes to Necropsy are documented in this file.
   in local variables when Ruby code selects from a known set of names.
 - Keep ambiguous public `respond_to?` targets out of removal candidates and
   respect the visibility flag when resolving non-public methods.
+- Speed up evidence serialization and index call sites once per `--self-check`
+  run. Evidence identifiers and report formats stay the same.
 - Continue the internal analysis-boundary refactor after the 0.4.0 release;
   behavior and report contracts remain compatible.
 

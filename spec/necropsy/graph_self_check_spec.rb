@@ -19,6 +19,24 @@ RSpec.describe Necropsy::GraphSelfCheck do
     end
   end
 
+  it 'rejects a resolution whose call site has been removed' do
+    caller = node('Caller#run', owner: 'Caller', name: 'run')
+    site = call_site(caller_id: caller.graph_id, message: 'render')
+    graph = graph_with(nodes: [caller], call_sites: [site])
+    resolution = Necropsy::Resolution.new(call_site_id: site.call_site_id, target_definition_ids: [], status: :complete)
+    record = Necropsy::ResolutionRecord.new(resolution: resolution, producer: 'spec')
+    graph.apply_result(analyzer_result(resolutions: [record]))
+    check = described_class.new(report_with_findings([], graph: graph))
+
+    expect(check.call).to eq([])
+
+    graph.call_sites.delete(site)
+
+    expect(check.call).to contain_exactly(
+      { 'code' => 'resolution_call_site_missing', 'subject' => site.call_site_id }
+    )
+  end
+
   it 'rejects a derived call site without a resolution record' do
     caller = node('Caller#run', owner: 'Caller', name: 'run')
     derived = call_site(
