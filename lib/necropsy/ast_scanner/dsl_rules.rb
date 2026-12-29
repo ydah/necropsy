@@ -40,10 +40,8 @@ module Necropsy
       def handle_module_relation(node, context)
         return unless MODULE_RELATION_MACROS.include?(node.name)
 
-        local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
-        owner = local ? context.owner : class_object_owner(node.receiver, context)
-        singleton_scope = local && context.singleton_scope
-        class_receiver = !local || (!singleton_scope && context.current_kind != :instance_method)
+        owner, singleton_scope, local = macro_receiver(node, context)
+        class_receiver = !singleton_scope && (!local || context.current_kind != :instance_method)
         forwarded = definition_macro_override(context, node.name, owner) if owner && class_receiver
         return if forwarded && forwarded.empty?
 
@@ -103,9 +101,14 @@ module Necropsy
         data[:extends] << group if name == :extend
       end
 
-      def class_object_owner(receiver, context)
-        fact = context.flow_result&.fact_for(receiver)
-        fact.values.first if fact&.exact_class_object? && fact.values.one?
+      def macro_receiver(node, context)
+        return [context.owner, context.singleton_scope, true] if !node.receiver || node.receiver.is_a?(Prism::SelfNode)
+
+        fact = context.flow_result&.fact_for(node.receiver)
+        return unless fact&.exact && fact.values.one?
+        return [fact.values.first, false, false] if fact.exact_class_object?
+
+        [fact.values.first, true, false] if fact.kind == :singleton_class && node.name != :extend
       end
 
       def module_relation_key(name, singleton_scope)
@@ -532,13 +535,11 @@ module Necropsy
       def handle_attr_macro(node, context)
         return false unless ATTR_MACROS.include?(node.name)
 
-        local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+        owner, singleton_scope, local = macro_receiver(node, context)
+        return false unless owner
         return false if local && %i[instance instance_method].include?(context.current_kind)
 
-        owner = local ? context.owner : class_object_owner(node.receiver, context)
-        return false unless owner
-
-        override = accessor_override(node, context, owner) unless local && context.singleton_scope
+        override = accessor_override(node, context, owner) unless singleton_scope
         return false if override == :custom
 
         names, complete = accessor_names(node)
@@ -553,7 +554,7 @@ module Necropsy
           )
         end
 
-        kind, separator = local ? method_kind_and_separator(context) : [:instance_method, '#']
+        kind, separator = singleton_scope ? [:singleton_method, '.'] : [:instance_method, '#']
         names.each do |name|
           add_definition(
             symbol_id: "#{owner}#{separator}#{name}",

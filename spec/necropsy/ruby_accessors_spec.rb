@@ -58,6 +58,17 @@ RSpec.describe 'Ruby accessor declarations' do
     expect(result.call_sites.map(&:message)).to include('attr')
   end
 
+  it 'declares accessors on a singleton class through an explicit receiver or local alias' do
+    result = scan(<<~RUBY)
+      class Host; end
+      Host.singleton_class.attr_reader :label
+      table = Host.singleton_class
+      table.attr_writer :token
+      Host.private_class_method :token=
+    RUBY
+    expect(definitions(result)).to contain_exactly(['Host.label', :public], ['Host.token=', :private])
+  end
+
   it 'preserves the known writers and the call computing a dynamic name' do
     result = scan('class Box; attr_writer :first, next_name; end')
     expect(definitions(result)).to eq([['Box#first=', :public]])
@@ -229,6 +240,47 @@ RSpec.describe 'Ruby accessor declarations' do
     expect(definitions(result).map(&:first)).to contain_exactly('Example#id', 'Example#id=', 'App::Struct.new')
     expect(result.call_sites.map(&:message)).to include('configured?', 'new')
     expect(result.semantic_blockers).to be_empty
+  end
+
+  it 'keeps built-in factory calls separate from unrelated methods of the same name' do
+    source = <<~RUBY
+      class Other
+        def self.new = :unused
+        def self.define(x) = x
+      end
+      Point = ::Struct.new(:x)
+      Coord = ::Data.define(:x)
+      [Point[1].x, Coord[1].x]
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      findings = Necropsy.analyze(root: root).findings
+      expect(findings.map { |finding| finding.node.symbol_id }).to include('Other.new', 'Other.define')
+    end
+  end
+
+  it 'dispatches a factory through a prepended singleton class module' do
+    source = <<~RUBY
+      module Register
+        def new(*args)
+          mark
+          super
+        end
+        def mark = :registered
+      end
+      class Other
+        def self.new = :unused
+      end
+      Struct.singleton_class.prepend Register
+      Point = ::Struct.new(:x)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.graph.class_info('Struct')&.singleton_prepends).to eq(['Register'])
+      ids = report.findings.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Other.new')
+      expect(ids).not_to include('Register#new', 'Register#mark')
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
   end
 
   it 'dispatches the factory once even when also generating the members' do

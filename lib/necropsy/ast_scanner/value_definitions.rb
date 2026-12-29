@@ -14,7 +14,8 @@ module Necropsy
               end
       return visit_children(node, context) unless owner
 
-      call_sites << build_call_site(node.value, context)
+      factory = build_call_site(node.value, context)
+      call_sites << factory.with(metadata: factory.metadata.merge('value_factory' => true))
       arguments(node.value).each { |argument| visit(argument, context) }
       data = class_record(owner)
       data[:kind] = :class
