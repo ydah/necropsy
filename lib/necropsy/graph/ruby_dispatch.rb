@@ -31,6 +31,7 @@ module Necropsy
         @rta_instantiated_owner_cache = {}
         @other_method_tables = {}
         @constructor_super_calls = nil
+        @initializer_receivers = nil
         @singleton_module_hosts = {}
       end
 
@@ -98,6 +99,15 @@ module Necropsy
       def candidate_nodes(message, domain: nil)
         index = domain&.to_sym == :runtime ? runtime_nodes_by_name : nodes_by_name
         index.fetch(message, [])
+      end
+
+      def uncertain_constructor_initializers(site)
+        initializer_receivers.flat_map do |owner, targets|
+          calls = constructor_delegations(site, owner, explicit_receiver: true)
+          next targets unless calls
+
+          targets.reject { |target| calls.all? { |call| arity_target_rejected?(call, target) } }
+        end.uniq(&:graph_id)
       end
 
       def ambiguous_fallback_candidates(message, domain: nil)
@@ -430,7 +440,19 @@ module Necropsy
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
       end
 
-      def constructor_delegations(site, owner, captured: nil)
+      def initializer_receivers
+        @initializer_receivers ||= class_infos.each_value.filter_map do |info|
+          next unless info.kind == :class
+
+          owner = dispatched_instance_owner(info.id, 'initialize')
+          next unless owner
+
+          targets = definitions_for("#{owner}#initialize").reject(&:test)
+          [info.id, targets] unless targets.empty?
+        end
+      end
+
+      def constructor_delegations(site, owner, captured: nil, explicit_receiver: false)
         entries = constructor_lookup_entries(owner, site)
         return unless entries
         return if constructor_mutation_blocker?(owner, entries, site)
@@ -449,6 +471,7 @@ module Necropsy
           return [] if owner == 'Class' && separator == '#'
 
           calls = targets.flat_map do |target|
+            next [] if explicit_receiver && calls.first.equal?(site) && private_target_rejected?(site, target)
             next [] if calls.all? { |call| arity_target_rejected?(call, target) }
 
             constructor_super_calls.fetch(target.graph_id, [])

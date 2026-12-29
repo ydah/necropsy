@@ -412,6 +412,10 @@ module Necropsy
       @dispatch.candidate_nodes(message, domain: domain)
     end
 
+    def uncertain_constructor_initializers(site)
+      @dispatch.uncertain_constructor_initializers(site)
+    end
+
     def ambiguous_fallback_candidates(message, domain: nil)
       @dispatch.ambiguous_fallback_candidates(message, domain: domain)
     end
