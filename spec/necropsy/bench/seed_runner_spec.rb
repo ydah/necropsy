@@ -148,6 +148,28 @@ RSpec.describe Necropsy::Bench::SeedRunner do
     end
   end
 
+  it 'identifies the running engine and retains the manifest version for supplied reports' do
+    manifest = {
+      'schema_version' => 1, 'repository_root' => '.', 'golden_dir' => 'golden',
+      'labels' => 'labels.yml', 'minimum_reviewed_labels' => 0,
+      'corpora' => { 'fixture' => { 'path' => '.' } },
+      'tools' => { 'necropsy' => { 'version' => 'snapshot' } }
+    }
+    files = { 'labels.yml' => { 'labels' => [] }.to_yaml, 'manifest.yml' => manifest.to_yaml,
+              'lib/sample.rb' => "class VersionSeed; end\n" }
+    with_project(files: files) do |root|
+      output = File.join(root, 'output')
+      options = { manifest_path: File.join(root, 'manifest.yml'), output_dir: output, io: StringIO.new }
+      version = lambda do |analyzer|
+        described_class.new(**options, analyzer: analyzer).call
+        JSON.parse(File.read(File.join(output, 'candidate_union.json'))).dig('tool_runs', 'necropsy', 'version')
+      end
+
+      expect(version.call(nil)).to eq(Necropsy::VERSION)
+      expect(version.call(->(*) { report_with_findings([]) })).to eq('snapshot')
+    end
+  end
+
   it 'reports unavailable RSS without presenting it as a peak measurement' do
     with_project(files: {
                    'labels.yml' => { 'labels' => [] }.to_yaml,

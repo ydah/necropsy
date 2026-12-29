@@ -22,7 +22,9 @@ nonzero exit once the pinned RuboCop result is present in the golden set. All fi
 are required for golden updates; an incomplete run raises an error before touching existing golden
 files. Pinned Git corpora must also have no tracked working-tree changes.
 
-The comparison-tool YAML files are versioned review seeds, not claims from a fresh tool execution.
+For a live run, `candidate_union.json` records the loaded `Necropsy::VERSION` in
+`tool_runs.necropsy.version`. When combining supplied reports, the manifest identifies their version.
+The comparison-tool YAML files are versioned review seeds.
 They exercise the candidate-union schema for Necropsy, Debride, Spoom, and a type-aware analyzer
 without requiring those tools to be installed. Replace them with pinned output snapshots when a
 comparison is rerun. A missing snapshot and executable produces an explicit skipped tool result.

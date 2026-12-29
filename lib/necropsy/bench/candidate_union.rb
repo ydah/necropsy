@@ -13,8 +13,9 @@ module Necropsy
       MAX_INPUT_BYTES = 16 * 1024 * 1024
       MAX_STRING_BYTES = 4_096
 
-      def initialize(manifest:, repository_root:, reports:, diagnostics:)
+      def initialize(manifest:, repository_root:, reports:, diagnostics:, engine_version: nil)
         @manifest = manifest
+        @engine_version = engine_version
         @repository_root = repository_root
         @reports = reports
         @diagnostics = diagnostics
@@ -76,7 +77,7 @@ module Necropsy
         @tool_runs ||= {
           'necropsy' => {
             'status' => 'generated',
-            'version' => manifest.dig('tools', 'necropsy', 'version'),
+            'version' => @engine_version || manifest.dig('tools', 'necropsy', 'version'),
             'provenance' => { 'kind' => 'generated_normalized_report' }
           }.compact
         }

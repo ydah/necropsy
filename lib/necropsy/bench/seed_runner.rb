@@ -6,6 +6,7 @@ require 'json'
 require 'open3'
 require 'yaml'
 
+require_relative '../version'
 require_relative 'candidate_union'
 require_relative 'precision_gate'
 require_relative 'report_normalizer'
@@ -28,6 +29,7 @@ module Necropsy
         @output_dir = File.expand_path(output_dir)
         @io = io
         @clock = clock
+        @engine_version = Necropsy::VERSION unless analyzer
         @analyzer = analyzer || lambda { |root, config_path|
           Necropsy.analyze(root: root, config_path: config_path, profile: true)
         }
@@ -45,6 +47,7 @@ module Necropsy
         end
         union = CandidateUnion.new(
           manifest: manifest,
+          engine_version: @engine_version,
           repository_root: repository_root,
           reports: reports,
           diagnostics: diagnostics
