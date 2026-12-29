@@ -12,7 +12,7 @@ module Necropsy
 
       def emit(symbol_id:, kind:, source_node:, context:, defined_via:, owner:, name:,
                visibility: context.visibility)
-        body_digest = DefinitionIdentity.body_digest(source_node)
+        body_digest = context.source_digest(source_node)
         ordinal_key = [kind, symbol_id, context.relative_file, body_digest]
         ordinal = @state.definition_ordinals[ordinal_key] += 1
         definition_id = if defined_via == :file

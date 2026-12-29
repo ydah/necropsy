@@ -294,6 +294,29 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'keeps a stable source digest and separate identities for grouped declarations' do
+    source = <<~RUBY
+      module Tools
+        def first = lookup
+        def second = store
+        module_function :first, :second
+        attr_accessor :name, :path
+      end
+    RUBY
+    with_project(files: { 'lib/tools.rb' => source }) do |root|
+      scan = scan_project(root)
+      copies = scan.nodes.select { |node| node.defined_via == :module_function }
+      accessors = scan.nodes.select { |node| node.defined_via == :attr_accessor }
+      expect(copies.map(&:body_digest).uniq).to contain_exactly(be_frozen)
+      expect(accessors.map(&:body_digest).uniq).to contain_exactly(be_frozen)
+      expect(copies.first.body_digest).not_to eq(accessors.first.body_digest)
+      expect((copies + accessors).map(&:graph_id).uniq.length).to eq(6)
+      expect(copies.map { |copy| scan.call_sites.filter_map { |site| site.message if site.caller_id == copy.graph_id } }).to eq(
+        [%w[lookup], %w[store]]
+      )
+    end
+  end
+
   it 'copies calls from every reopened definition for an explicit module function' do
     files = {
       'lib/a.rb' => "module Tools\n  def work\n    from_a\n  end\nend\n",

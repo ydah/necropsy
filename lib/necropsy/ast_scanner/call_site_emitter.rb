@@ -12,7 +12,7 @@ module Necropsy
                caller_id: context.current_caller_id, dynamic: false, metadata: {}, append: false)
         emit_at(
           caller_id: caller_id, file: context.relative_file, test: context.test,
-          line: source_node.location.start_line, structural_digest: DefinitionIdentity.body_digest(source_node),
+          line: source_node.location.start_line, structural_digest: context.source_digest(source_node),
           role: role, message: message, receiver_kind: receiver_kind, receiver_name: receiver_name,
           dynamic: dynamic, metadata: metadata, append: append
         )

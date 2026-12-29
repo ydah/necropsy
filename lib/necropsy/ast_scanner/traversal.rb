@@ -167,7 +167,7 @@ module Necropsy
       # A Prism node would keep its entire source file alive through the last scan.
       location = {
         caller_id: context.current_caller_id, file: context.relative_file, test: context.test,
-        line: source.location.start_line, structural_digest: DefinitionIdentity.body_digest(source)
+        line: source.location.start_line, structural_digest: context.source_digest(source)
       }
       receivers.reverse_each { |receiver| @lifecycle_declarations << [origin, receiver, location] }
     end

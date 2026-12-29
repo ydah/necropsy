@@ -129,7 +129,15 @@ module Necropsy
       :flow_result,
       :method_name_guard,
       keyword_init: true
-    )
+    ) do
+      def source_digest(node)
+        return @digest if node.equal?(@digest_source)
+
+        @digest = DefinitionIdentity.body_digest(node).freeze
+        @digest_source = node
+        @digest
+      end
+    end
 
     def initialize(project:, files:, source_domains: nil, scope_diagnostics: {})
       @project = project
