@@ -174,8 +174,21 @@ module Necropsy
       class_method = node.name.to_s.end_with?('_class_method')
       target = context
       if class_method && node.receiver
+        site = build_call_site(node, context)
+        call_sites << site
+        return handled_call unless %i[constant self].include?(site.receiver_kind) && site.receiver_name
+
+        if site.metadata.dig('receiver_value_fact', 'kind') == 'class_object'
+          record_semantic_blocker(
+            :visibility_activation, node, context, 'The visibility modifier targets one of several classes',
+            scope_owner: site.metadata.fetch('receiver_candidates'), receiver_kind: :constant,
+            details: { 'message' => arguments(node).one? ? literal_argument(node, index: 0) : nil }
+          )
+          return handled_call
+        end
+
         target = context.dup
-        target.owner = definition_owner_for_call(node, context)
+        target.owner = site.receiver_name
       end
       return false unless target.owner
 

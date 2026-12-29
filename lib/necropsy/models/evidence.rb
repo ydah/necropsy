@@ -140,6 +140,10 @@ module Necropsy
       kind == :instance_types && exact && !values.empty?
     end
 
+    def exact_class_object?
+      kind == :class_object && exact && !nilable && !values.empty?
+    end
+
     def from_unbound_method?
       kind == :callable_set && exact && %w[instance_method public_instance_method].include?(summary&.fetch('reflection_kind', nil))
     end

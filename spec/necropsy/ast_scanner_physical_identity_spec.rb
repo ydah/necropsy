@@ -211,6 +211,72 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'resolves class visibility calls through local and constant aliases' do
+    source = <<~RUBY
+      class Job
+        def self.run; end
+        def self.work; end
+      end
+      TARGET = Job
+      TARGET.private_class_method :run
+      klass = Job
+      klass.private_class_method :work
+    RUBY
+
+    with_project(files: { 'lib/aliases.rb' => source }) do |root|
+      scan = scan_project(root)
+      expect(definitions(scan, 'Job.run').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Job.work').first.visibility).to eq(:private)
+    end
+  end
+
+  it 'preserves calls to an overridden visibility modifier and its helper' do
+    source = <<~RUBY
+      class Job
+        def self.private_class_method(*args); helper; end
+        def self.helper; :done; end
+        def self.perform; end
+      end
+    RUBY
+    files = {
+      'lib/job.rb' => source,
+      'bin/work' => "#!/usr/bin/env ruby\nrequire_relative '../lib/job'\nJob.private_class_method(:perform)\n"
+    }
+
+    with_project(files: files) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.findings.map { |finding| finding.node.symbol_id }).not_to include('Job.private_class_method', 'Job.helper')
+    end
+  end
+
+  it 'keeps conditional visibility changes within the possible class receivers' do
+    source = <<~RUBY
+      class First
+        def self.work; end
+      end
+      class Second
+        def self.work; end
+      end
+      class Other
+        def self.work; end
+      end
+      class Caller
+        def self.run(flag)
+          klass = flag ? First : Second
+          klass.private_class_method :work
+        end
+      end
+    RUBY
+
+    with_project(files: { 'app/branches.rb' => source }) do |root|
+      graph = graph_for_scan(scan_project(root))
+      %w[First.work Second.work].each do |name|
+        expect(graph.matching_blockers(name)).to include(have_attributes(kind: :visibility_activation))
+      end
+      expect(graph.matching_blockers('Other.work')).to be_empty
+    end
+  end
+
   it 'keeps cross-file visibility changes conservative when load order is unknown' do
     files = {
       'lib/a_modifier.rb' => "class VisibilityOrder\n  private :work\nend\n",

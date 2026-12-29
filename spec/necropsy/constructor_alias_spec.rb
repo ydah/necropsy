@@ -1,6 +1,37 @@
 # frozen_string_literal: true
 
 RSpec.describe 'Constructors through class objects' do
+  it 'keeps ordinary singleton calls on the same finite class receivers as new' do
+    source = <<~RUBY
+      class First
+        def self.run; end
+        def self.only; end
+      end
+      class Second
+        def self.run; end
+        def self.only; end
+      end
+      class Other
+        def self.run; end
+      end
+      TARGET = First
+      class Caller
+        def self.start(flag)
+          klass = flag ? First : Second
+          klass.run
+          TARGET.only
+        end
+      end
+    RUBY
+
+    with_project(files: { 'lib/job.rb' => source }, config: { entry_points: { extra: ['Caller.start'] } }) do |root|
+      result = Necropsy.analyze(root: root)
+      expect(result.findings.to_h { |f| [f.node.symbol_id, f.classification] }).to eq(
+        'Other.run' => :unreachable, 'Second.only' => :unreachable
+      )
+    end
+  end
+
   it 'follows constant and local aliases from an executable without retaining unrelated methods' do
     definitions = <<~RUBY
       class Job

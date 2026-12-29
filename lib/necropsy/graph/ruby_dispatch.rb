@@ -174,10 +174,10 @@ module Necropsy
 
           return flow_instance_method_lookup(site, owners)
         end
-        if site.message == 'new' && (owners = flow_receiver_types(site, :class_object))
+        if site.receiver_kind == :constant && (owners = flow_receiver_types(site, :class_object))
           return merge_flow_method_lookups(
             owners.map { |owner| canonical_receiver_lookup(site, owner, :constant, reason: 'singleton_lookup') },
-            reason: 'flow_constructor_lookup'
+            reason: site.message == 'new' ? 'flow_constructor_lookup' : 'flow_singleton_lookup'
           )
         end
         return incomplete_method_lookup([], [], 'flow_unknown_receiver') if site.metadata['flow_unknown_receiver']

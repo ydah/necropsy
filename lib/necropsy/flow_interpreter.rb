@@ -219,10 +219,7 @@ module Necropsy
       return receiver_fact.with(kind: :singleton_class) if node.name == :singleton_class && receiver_fact&.kind == :class_object
       return receiver_fact.with(summary: receiver_fact.summary.merge('bound' => true)) if node.name == :bind && receiver_fact&.from_unbound_method?
       return reflective_callable(node, receiver_fact) if REFLECTIVE_CALLS.include?(node.name)
-      if node.name == :new && receiver_fact&.kind == :class_object && receiver_fact.exact &&
-         !receiver_fact.nilable && !receiver_fact.values.empty?
-        return ValueFact.instance_types(receiver_fact.values)
-      end
+      return ValueFact.instance_types(receiver_fact.values) if node.name == :new && receiver_fact&.exact_class_object?
       return concatenate_strings(receiver_fact, arguments.first) if node.name == :+ && receiver_fact
 
       ValueFact.unknown(:call_result)
