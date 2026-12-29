@@ -41,6 +41,8 @@ and external references visible as blockers.
   `protected_method_defined?` and `private_method_defined?`
 - Rails routes, callbacks, views, components, migrations, plain Ruby, and test
   entry points
+- RuboCop event handlers, lifecycle hooks and calls from NodePattern matchers
+  and searches
 - Optional positive runtime evidence from TracePoint, Ruby Coverage, and
   Coverband-compatible artifacts
 - `unreachable`, `blocked`, and `test_only_reachable` classifications with
@@ -157,6 +159,12 @@ production calls `Job.run` but Necropsy cannot find the line that loads
 the top level of that file. If a project has no known production entry point,
 Necropsy flags methods called from non-test file bodies for review. Those
 calls stay out of production paths until an entry point is identified.
+
+When a definition has a known name and an unknown receiver, Necropsy
+checks that name across possible owners. For example, `def item.run`
+can affect other definitions of `run`. Calls inside the method and its
+default arguments may also keep helpers in the review queue. A computed
+name or a separately supplied Proc can require a broader review.
 
 ## Safe Removal Workflow
 
@@ -275,6 +283,47 @@ Important scope rules:
 
 The scan cache is enabled by default and is invalidated when analyzed files,
 reference files, or configuration values change.
+
+### RuboCop extensions
+
+Necropsy detects RuboCop in dependency files. If those files are outside
+the reference scope, add `frameworks: [rubocop]` to `.necropsy.yml`.
+For subclasses of `RuboCop::Cop::Base` or `RuboCop::Cop::Cop`, it treats
+instance methods starting with `on_` or `after_` and known hooks such as
+`validate_config` as entry points. This includes callbacks from production
+mixins. Ordinary helpers still need a caller.
+
+For example, Necropsy follows `on_send` through the generated `candidate?`
+method to the private predicate in this cop.
+
+```ruby
+class Check < RuboCop::Cop::Base
+  def_node_matcher :candidate?, '(send #allowed_receiver? :run)'
+
+  def on_send(node)
+    add_offense(node) if candidate?(node)
+  end
+
+  private
+
+  def allowed_receiver?(node)
+    node&.const_type?
+  end
+end
+```
+
+Necropsy reads literal `def_node_matcher` and `def_node_search` patterns
+without executing the extension. It follows implicit predicates and
+qualified calls to known project constants. Dynamic patterns can leave
+possible helpers marked for review.
+
+### File loading
+
+For `require`, `require_relative` and `autoload`, Necropsy can resolve a
+path such as `"#{__dir__}/mixin/foo"` from the declaring file. A scanned
+override of `__dir__`, additional interpolation or a path outside the
+project keeps the lookup dynamic. Loading a file runs its top-level code.
+Methods defined in that file have their own reachability paths.
 
 ## How It Works
 

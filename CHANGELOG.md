@@ -4,6 +4,14 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Follow RuboCop callbacks, lifecycle hooks and predicates called from
+  `def_node_matcher` and `def_node_search` patterns.
+- Resolve fixed paths relative to `__dir__` in `require`, `require_relative`
+  and `autoload`. Separate file loading from the execution of method bodies.
+- Track possible calls through dynamically named methods and bound method
+  objects. Limit name-based lookups when a literal prefix guard applies.
+- Reduce repeated work in graph resolution, canonicalization and definition
+  lookup. Record the running engine version in live benchmark results.
 - Preview a removal with a unified diff that supports `git apply --check`.
   Reject stale definitions, shared lines and invalid Ruby before running
   the verification command.
