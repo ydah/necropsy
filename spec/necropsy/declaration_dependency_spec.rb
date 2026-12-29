@@ -125,11 +125,21 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
    'module Tool; send(:alias_method, :copy, :work); end', 'module Tool; send(:module_function, :work); end',
    'name = :work; Tool.send(:alias_method, :copy, name)'].each do |directive|
     it "protects the original definition for #{directive}" do
-      report = analyze("def work = :ok\n  def self.work = :ok\n  def copy = 1", call: directive)
+      report = analyze("def work = :ok\n  def self.spare = :ok\n  def spare = 1", call: directive)
 
       expect(finding(report)).not_to be_actionable
-      expect(finding(report, 'Tool.work')).to be_actionable
-      expect(finding(report, 'Tool#copy')).to be_actionable
+      expect(finding(report, 'Tool.spare')).to be_actionable
+      expect(finding(report, 'Tool#spare')).to be_actionable
+    end
+  end
+
+  it 'reports redefinitions when a reflected copy replaces an existing method' do
+    report = analyze("def work = :ok\n  def self.work = :old\n  def copy = :old",
+                     call: "Tool.send(:alias_method, :copy, :work)\nTool.send(:module_function, :work)")
+
+    %w[Tool.work Tool#copy].each do |name|
+      expect(report.graph.definitions_for(name).length).to eq(2)
+      expect(finding(report, name).blockers).to include(have_attributes(kind: :duplicate_definition))
     end
   end
 
@@ -138,5 +148,33 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
 
     expect(finding(report)).to be_actionable
     expect(finding(report, 'Tool.work')).not_to be_actionable
+  end
+
+  ['Tool.send(:alias_method, :copy, name)', 'Tool.alias_method(:copy, name)',
+   'Tool.__send__(:alias_method, :copy, :work)'].each do |operation|
+    it "follows the body invoked through #{operation}" do
+      report = analyze("def work = helper\n  private def helper = :ok\n  def self.helper = :unused", call: <<~RUBY)
+        name = :work
+        #{operation}
+        class Job
+          include Tool
+        end
+        Job.new.copy
+      RUBY
+
+      expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Tool#helper').graph_id)
+      expect(finding(report, 'Tool.helper')).to be_actionable
+    end
+  end
+
+  ['Tool.send(:module_function, :work)', 'name = :work; Tool.send(:module_function, name)',
+   'module Tool; name = :work; module_function name; end'].each do |operation|
+    it "switches the body receiver for #{operation}" do
+      report = analyze("def work = helper\n  private def helper = :unused\n  def self.helper = :ok",
+                       call: "#{operation}\nTool.work")
+
+      expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Tool.helper').graph_id)
+      expect(finding(report, 'Tool#helper')).to be_actionable
+    end
   end
 end

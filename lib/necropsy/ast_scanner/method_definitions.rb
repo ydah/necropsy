@@ -421,12 +421,11 @@ module Necropsy
           definition_context.module_function = true
           definition_context.visibility = :private
           visit_def(argument, definition_context)
-        elsif literal_name?(argument)
-          record_declaration_dependency(node, context, literal_value(argument), :module_function, singleton: false)
-          names << literal_value(argument)
         else
-          unknown << argument
-          visit(argument, context)
+          targets = declaration_names(argument, context)
+          names.concat(targets)
+          unknown << argument if targets.empty?
+          visit(argument, context) unless literal_name?(argument)
         end
       end
       defer_module_functions(context, names, node) if names.any?
@@ -442,7 +441,18 @@ module Necropsy
 
     def handle_alias_method(node, context)
       return false unless node.name == :alias_method
-      return false unless arguments(node).size == 2
+      return false unless record_alias_call(node, context, arguments(node))
+
+      call_sites << build_call_site(node, context) if node.receiver
+      handled_call
+    end
+
+    def declaration_names(argument, context)
+      literal_name?(argument) ? [literal_value(argument)] : finite_argument_names(argument, context)
+    end
+
+    def record_alias_call(node, context, args)
+      return false unless args.size == 2
 
       receivers = method_table_receivers(node, context)
       return false unless receivers.one? && receivers.first[:name]
@@ -452,16 +462,17 @@ module Necropsy
       target.owner = receiver[:name]
       target.singleton_scope = receiver[:kind] == :constant
       target.visibility = :public if target.owner != context.owner || target.singleton_scope != context.singleton_scope
-      new_name = literal_argument(node, index: 0)
-      old_name = literal_argument(node, index: 1)
+      new_name, old_name = args.map do |argument|
+        names = declaration_names(argument, context)
+        names.first if names.one?
+      end
       unless new_name && old_name
         record_dynamic_alias_target(target, node, old_name)
         return false
       end
 
       record_alias_method(target, node, new_name, old_name)
-      call_sites << build_call_site(node, context) if node.receiver
-      handled_call
+      true
     end
 
     def handle_method_removal(node, context)
@@ -478,9 +489,12 @@ module Necropsy
         next unless %w[remove_method undef_method alias_method module_function private protected public
                        private_class_method public_class_method].include?(site.message)
 
+        args = arguments(node).drop(1)
+        next if site.message == 'alias_method' && record_alias_call(node, context, args)
+
         owners, kind = method_change_scope(node, context)
         kind = :constant if site.message.end_with?('_class_method')
-        args = arguments(node).drop(site.message == 'alias_method' ? 2 : 1)
+        args = args.drop(1) if site.message == 'alias_method'
         record_method_change(node, context, site.message.to_sym, args, owners, kind)
       end
     end
@@ -497,8 +511,11 @@ module Necropsy
       return if args.empty? && (visibility || operation == :module_function)
 
       args = args.first.elements if visibility && args.one? && args.first.is_a?(Prism::ArrayNode)
-      names = args.map do |argument|
-        literal_name?(argument) ? [literal_value(argument)] : finite_argument_names(argument, context)
+      names = args.map { |argument| declaration_names(argument, context) }
+      if operation == :module_function && owners.one? && kind == :instance && names.none?(&:empty?)
+        target = context.dup
+        target.owner = owners.first
+        return defer_module_functions(target, names.flatten.uniq, node)
       end
       if %i[alias_method module_function].include?(operation)
         names.flatten.uniq.each do |name|

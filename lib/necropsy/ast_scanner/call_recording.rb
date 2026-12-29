@@ -352,6 +352,7 @@ module Necropsy
     def defer_module_functions(context, names, source_node)
       pending = Set.new
       names.each do |name|
+        record_declaration_dependency(source_node, context, name, :module_function, singleton: false)
         copy = add_module_function_definition(context, name, source_node)
         instance_id = "#{context.owner}##{name}"
         deferred_module_functions[copy.graph_id] = instance_id
