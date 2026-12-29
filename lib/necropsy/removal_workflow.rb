@@ -5,6 +5,7 @@ require 'json'
 require 'open3'
 require 'tmpdir'
 require 'timeout'
+require 'necropsy'
 require_relative 'artifact_loader'
 
 module Necropsy
@@ -125,11 +126,100 @@ module Necropsy
       last = Integer(node.fetch('end_line', first))
       raise Error, 'candidate source range is invalid' unless first.positive? && last >= first && last <= lines.length
 
+      parsed = Prism.parse(lines.join)
+      raise Error, 'candidate source contains invalid Ruby' if parsed.failure?
+
+      statement = removal_statement(parsed.value.statements, first, last)
+      unless statement && owns_source_lines?(statement, lines, first, last)
+        raise Error, 'candidate source range must contain one standalone method definition'
+      end
+
+      validate_current_definition!(root, path, parsed, node, first, last)
       replacement = lines.dup
       replacement.slice!(first - 1, last - first + 1)
+      raise Error, 'candidate source would contain invalid Ruby after removal' unless Prism.parse(replacement.join).success?
+
       [lines, replacement, node.fetch('file')]
-    rescue KeyError, ArgumentError, SystemCallError => e
+    rescue KeyError, ArgumentError, TypeError, EncodingError, SystemCallError => e
       raise Error, "Could not build removal patch: #{e.message}"
+    end
+
+    def removal_statement(statements, first, last)
+      return unless statements.is_a?(Prism::StatementsNode)
+
+      statements.body.each do |statement|
+        location = statement.location
+        next unless location.start_line <= first && location.end_line >= last
+
+        case statement
+        when Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode
+          return removal_statement(statement.body, first, last)
+        else
+          return statement if location.start_line == first && location.end_line == last && removable_statement?(statement)
+        end
+      end
+      nil
+    end
+
+    def removable_statement?(statement)
+      return removable_def?(statement) if statement.is_a?(Prism::DefNode)
+      return false unless statement.is_a?(Prism::CallNode) && (statement.receiver.nil? || statement.receiver.is_a?(Prism::SelfNode))
+
+      arguments = statement.arguments&.arguments
+      return false unless arguments&.one?
+
+      argument = arguments.first
+      case statement.name
+      when :private, :protected, :public, :private_class_method, :public_class_method
+        statement.block.nil? && argument.is_a?(Prism::DefNode) && removable_def?(argument)
+      when :define_method, :define_singleton_method
+        statement.block.is_a?(Prism::BlockNode) && (argument.is_a?(Prism::SymbolNode) || argument.is_a?(Prism::StringNode))
+      end
+    end
+
+    def removable_def?(definition)
+      receiver = definition.receiver
+      receiver = receiver.parent while receiver.is_a?(Prism::ConstantPathNode)
+      receiver.nil? || receiver.is_a?(Prism::SelfNode) || receiver.is_a?(Prism::ConstantReadNode)
+    end
+
+    def owns_source_lines?(statement, lines, first, last)
+      location = statement.location
+      before = lines.fetch(first - 1).b.byteslice(0, location.start_column)
+      after = lines.fetch(last - 1).b.byteslice(location.end_column..)
+      return false unless before.match?(/\A[ \t]*\z/) && after.match?(/\A[ \t]*(?:#[^\n]*)?\r?\n?\z/)
+
+      # Heredoc contents can extend past the enclosing statement's location.
+      pending = [statement]
+      until pending.empty?
+        node = pending.pop
+        return false if node.deconstruct_keys(nil).values.grep(Prism::Location).any? { |part| part.end_line > last }
+
+        pending.concat(node.compact_child_nodes)
+      end
+      true
+    end
+
+    def validate_current_definition!(root, path, parsed, report_node, first, last)
+      root = File.realpath(root)
+      config = Configuration.new(root: root, path: nil, data: { 'paths' => { 'reference' => [] } })
+      project = Project.new(root: root, config: config)
+      scan = AstScanner.new(project: project, files: [path]).scan(parsed_files: { path => parsed })
+      matches = scan.nodes.select { |node| node.method? && node.line == first && node.end_line == last }
+      current = matches.first if scan.file_statuses[project.relative_path(path)] == :complete && matches.one?
+      return if current && matches_report_definition?(current, report_node)
+
+      raise Error, 'candidate source no longer matches the reported definition and range. Rerun analysis.'
+    end
+
+    def matches_report_definition?(current, report_node)
+      symbol = report_node['symbol_id'] || report_node['id']
+      digest = report_node['body_digest']
+      identity = report_node['definition_id'].to_s
+      return false if current.symbol_id != symbol || (digest && current.body_digest != digest)
+      return true unless identity.start_with?('def:v')
+
+      current.definition_id == identity && (!report_node.key?('visibility') || current.visibility.to_s == report_node['visibility'])
     end
 
     def apply_removal(worktree)

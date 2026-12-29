@@ -153,10 +153,10 @@ module Necropsy
       @dsl_rules = DslRules.new(self)
     end
 
-    def scan
+    def scan(parsed_files: {})
       ordered_files = files.sort_by { |file| project.relative_path(file) }
-      collect_constant_facts(ordered_files)
-      ordered_files.each { |file| scan_file(file) }
+      collect_constant_facts(ordered_files, parsed_files)
+      ordered_files.each { |file| scan_file(file, parsed_files[file]) }
       resolve_deferred_module_function_sources
       copy_module_function_call_sites
       ScanResult.new(
@@ -177,7 +177,7 @@ module Necropsy
 
     private
 
-    def collect_constant_facts(files)
+    def collect_constant_facts(files, parsed_files)
       @unresolved_constant_writes = Set.new
       @uncertain_constant_ancestry = Set.new
       @const_get_overrides = Set.new
@@ -187,7 +187,8 @@ module Necropsy
       @constant_prepends = Set.new
       indexed_writes = files.flat_map do |file|
         writes = []
-        index_constants(Prism.parse(File.read(file)).value, [], writes)
+        parsed = parsed_files.fetch(file) { Prism.parse(File.read(file)) }
+        index_constants(parsed.value, [], writes)
         writes
       rescue SystemCallError, EncodingError, SystemStackError
         []
@@ -244,7 +245,7 @@ module Necropsy
       ).analyze(node)
     end
 
-    def scan_file(file)
+    def scan_file(file, parsed)
       FileScanner.new(
         project: project,
         file: file,
@@ -254,7 +255,7 @@ module Necropsy
         visit: method(:visit),
         record_parse_errors: method(:record_parse_errors),
         record_source_failure: method(:record_source_failure)
-      ).scan
+      ).scan(parsed)
     end
 
     def index_constants(node, nesting, writes, conditional: false)

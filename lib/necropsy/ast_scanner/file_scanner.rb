@@ -19,11 +19,11 @@ module Necropsy
         @root_id = nil
       end
 
-      def scan
+      def scan(result = nil)
         @root_id = nil
         relative = @project.relative_path(@file)
         context = initial_context(relative)
-        result = Prism.parse(File.read(@file))
+        result ||= Prism.parse(File.read(@file))
         root = emit_root(result.value, context)
         @root_id = root.graph_id
         context.current_caller_id = root.graph_id

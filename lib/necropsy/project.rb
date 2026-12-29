@@ -58,7 +58,8 @@ module Necropsy
     def reference_files
       @reference_files ||= begin
         patterns = config.reference_paths
-        repository_files.select do |file|
+        files = patterns.empty? ? [] : repository_files
+        files.select do |file|
           relative = relative_path(file)
           patterns.any? { |pattern| path_matches?(pattern, relative) }
         end.sort
