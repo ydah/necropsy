@@ -186,7 +186,7 @@ module Necropsy
       receiver = class_object_receiver(receiver_fact, node.name) || class_receiver(node.receiver, context)
       return unless receiver[:kind] == :constant
 
-      if node.name == :new && arguments(node).one? && class_constructor?(node.receiver, receiver, context)
+      if node.name == :new && arguments(node).size <= 1 && class_constructor?(node, receiver, context)
         defer_lifecycle_callbacks(:new, node, context, arguments(node))
       end
       Array(receiver[:candidates] || receiver[:name]).each do |name|
@@ -195,12 +195,20 @@ module Necropsy
       record_initialize_call(node, context, receiver)
     end
 
-    def class_constructor?(expression, receiver, context)
-      return false if definition_macro_override(context, :new, 'Class')
-      return true if receiver[:name] == 'Class'
-      return false unless constant_name(expression) == 'Class'
+    def class_constructor?(node, receiver, context)
+      unless receiver[:name] == 'Class'
+        return false unless constant_name(node.receiver) == 'Class'
+        return false if known_constant_key(constant_candidates('Class', context.lexical_nesting))
+      end
 
-      !known_constant_key(constant_candidates('Class', context.lexical_nesting))
+      return false if definition_macro_override(context, :new, 'Class')
+      return true unless namespace_factory_overridden?('Class', node, context.file)
+
+      record_semantic_blocker(
+        :dynamic_dispatch, node, context, 'Class.new may delegate to a constructor that invokes inherited',
+        scope_owner: nil, receiver_kind: :constant, details: { 'message' => 'inherited', 'original_message' => 'new' }
+      )
+      false
     end
 
     def class_object_receiver(fact, message)

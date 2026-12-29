@@ -141,25 +141,26 @@ module Necropsy
         "#{namespace}::#{name}"
       end
 
-      def record_class_info(node, namespace, context)
+      def record_class_info(node, namespace, context, kind: nil, superclass: nil)
         return unless namespace
 
         data = class_record(namespace)
-        data[:kind] = node.is_a?(Prism::ModuleNode) ? :module : :class
+        data[:kind] = kind || (node.is_a?(Prism::ModuleNode) ? :module : :class)
         data[:production_class] = true if data[:kind] == :class && !context.test
         data[:file] = context.relative_file
         data[:line] = node.location.start_line
-        return unless node.respond_to?(:superclass)
+        return if data[:kind] == :module
 
-        if node.superclass || data[:superclass_candidates].empty?
-          data[:superclass_candidates] = superclass_candidates(node, namespace, context.lexical_nesting, context.flow_result)
+        superclass = node.superclass if node.is_a?(Prism::ClassNode)
+        if superclass || data[:superclass_candidates].empty?
+          data[:superclass_candidates] = superclass_candidates(superclass, namespace, context.lexical_nesting, context.flow_result)
         end
-        return unless node.superclass && data[:superclass_candidates].empty?
+        return unless superclass && data[:superclass_candidates].empty?
 
         data[:dynamic] = true
         @record_semantic_blocker.call(
           :dynamic_ancestry,
-          node.superclass,
+          superclass,
           context,
           "#{namespace} has a runtime-computed superclass",
           suggested_action: :make_superclass_static,
@@ -167,10 +168,14 @@ module Necropsy
         )
       end
 
-      def superclass_candidates(node, namespace, nesting, flow = nil)
-        return implicit_superclass_candidates(namespace) unless node.superclass
+      def superclass_candidates(superclass, namespace, nesting, flow = nil)
+        return implicit_superclass_candidates(namespace) unless superclass
+        return [nesting.first] if superclass.is_a?(Prism::SelfNode) && nesting.first
 
-        ancestry_candidates(node.superclass, nesting, flow)
+        resolved = flow&.fact_for(superclass)
+        return [] if resolved && !(resolved.exact_class_object? && resolved.values.one?)
+
+        ancestry_candidates(superclass, nesting, flow)
       end
 
       def ancestry_candidates(expression, nesting, flow)

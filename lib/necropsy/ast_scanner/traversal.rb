@@ -291,6 +291,16 @@ module Necropsy
 
     def defer_lifecycle_callbacks(origin, source, context, arguments)
       receivers = arguments.flat_map { |argument| lifecycle_receivers(argument, context) }
+      if origin == :new
+        receivers = ['Object'] if arguments.empty?
+        parent = arguments.first
+        if parent && !parent.is_a?(Prism::SelfNode) && !context.flow_result&.fact_for(parent)&.exact_class_object?
+          record_semantic_blocker(
+            :dynamic_dispatch, source, context, 'Class.new may invoke inherited on a runtime-computed superclass',
+            scope_owner: nil, receiver_kind: :constant, details: { 'message' => 'inherited', 'original_message' => 'new' }
+          )
+        end
+      end
       return if receivers.empty?
 
       # A Prism node would keep its entire source file alive through the last scan.

@@ -73,7 +73,7 @@ module Necropsy
     DEFINITION_MACROS = (LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
-    CORE_CONSTANTS = %w[Object Struct Data Enumerable Comparable].freeze
+    CORE_CONSTANTS = %w[Object Class Module Struct Data Enumerable Comparable].freeze
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
       new: %w[inherited],
@@ -148,6 +148,8 @@ module Necropsy
       @files = files
       @definition_macro_overrides = {}
       @accessor_overrides = {}
+      @namespace_factories = {}
+      @namespace_factory_overrides = []
       @lifecycle_declarations = []
       @state = ScanState.new(
         nodes: [],
@@ -223,19 +225,27 @@ module Necropsy
         []
       end
       resolve_constant_mixins(indexed_writes)
-      writes = indexed_writes.filter_map do |target, value, nesting|
-        name = constant_write_name(target, nesting)
-        next [name, value, nesting] if name
-
-        @unresolved_constant_writes << target.name.to_s
-        nil
-      end.group_by(&:first)
+      writes = {}
+      indexed_writes.each do |target, value, nesting, file|
+        name = constant_write_name(target, nesting, pending: writes)
+        if name
+          (writes[name] ||= []) << [value, nesting, file]
+        else
+          @unresolved_constant_writes << target.name.to_s
+        end
+      end
       writes.each_key { |name| constant_facts[name] = UNKNOWN_CONSTANT_FACT }
+      resolve_namespace_factory_overrides
       writes.each do |name, assignments|
-        constant_facts[name] = assignments.reduce(nil) do |current, (_, value, nesting)|
+        if assignments.size > 1 && assignments.any? { |value, _, _| namespace_factory_receiver(value) }
+          production = assignments.reject { |_, _, file| project.test_file?(file) }
+          assignments = production if production.any?
+        end
+        constant_facts[name] = assignments.reduce(nil) do |current, (value, nesting, file)|
           break UNKNOWN_CONSTANT_FACT unless value
 
-          fact = if struct_or_data_definition?(value, nesting)
+          factory = assignments.one? && index_namespace_factory(name, value, nesting, file)
+          fact = if factory || struct_or_data_definition?(value, nesting)
                    ValueFact.new(kind: :class_object, values: [name], origin: :constant)
                  else
                    flow_result_for(value, nesting).return_fact
@@ -244,6 +254,7 @@ module Necropsy
 
           fact
         end
+        resolve_factory_alias(name, constant_facts[name])
       rescue EncodingError, SystemStackError
         next
       end
@@ -292,30 +303,31 @@ module Necropsy
       @collection_flow = nil
     end
 
-    def index_constants(node, nesting, writes, file, conditional: false)
+    def index_constants(node, nesting, writes, file, conditional: false, owner: nesting.first)
       case node
       when nil
         return
       when Prism::DefNode
-        index_accessor_override(node, node.receiver, nesting, file) if ATTR_MACROS.include?(node.name)
-        mark_const_get_override(node.receiver, nesting) if node.name == :const_get
+        index_macro_override(node, node.receiver, nesting, owner, file) if ATTR_MACROS.include?(node.name) || node.name == :new
+        mark_const_get_override(node.receiver, nesting, owner) if node.name == :const_get
         index_nested_constant_changes(node)
         return
       when Prism::SingletonClassNode
-        index_singleton_accessors(node.body, node.expression, nesting, file)
-        mark_const_get_override(node.expression, nesting)
+        index_singleton_macros(node.body, node.expression, nesting, owner, file)
+        mark_const_get_override(node.expression, nesting, owner)
         index_nested_constant_changes(node)
         return
       when Prism::AliasMethodNode
-        mark_const_get_override(nil, nesting) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
-        index_enumerator_alias(nesting.first, node.new_name, node.old_name)
+        mark_const_get_override(nil, nesting, owner) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
+        index_enumerator_alias(owner, node.new_name, node.old_name)
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
         if child_namespace
-          writes << [node.constant_path, nil, nesting] if conditional
+          writes << [node.constant_path, nil, nesting, file] if conditional
           data = class_record(child_namespace)
+          (data[:declarations] ||= []) << [file, node.location.start_offset]
           if node.is_a?(Prism::ClassNode) && (node.superclass || data[:superclass_candidates].empty?)
-            candidates = superclass_candidates(node, child_namespace, nesting)
+            candidates = superclass_candidates(node.superclass, child_namespace, nesting)
             data[:superclass_candidates] = candidates
             @uncertain_constant_ancestry << child_namespace if node.superclass && candidates.empty?
           end
@@ -324,28 +336,32 @@ module Necropsy
       when Prism::ConstantWriteNode
         name = qualify_constant(node.name.to_s, nesting.first)
         class_record(name) if struct_or_data_definition?(node.value, nesting)
-        writes << [node, conditional ? nil : node.value, nesting]
+        writes << [node, conditional ? nil : node.value, nesting, file]
+        owner = name if namespace_factory_receiver(node.value) && node.value.block
       when Prism::ConstantPathWriteNode
-        writes << [node.target, conditional ? nil : node.value, nesting]
+        writes << [node.target, conditional ? nil : node.value, nesting, file]
+        owner = constant_write_name(node.target, nesting) if namespace_factory_receiver(node.value) && node.value.block
       when Prism::ConstantTargetNode, Prism::ConstantPathTargetNode,
            Prism::ConstantAndWriteNode, Prism::ConstantOrWriteNode, Prism::ConstantOperatorWriteNode
-        writes << [node, nil, nesting]
+        writes << [node, nil, nesting, file]
       when Prism::ConstantPathAndWriteNode, Prism::ConstantPathOrWriteNode, Prism::ConstantPathOperatorWriteNode
-        writes << [node.target, nil, nesting]
+        writes << [node.target, nil, nesting, file]
       when Prism::CallNode
         record_constant_mutation(node)
         case node.name
         when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
-          mark_const_get_override(node.receiver, nesting)
+          mark_const_get_override(node.receiver, nesting, owner)
         when :define_singleton_method, :alias_method, :define_method
-          mark_const_get_override(node.receiver, nesting) if [nil, 'const_get'].include?(literal_argument(node, index: 0))
-          index_enumerator_alias(nesting.first, arguments(node)[0], arguments(node)[1]) if node.name == :alias_method && !node.receiver
+          method_name = literal_argument(node, index: 0)
+          mark_const_get_override(node.receiver, nesting, owner) if [nil, 'const_get'].include?(method_name)
+          index_macro_override(node, node.receiver, nesting, owner, file) if method_name == 'new' && node.name != :alias_method
+          index_enumerator_alias(owner, arguments(node)[0], arguments(node)[1]) if node.name == :alias_method && !node.receiver
         when :include, :prepend
-          mark_const_get_override(node.receiver, nesting) if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
+          mark_const_get_override(node.receiver, nesting, owner) if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
         end
-        if nesting.first && %i[include prepend].include?(node.name) && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
-          mixins = (@constant_mixins[nesting.first] ||= [])
-          @constant_prepends << nesting.first if node.name == :prepend
+        if owner && %i[include prepend].include?(node.name) && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
+          mixins = (@constant_mixins[owner] ||= [])
+          @constant_prepends << owner if node.name == :prepend
           Array(node.arguments&.arguments).each do |argument|
             name = argument.is_a?(Prism::ConstantReadNode) ? argument.name.to_s : nil
             mixins << [name, nesting]
@@ -355,7 +371,7 @@ module Necropsy
 
       # Statements nested inside an expression can depend on runtime control flow.
       conditional ||= !node.is_a?(Prism::ProgramNode) && !node.is_a?(Prism::StatementsNode)
-      node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional) }
+      node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional, owner: owner) }
     end
 
     def index_enumerator_alias(owner, name, original)
@@ -365,7 +381,7 @@ module Necropsy
       (@enumerator_aliases[owner] ||= {})[name.unescaped] = original.unescaped
     end
 
-    def constant_write_name(target, nesting)
+    def constant_write_name(target, nesting, pending: nil)
       unless target.is_a?(Prism::ConstantPathNode) || target.is_a?(Prism::ConstantPathTargetNode)
         return qualify_constant(target.name.to_s, nesting.first)
       end
@@ -375,15 +391,15 @@ module Necropsy
       return unless prefix
 
       owner = constant_namespace(constant_fact_for(prefix, nesting))
-      return unless class_data.key?(owner)
+      return unless class_data.key?(owner) || pending_namespace_factory?(pending&.fetch(owner, nil))
 
       "#{owner}::#{target.name}"
     end
 
-    def mark_const_get_override(receiver, nesting)
+    def mark_const_get_override(receiver, nesting, owner)
       receiver = receiver.receiver if receiver.is_a?(Prism::CallNode) && receiver.name == :singleton_class
       if !receiver || receiver.is_a?(Prism::SelfNode)
-        @const_get_overrides << nesting.first
+        @const_get_overrides << owner
       elsif (name = constant_name(receiver))
         @const_get_overrides.merge(constant_candidates(name, nesting))
       else

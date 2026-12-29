@@ -8,23 +8,31 @@ module Necropsy
       @definition_macro_overrides[[context.relative_file, owner, name]]
     end
 
-    def index_singleton_accessors(node, receiver, nesting, file)
+    def index_singleton_macros(node, receiver, nesting, owner, file)
       case node
       when Prism::StatementsNode, Prism::BeginNode
-        node.compact_child_nodes.each { |child| index_singleton_accessors(child, receiver, nesting, file) }
+        node.compact_child_nodes.each { |child| index_singleton_macros(child, receiver, nesting, owner, file) }
       when Prism::CallNode
         return unless VISIBILITY_MACROS.include?(node.name)
 
-        arguments(node).each { |child| index_singleton_accessors(child, receiver, nesting, file) }
+        arguments(node).each { |child| index_singleton_macros(child, receiver, nesting, owner, file) }
       when Prism::DefNode
-        index_accessor_override(node, receiver, nesting, file) if !node.receiver && ATTR_MACROS.include?(node.name)
+        index_macro_override(node, receiver, nesting, owner, file) if !node.receiver && (ATTR_MACROS.include?(node.name) || node.name == :new)
       end
     end
 
-    def index_accessor_override(node, receiver, nesting, file)
+    def index_macro_override(node, receiver, nesting, owner, file)
       local = !receiver || receiver.is_a?(Prism::SelfNode)
-      owner = local ? nesting.first : constant_name(receiver)
+      owner = constant_name(receiver) unless local
       return unless owner
+
+      unless ATTR_MACROS.include?(node.name)
+        return if local && !%w[Class Module].include?(owner)
+
+        singleton = node.name == :define_singleton_method || (node.name == :new && !receiver.nil?)
+        @namespace_factory_overrides << [owner, local ? nil : nesting, singleton, file, node.location.start_offset]
+        return
+      end
 
       forwarding = node.body&.breadth_first_search do |child|
         child.is_a?(Prism::ForwardingSuperNode) || (child.is_a?(Prism::SuperNode) && arguments(child).any? { |arg| !literal_name?(arg) })
