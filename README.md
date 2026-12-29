@@ -32,8 +32,9 @@ and external references visible as blockers.
   independently reviewable
 - Static name resolution, CHA, rank-only RTA hints, and conservative Ruby value
   flow
-- Constructor lookup through class aliases, frozen registries, inherited
-  factories and overrides of `new` that delegate to `super`
+- Constructor lookup through class aliases, frozen registries, bounded
+  `const_get` lookups, inherited factories and overrides of `new` that
+  delegate to `super`
 - Reflective calls through `method`, `public_method`, `instance_method` and
   `public_instance_method`, including `bind_call` and `bind(...).call`
 - Visibility-aware checks with `method_defined?`, `public_method_defined?`,
@@ -115,6 +116,9 @@ Use `why` to see an evidenced reachability path:
 bundle exec necropsy why 'MyService#call' --root .
 ```
 
+If runtime evidence records an execution without a path from a known entry
+point, `why` reports the observation and leaves the caller unknown.
+
 Use `why-not` when a candidate needs a refutable explanation:
 
 ```bash
@@ -146,6 +150,14 @@ may invoke a private helper. Necropsy keeps that helper out of the removal
 queue and records the possible handler and call site in `why-not`. The
 runtime path stays unknown.
 
+The same safeguard applies to an initializer reached through an unknown
+class and to setup code in a file with no known load path. For example, if
+production calls `Job.run` but Necropsy cannot find the line that loads
+`job.rb`, `why-not` can point to `Job.run` as the reason to review calls at
+the top level of that file. If a project has no known production entry point,
+Necropsy flags methods called from non-test file bodies for review. Those
+calls stay out of production paths until an entry point is identified.
+
 ## Safe Removal Workflow
 
 Compare reports or analyze only files changed since a Git revision:
@@ -155,8 +167,24 @@ bundle exec necropsy diff --base tmp/base.json --head tmp/head.json
 bundle exec necropsy diff --root . --base origin/main
 ```
 
-Create an isolated removal proof and run the project's test command in the
-temporary checkout:
+To inspect the proposed edit, replace `def:v1:...` with the complete
+`definition_id` from the report. Neither command changes the source file.
+
+```bash
+bundle exec necropsy patch --root . --report tmp/head.json \
+  --candidate 'def:v1:...' --output tmp/removal.patch
+git apply --check tmp/removal.patch
+```
+
+`patch` and `verify` check the reported definition against the current source
+and parse the result of the proposed deletion. They accept standalone
+`def` statements, including inline visibility modifiers, and literal
+`define_method` or `define_singleton_method` blocks. If multiple definitions
+share the source lines, review the edit manually. Rerun analysis if the
+reported definition has changed.
+
+Create a removal plan and run the project's test command in a temporary
+checkout with the proposed deletion applied.
 
 ```bash
 bundle exec necropsy plan \

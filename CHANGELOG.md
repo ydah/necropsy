@@ -4,6 +4,21 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Preview a removal with a unified diff that supports `git apply --check`.
+  Reject stale definitions, shared lines and invalid Ruby before running
+  the verification command.
+- Show observed executions without a known path in `why` and handle live
+  definitions in human-readable `explain` output.
+- Track names captured by `define_method` and `define_singleton_method` in
+  small literal array loops. Handle forwarded blocks, implicit block
+  parameters and interpolated aliases without aborting the scan.
+- Follow bounded `const_get` lookups and virtual calls on inherited and
+  mixed-in methods. Account for mutable aliases, nested scopes, reflective
+  constant writes and receiver visibility in dynamic sends.
+- Check nested dispatch, possible initializers and file setup calls when
+  propagating uncertainty from production code.
+- Reuse source reads during scoring, index blockers by exact symbol and
+  release each benchmark sample's graph before analyzing the next one.
 - Keep methods called from unresolved runtime targets out of the removal
   queue. `why-not` shows the originating call under `uncertain_caller`.
 - Follow constructors through aliases of `new`, inherited factories, `super`,
