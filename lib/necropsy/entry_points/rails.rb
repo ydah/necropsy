@@ -2,6 +2,8 @@
 
 require 'prism'
 
+require_relative 'block_parameter'
+
 module Necropsy
   module EntryPoints
     class Rails
@@ -81,10 +83,7 @@ module Necropsy
         end
 
         inflection_blocks(result.value).each do |block, parameter_name|
-          each_call(block.body) do |call|
-            next unless call.receiver.is_a?(Prism::LocalVariableReadNode)
-            next unless call.receiver.name == parameter_name
-
+          BlockParameter.each_call(block, parameter_name) do |call|
             case call.name
             when :irregular then register_irregular(call, project.relative_path(path))
             when :acronym then register_acronym(call, project.relative_path(path))
@@ -118,25 +117,17 @@ module Necropsy
           next unless call.name == :inflections && constant_name(call.receiver) == 'ActiveSupport::Inflector'
           next unless call.block
 
-          parameter = required_block_parameter(call.block)
-          unless parameter.respond_to?(:name)
+          parameter_name = BlockParameter.name(call.block)
+          unless parameter_name
             @route_blockers << route_health_blocker(
               'config/initializers/inflections.rb', call.location.start_line,
               'Rails inflections block has no static block parameter'
             )
             next
           end
-          blocks << [call.block, parameter.name]
+          blocks << [call.block, parameter_name]
         end
         blocks
-      end
-
-      def required_block_parameter(block)
-        return unless block.is_a?(Prism::BlockNode)
-
-        block_parameters = block.parameters
-        parameters = block_parameters.parameters if block_parameters
-        Array(parameters&.requireds).first
       end
 
       def register_irregular(call, path)

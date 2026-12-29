@@ -71,9 +71,11 @@ RSpec.describe Necropsy::EntryPoints::Plain do
       files: {
         'company.gemspec' => <<~RUBY,
           NOTICE = "spec.name = 'decoy'"
-          Gem::Specification.new do |package|
+          Gem::Specification.new do |package = nil|
+            package.name = 'decoy'
             package.name = 'company-gem'
-            package.require_paths = ['src']
+            packages.each { |package| package.name = 'decoy' }
+            [true].each { package.require_paths = ['src'] }
           end
         RUBY
         'src/company/gem.rb' => "module Company::Gem; end\n",
@@ -85,6 +87,55 @@ RSpec.describe Necropsy::EntryPoints::Plain do
 
     expect(graph.entry_points.map(&:node_id)).to include(public_api.graph_id)
     expect(graph.entry_points.map(&:node_id)).not_to include(decoy.graph_id)
+  end
+
+  %w[_1 it].each do |parameter|
+    it "derives the gem entry file from the implicit #{parameter} parameter" do
+      if parameter == 'it'
+        probe = Prism.parse('proc { it }').value.statements.body.first.block
+        skip 'Prism does not parse implicit it parameters' unless probe.parameters&.type == :it_parameters_node
+      end
+
+      public_api = node(
+        'ExampleGem.analyze', kind: :singleton_method, file: 'src/example_gem.rb', owner: 'ExampleGem', name: 'analyze'
+      )
+      graph = graph_with(nodes: [public_api])
+
+      with_project(
+        files: {
+          'example_gem.gemspec' => <<~RUBY,
+            Gem::Specification.new do
+              #{parameter}.name = 'example_gem'
+              #{parameter}.require_paths = ['src']
+            end
+          RUBY
+          'src/example_gem.rb' => "module ExampleGem; end\n"
+        }
+      ) do |root|
+        described_class.new.apply(graph, project_for(root))
+      end
+
+      expect(graph.entry_points.map(&:node_id)).to eq([public_api.graph_id])
+    end
+  end
+
+  it 'ignores gemspecs with a parameterless or forwarded specification block' do
+    public_api = node(
+      'ExampleGem.analyze', kind: :singleton_method, file: 'lib/example_gem.rb', owner: 'ExampleGem', name: 'analyze'
+    )
+    graph = graph_with(nodes: [public_api])
+
+    with_project(
+      files: {
+        'parameterless.gemspec' => "Gem::Specification.new { specs.each { |spec| spec.name = 'example_gem' } }\n",
+        'forwarded.gemspec' => "Gem::Specification.new(&configure_specification)\n",
+        'lib/example_gem.rb' => "module ExampleGem; end\n"
+      }
+    ) do |root|
+      described_class.new.apply(graph, project_for(root))
+    end
+
+    expect(graph.entry_points).to be_empty
   end
 
   it 'does not read gemspec symlinks that resolve outside the repository' do

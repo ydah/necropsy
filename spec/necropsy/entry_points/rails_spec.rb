@@ -157,8 +157,9 @@ RSpec.describe Necropsy::EntryPoints::Rails do
             'config/routes.rb' => "resource :criterion\nnamespace :api do\n  get 'widgets', to: 'widgets#index'\nend\n",
             'config/initializers/inflections.rb' => <<~RUBY
               ActiveSupport::Inflector.inflections do |inflect|
+                custom_inflections.each { |inflect| inflect.irregular 'criterion', 'decoys' }
                 inflect.irregular 'criterion', 'criteria'
-                inflect.acronym 'API'
+                [true].each { inflect.acronym 'API' }
               end
             RUBY
           },
@@ -177,6 +178,69 @@ RSpec.describe Necropsy::EntryPoints::Rails do
           'CriteriaController#show' => :rails_route,
           'API::WidgetsController#index' => :rails_route
         )
+      end
+    end
+
+    context 'with alternate inflection block parameters' do
+      let(:project_root) do
+        create_project(
+          files: {
+            'config/routes.rb' => "resource :criterion\n",
+            'config/initializers/inflections.rb' => inflections
+          },
+          config: { frameworks: ['rails'] }
+        )
+      end
+      let(:nodes) { [node('CriteriaController#show', owner: 'CriteriaController', name: 'show')] }
+
+      context 'with a numbered parameter' do
+        let(:inflections) do
+          <<~RUBY
+            ActiveSupport::Inflector.inflections do
+              _2&.irregular 'criterion', 'decoys'
+              _1.irregular 'criterion', 'criteria'
+            end
+          RUBY
+        end
+
+        it 'uses only the first positional parameter' do
+          expect(entrypoints).to include('CriteriaController#show' => :rails_route)
+        end
+      end
+
+      context 'with an it parameter' do
+        let(:inflections) do
+          <<~RUBY
+            ActiveSupport::Inflector.inflections do
+              custom_inflections.each { it.irregular 'criterion', 'decoys' }
+              it.irregular 'criterion', 'criteria'
+            end
+          RUBY
+        end
+
+        it 'ignores an implicit parameter in a nested block' do
+          unless Prism.parse('proc { it }').value.statements.body.first.block.parameters&.type == :it_parameters_node
+            skip 'Prism does not parse implicit it parameters'
+          end
+
+          expect(entrypoints).to include('CriteriaController#show' => :rails_route)
+        end
+      end
+
+      context 'with parameterless and forwarded blocks' do
+        let(:inflections) do
+          <<~RUBY
+            ActiveSupport::Inflector.inflections do
+              custom_inflections.each { |inflect| inflect.irregular 'criterion', 'criteria' }
+            end
+            ActiveSupport::Inflector.inflections(&configure_inflections)
+          RUBY
+        end
+
+        it 'reports that neither block has a static block parameter' do
+          expect(entrypoints).not_to include('CriteriaController#show')
+          expect(graph.blockers.map(&:kind)).to eq(%i[rails_route_health rails_route_health])
+        end
       end
     end
 

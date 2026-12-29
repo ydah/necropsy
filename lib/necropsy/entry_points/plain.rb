@@ -2,6 +2,8 @@
 
 require 'prism'
 
+require_relative 'block_parameter'
+
 module Necropsy
   module EntryPoints
     class Plain
@@ -83,12 +85,10 @@ module Necropsy
         return if result.failure?
 
         block = find_specification_call(result.value)&.block
-        return unless block.is_a?(Prism::BlockNode)
+        parameter_name = BlockParameter.name(block)
+        return unless parameter_name
 
-        parameter = required_block_parameter(block)
-        return unless parameter.respond_to?(:name)
-
-        assignments = specification_assignments(block.body, parameter.name)
+        assignments = specification_assignments(block, parameter_name)
         name_node = first_argument(assignments[:name])
         name = name_node.unescaped.to_s if name_node.is_a?(Prism::StringNode)
         return if name.to_s.empty?
@@ -96,12 +96,6 @@ module Necropsy
         paths_node = first_argument(assignments[:require_paths])
         paths = literal_string_array(paths_node)
         { name: name, require_paths: paths.empty? ? ['lib'] : paths }
-      end
-
-      def required_block_parameter(block)
-        block_parameters = block.parameters
-        parameters = block_parameters.parameters if block_parameters
-        Array(parameters&.requireds).first
       end
 
       def first_argument(call)
@@ -120,17 +114,11 @@ module Necropsy
         end
       end
 
-      def specification_assignments(root, parameter_name)
-        pending = [root]
+      def specification_assignments(block, parameter_name)
         assignments = {}
-        until pending.empty?
-          node = pending.pop
-          if node.is_a?(Prism::CallNode) && node.receiver.is_a?(Prism::LocalVariableReadNode) &&
-             node.receiver.name == parameter_name
-            assignments[:name] = node if node.name == :name=
-            assignments[:require_paths] = node if node.name == :require_paths=
-          end
-          pending.concat(node.child_nodes.compact)
+        BlockParameter.each_call(block, parameter_name) do |call|
+          assignments[:name] = call if call.name == :name=
+          assignments[:require_paths] = call if call.name == :require_paths=
         end
         assignments
       end
