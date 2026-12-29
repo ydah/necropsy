@@ -23,6 +23,15 @@ RSpec.describe Necropsy::EmbeddedRuby do
     expect(described_class.call_names(source)).to contain_exactly('ready?', 'title', 'subtitle')
   end
 
+  it 'recognizes Ruby inside a literal client-side tag and after an escaped closing delimiter' do
+    source = '<%%= render(<%= title %>) %><%= "%%>" + suffix %>'
+
+    expect(described_class.call_names(source)).to contain_exactly('title', '+', 'suffix')
+    expect(described_class.extract(source)).to include('"%>"')
+    expect(described_class.tag_open?('<%%= render(', continuing: false)).to be(false)
+    expect(described_class.tag_open?('<%= "%%>" +', continuing: false)).to be(true)
+  end
+
   it 'ignores escaped tags and ERB comments containing tag openers' do
     source = <<~ERB
       <%%= escaped_call %>

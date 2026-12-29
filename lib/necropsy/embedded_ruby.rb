@@ -4,7 +4,7 @@ require 'prism'
 
 module Necropsy
   module EmbeddedRuby
-    TAG_PATTERN = /<%(={1,2}|-|\#|%)?(.*?)[-=]?%>/m
+    TAG_PATTERN = /<%(?!%)(={1,2}|-|\#)?(.*?)[-=]?(?<!%)%>/m
 
     module_function
 
@@ -15,7 +15,7 @@ module Necropsy
         match = Regexp.last_match
         output << blank(source[cursor...match.begin(0)])
         kind, code = match.captures
-        output << (%w[# %].include?(kind) ? blank(code) : "#{strip_ruby_comments(code)};")
+        output << (kind == '#' ? blank(code) : "#{strip_ruby_comments(code.gsub('%%>', '%>'))};")
         cursor = match.end(0)
       end
       output << blank(source[cursor..])
@@ -23,7 +23,7 @@ module Necropsy
     end
 
     def tag_open?(line, continuing:)
-      line.scan(/<%|%>/) { |delimiter| continuing = delimiter == '<%' }
+      line.scan(/<%(?!%)|(?<!%)%>/) { |delimiter| continuing = delimiter == '<%' }
       continuing
     end
 
