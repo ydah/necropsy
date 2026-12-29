@@ -135,7 +135,8 @@ module Necropsy
       end
 
       def unresolved_invocation?(blocker)
-        return false unless %i[dynamic_dispatch partial_dispatch unknown_dispatch].include?(blocker.kind) && blocker.caller_domain == :runtime
+        return false unless blocker.caller_domain == :runtime
+        return false unless %i[dynamic_dispatch dynamic_unbound_method partial_dispatch unknown_dispatch].include?(blocker.kind)
 
         metadata = blocker.metadata
         original_message = metadata['original_message'] || metadata[:original_message]

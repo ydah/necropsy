@@ -57,6 +57,8 @@ module Necropsy
         end
       end
 
+      return record_dynamic_dispatch(node, context) if messages.empty? && %i[method public_method].include?(node.name)
+
       unbound = %i[instance_method public_instance_method].include?(node.name)
       return if messages.empty? && !unbound
 
