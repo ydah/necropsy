@@ -225,12 +225,19 @@ module Necropsy
 
             limit = site.metadata['collection_iteration_limit']
             limit ||= 1 if site.message == 'first' && site.metadata.dig('arguments', 'positional_count')&.zero?
-            arity = site.metadata.dig('arguments', 'positional_count') if site.message == 'each'
-            consumed << [source, :consumed, limit, arity]
+            consumed << [source, :consumed, limit, forwarded_arity(site)]
           end
-          # The largest request subsumes smaller reads of the same iterator.
           consumed.sort_by! { |_, _, limit| limit || Float::INFINITY }
           escaped.concat(consumed)
+        end
+
+        def forwarded_arity(site, extra = 0)
+          return extra unless %w[each each_entry entries reverse_each to_a to_h].include?(site.message)
+
+          arguments = site.metadata['arguments']
+          return :unknown if extra == :unknown || !arguments&.fetch('complete', false)
+
+          extra.to_i + arguments.fetch('positional_count') + (arguments['keywords']&.any? ? 1 : 0)
         end
 
         def visit_collection_iteration(graph, queue, expanded, demands, site, state, limit, arity)
@@ -255,13 +262,13 @@ module Necropsy
           end
 
           if site.metadata.key?('collection_argument_sizes')
-            iteration = activation_site(site, state)
+            iteration = activation_site(site, state, arity)
             input_state = collection_input_state(graph, expanded[id], iteration, native, parent, arity, state)
             return unless input_state
 
             if state != input_state
               state = input_state
-              iteration = activation_site(site, state)
+              iteration = activation_site(site, state, arity)
               limit = Float::INFINITY
             end
 
@@ -277,7 +284,7 @@ module Necropsy
                          elsif ONE_TO_ONE_TRANSFORMS.include?(site.message)
                            limit
                          end
-          queue << [parent, state, parent_limit, arity]
+          queue << [parent, state, parent_limit, forwarded_arity(site, arity)]
         end
 
         def may_forward_iteration?(graph, lookup)
@@ -294,7 +301,7 @@ module Necropsy
 
               return
             end
-            return if arity.to_i.positive? && %w[Array Hash].include?(native)
+            return if arity.is_a?(Integer) && arity.positive? && %w[Array Hash].include?(native)
 
             return state
           end
@@ -324,7 +331,7 @@ module Necropsy
               each = derived_protocol_site(site, 'each', [:collection_argument, index + offset], index: index + 2)
               container = each.metadata['core_container']
               if each.receiver_kind == :instance && (!container || (site.message == 'chain' && graph.class_info(each.receiver_name)))
-                expanded << collection_argument_dispatch(each, site, native, arity)
+                expanded << collection_argument_dispatch(each, site, native)
               end
             end
             remaining -= size if site.message == 'chain' && size
@@ -332,15 +339,16 @@ module Necropsy
           end
         end
 
-        def collection_argument_dispatch(each, site, native, arity)
+        def collection_argument_dispatch(each, site, native)
           metadata = each.metadata.merge('collection_argument' => true)
           metadata.delete('implicit_private_dispatch') unless native == 'Array' && site.message == 'zip'
-          metadata['arguments'] = metadata['arguments'].merge('positional_count' => arity) if arity && site.message == 'chain'
           each.with(metadata: metadata)
         end
 
-        def activation_site(site, state)
-          site.with(metadata: site.metadata.merge('enumerator_consumed' => state == :consumed, "enumerator_#{state}" => true))
+        def activation_site(site, state, arity = nil)
+          metadata = site.metadata.merge('enumerator_consumed' => state == :consumed, "enumerator_#{state}" => true)
+          metadata['chain_arity'] = arity if site.message == 'chain' && arity && arity != 0
+          site.with(metadata: metadata)
         end
 
         def declared_protocol_sites(graph, site, protocol, message)
@@ -354,13 +362,15 @@ module Necropsy
         def derived_protocol_site(site, message, receiver, index: 0)
           receiver_kind, receiver_name, receiver_metadata = protocol_receiver(site, receiver)
           receiver_label = protocol_receiver_label(receiver)
+          discriminator = "#{receiver_label}:#{index}" if index.positive?
+          discriminator = "#{receiver_label}:#{index}:#{site.metadata['chain_arity']}" if site.metadata['chain_arity']
           CallSite.new(
             call_site_id: CallSiteIdentity.derived_id(
               parent_call_site_id: site.call_site_id,
               derivation: :rta_implicit,
               caller_definition_id: site.caller_id,
               message: message,
-              discriminator: index.positive? ? "#{receiver_label}:#{index}" : nil
+              discriminator: discriminator
             ),
             caller_id: site.caller_id,
             message: message,
@@ -392,6 +402,9 @@ module Necropsy
         def iteration_arguments(site)
           arguments = site.metadata.fetch('arguments')
           case site.message
+          when 'chain'
+            arity = site.metadata.fetch('chain_arity', 0)
+            { 'complete' => arity != :unknown, 'positional_count' => arity == :unknown ? 0 : arity, 'keywords' => [] }
           when 'entries', 'reverse_each', 'to_a'
             arguments
           when 'each_entry', 'each_with_index', 'to_h'

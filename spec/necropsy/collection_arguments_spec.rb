@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
 RSpec.describe 'Collection iteration arguments' do
-  def analyze(source, test: nil)
+  def analyze(source, test: nil, parameters: '')
     code = <<~RUBY
       class Bag
         include Enumerable
-        def each = yield(4)
+        def each#{parameters} = yield(4)
       end
       class Unrelated
         def each = yield(0)
@@ -99,6 +99,39 @@ RSpec.describe 'Collection iteration arguments' do
     analyzer.expanded_call_sites(graph)
 
     expect(analyzer).to have_received(:visit_collection_iteration).at_most(22).times
+  end
+
+  [
+    'items.each(1) {}; items.each(1, 2) {} rescue nil',
+    'begin; items.each(1, 2) {}; rescue ArgumentError; end; items.each(1) {}',
+    'items.each(1) {}; items.each {} rescue nil',
+    'items.each(1).first',
+    'items.each_entry(1) {}',
+    'items.to_a(1)',
+    'items.entries(arg: 1)',
+    'items.reverse_each(1) {}',
+    'items.to_h(1) { |value| [value, value] }'
+  ].each do |calls|
+    it "preserves forwarded argument counts for #{calls}" do
+      report = analyze(<<~RUBY, parameters: '(arg)')
+        class Empty
+          include Enumerable
+          def each(*) = nil
+        end
+        items = Empty.new.chain(Bag.new)
+        #{calls}
+      RUBY
+
+      expect(runtime_methods(report)).to include('Bag#each')
+    end
+  end
+
+  it 'forwards arguments to the first input as well as the remaining inputs' do
+    report = analyze('Bag.new.chain(Bag.new).each(1).each(2) {}', parameters: '(a, b)')
+    iterations = report.graph.call_sites.select { |site| site.message == 'each' && site.metadata['implicit_from'] == 'chain' }
+
+    expect(runtime_methods(report)).to include('Bag#each')
+    expect(iterations.map { |site| site.metadata.dig('arguments', 'positional_count') }).to eq([2, 2])
   end
 
   it 'protects an escaped chain argument and its helpers without claiming iteration' do
