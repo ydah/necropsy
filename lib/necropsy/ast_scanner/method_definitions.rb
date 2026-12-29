@@ -21,7 +21,7 @@ module Necropsy
       return unless block.body.is_a?(Prism::StatementsNode) && block.body.body.one?
 
       call = block.body.body.first
-      return unless call.is_a?(Prism::CallNode) && !call.receiver && %i[define_method define_singleton_method].include?(call.name)
+      return unless call.is_a?(Prism::CallNode) && !call.receiver && LITERAL_DEFINITION_MACROS.include?(call.name)
       return if context.singleton_scope && call.name == :define_singleton_method
 
       argument = arguments(call).first
@@ -30,10 +30,17 @@ module Necropsy
       selectors = captured_selectors(call.block, parameter.name)
       return unless selectors
 
-      handler = call.name == :define_method ? method(:handle_define_method) : method(:handle_define_singleton_method)
       kind = elements.first.is_a?(Prism::SymbolNode) ? :symbol_set : :string_set
       nested = context.dup
       nested.static_ancestry = false
+      if !context.singleton_scope && @definition_macro_overrides.include?([context.relative_file, context.owner, call.name])
+        fact = ValueFact.new(kind: kind, values: elements.map(&:unescaped), origin: :literal)
+        nested.flow_result = FlowResult.new(value_facts: selectors.transform_values { fact })
+        visit_ordinary_call(call, nested)
+        return true
+      end
+
+      handler = call.name == :define_method ? method(:handle_define_method) : method(:handle_define_singleton_method)
       elements.each do |item|
         fact = ValueFact.new(kind: kind, values: [item.unescaped], origin: :literal)
         nested.flow_result = FlowResult.new(value_facts: selectors.transform_values { fact })

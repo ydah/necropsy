@@ -103,6 +103,10 @@ module Necropsy
         name: node.name.to_s,
         visibility: node.receiver ? :public : context.visibility
       )
+      if kind == :singleton_method && LITERAL_DEFINITION_MACROS.include?(node.name) &&
+         context.static_ancestry && context.current_caller_id == context.root_id
+        @definition_macro_overrides << [context.relative_file, owner, node.name]
+      end
       method_signatures[definition.graph_id] = method_signature(node.parameters)
       record_module_function_copy(node, context, definition) if kind == :instance_method && context.module_function
       if %i[method_missing respond_to_missing?].include?(node.name)
@@ -192,6 +196,10 @@ module Necropsy
         return
       end
 
+      visit_ordinary_call(node, context)
+    end
+
+    def visit_ordinary_call(node, context)
       handle_module_relation(node, context)
       callback_block_consumed = handle_rails_callback(node, context)
       handle_graphql_field(node, context)

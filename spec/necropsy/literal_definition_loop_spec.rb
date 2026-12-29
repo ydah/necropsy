@@ -72,6 +72,54 @@ RSpec.describe 'methods defined by a literal array loop' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  %w[define_method define_singleton_method].each do |macro|
+    it "keeps calls to an overridden #{macro} in the literal loop" do
+      source = <<~RUBY
+        class Job
+          def self.run = :alive
+          def self.unused = :idle
+        end
+        class Proxy
+          def self.#{macro}(name, &block)
+            block.call
+          end
+          %i[run unused].each { |name| #{macro}(name) { Job.public_send(name) } }
+        end
+        class Entry
+          def self.run = Proxy.new
+        end
+      RUBY
+      report = analyze(source)
+
+      expect(report.graph.method_nodes.map(&:symbol_id)).to contain_exactly(
+        'Job.run', 'Job.unused', "Proxy.#{macro}", 'Entry.run'
+      )
+      sites = report.graph.call_sites
+      expect(sites.count { |call| call.message == macro }).to eq(1)
+      expect(sites.filter_map { |call| call.message if call.metadata['original_message'] == 'public_send' })
+        .to contain_exactly('run', 'unused')
+      expect(report.findings.select(&:actionable?)).to be_empty
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'keeps real definitions when an override is declared in a conditional branch' do
+    report = analyze(<<~RUBY)
+      class Proxy
+        if false
+          def self.define_method(name, &block) = block.call
+        end
+        %i[run unused].each { |name| define_method(name) { :ready } }
+      end
+      class Entry
+        def self.run = Proxy.new.run
+      end
+    RUBY
+
+    expect(report.graph.nodes.fetch('Proxy#run').defined_via).to eq(:define_method)
+    expect(report.graph.nodes.fetch('Proxy#unused').defined_via).to eq(:define_method)
+  end
+
   it 'attributes positional and keyword defaults to the method that evaluates them' do
     source = <<~RUBY
       class Proxy
