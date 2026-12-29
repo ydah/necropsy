@@ -8,6 +8,8 @@ module Necropsy
     MAX_ITEMS = 1_000_000
     MAX_STRING_BYTES = 64 * 1024 * 1024
     MAX_TOTAL_BYTES = 256 * 1024 * 1024
+    RECURSIVE_DEPTH = 64
+    private_constant :RECURSIVE_DEPTH
 
     class Error < StandardError; end
     class CycleError < Error; end
@@ -34,10 +36,12 @@ module Necropsy
     def dump(value)
       reset_state
       output = binary_string
-      process([[:process_value, value, 0, output]])
+      process_value(nil, value, 0, output)
       output
     rescue JSON::GeneratorError => e
       raise Error, "Could not encode canonical payload: #{e.message}"
+    rescue SystemStackError => e
+      raise CycleError, "Could not canonicalize payload: #{e.message}"
     end
 
     private
@@ -55,11 +59,11 @@ module Necropsy
         action, *arguments = stack.pop
         send(action, stack, *arguments)
       end
-    rescue SystemStackError => e
-      raise CycleError, "Could not canonicalize payload: #{e.message}"
     end
 
     def process_value(stack, value, depth, output)
+      return process([[:process_value, value, depth, output]]) if depth == RECURSIVE_DEPTH && !stack
+
       count_item!
       check_depth!(depth)
 
@@ -79,7 +83,19 @@ module Necropsy
     def start_array(stack, value, depth, output)
       enter_container!(value)
       append(output, '["array",[')
-      stack << [:process_array_next, value, 0, depth, output]
+      if stack
+        stack << [:process_array_next, value, 0, depth, output]
+        return
+      end
+
+      index = 0
+      while index < value.length
+        append(output, ',') if index.positive?
+        process_value(nil, value.fetch(index), depth + 1, output)
+        index += 1
+      end
+      append(output, ']]')
+      leave_container(value)
     end
 
     def process_array_next(stack, value, index, depth, output)
@@ -96,7 +112,25 @@ module Necropsy
 
     def start_hash(stack, value, depth, output)
       enter_container!(value)
-      stack << [:process_hash_next, value, value.each_pair, [], depth, output]
+      if stack
+        stack << [:process_hash_next, value, value.each_pair, [], depth, output]
+        return
+      end
+
+      each_pair = Kernel.instance_method(:method).bind_call(value, :each_pair)
+      return process([[:process_hash_next, value, value.each_pair, [], depth, output]]) if each_pair.owner != Hash || each_pair.source_location
+
+      pairs = []
+      each_pair.call do |key, item|
+        pair = binary_string
+        append(pair, '[')
+        process_value(nil, key, depth + 1, pair)
+        append(pair, ',')
+        process_value(nil, item, depth + 1, pair)
+        append(pair, ']')
+        pairs << pair
+      end
+      finish_hash(value, pairs, output)
     end
 
     def process_hash_next(stack, value, iterator, pairs, depth, output)
@@ -109,6 +143,10 @@ module Necropsy
       stack << [:process_raw, pair, ',']
       stack << [:process_value, key, depth + 1, pair]
     rescue StopIteration
+      finish_hash(value, pairs, output)
+    end
+
+    def finish_hash(value, pairs, output)
       append(output, '["hash",[')
       pairs.sort.each_with_index do |pair, index|
         append(output, ',') if index.positive?
@@ -124,13 +162,23 @@ module Necropsy
     end
 
     def start_object(stack, value, depth, output)
+      converted = convert_object(value, output)
+      if stack
+        stack << [:process_object_complete, value, output]
+        stack << [:process_value, converted, depth + 1, output]
+      else
+        process_value(nil, converted, depth + 1, output)
+        process_object_complete(nil, value, output)
+      end
+    end
+
+    def convert_object(value, output)
       raise UnsupportedTypeError, "Unsupported canonical payload type: #{value.class}" unless value.respond_to?(:to_h)
 
       enter_container!(value)
       converted = value.to_h
       append(output, %(["object",#{json_string(value.class.name.to_s)},))
-      stack << [:process_object_complete, value, output]
-      stack << [:process_value, converted, depth + 1, output]
+      converted
     rescue Error
       raise
     rescue StandardError => e
@@ -169,7 +217,7 @@ module Necropsy
       @written_bytes += bytes.bytesize
       raise LimitError, "Canonical payload exceeds maximum size #{max_total_bytes}" if @written_bytes > max_total_bytes
 
-      output << bytes.b
+      output << (bytes.ascii_only? ? bytes : bytes.b)
     end
 
     def enter_container!(value)

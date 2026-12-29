@@ -54,11 +54,37 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
     end.to raise_error(described_class::LimitError, /item count/)
   end
 
-  it 'canonicalizes deep payloads without recursive JSON generation' do
+  it 'canonicalizes payloads deeper than the Ruby stack when the depth limit permits it' do
+    depth = 12_000
     nested = :leaf
-    120.times { nested = [nested] }
+    depth.times { nested = [nested] }
+    expected = %(#{'["array",[' * depth}["symbol",["UTF-8","6c656166"]]#{']]' * depth})
 
-    expect(described_class.dump(nested)).to start_with('["array"')
+    expect(described_class.dump(nested, max_depth: depth)).to eq(expected)
+  end
+
+  it 'counts both the encoded hash pairs and their copies in the output toward the byte budget' do
+    pair = '[["nil"],["boolean",true]]'
+    expected = %(["hash",[#{pair}]])
+    work_bytes = expected.bytesize + pair.bytesize
+
+    expect(described_class.dump({ nil => true }, max_total_bytes: work_bytes)).to eq(expected)
+    expect do
+      described_class.dump({ nil => true }, max_total_bytes: work_bytes - 1)
+    end.to raise_error(described_class::LimitError, /maximum size/)
+  end
+
+  it 'uses the iterator returned by an overridden each_pair method' do
+    payload = { ignored: true }
+    def payload.method
+      'POST'
+    end
+
+    def payload.each_pair
+      [[nil, false]].each
+    end
+
+    expect(described_class.dump(payload)).to eq('["hash",[[["nil"],["boolean",false]]]]')
   end
 
   it 'enforces an aggregate work budget before visiting later hash entries' do
