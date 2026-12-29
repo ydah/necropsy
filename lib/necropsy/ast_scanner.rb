@@ -68,7 +68,7 @@ module Necropsy
     ATTR_MACROS = %i[attr attr_reader attr_writer attr_accessor].freeze
     LITERAL_DEFINITION_MACROS = %i[define_method define_singleton_method].freeze
     NODE_PATTERN_MACROS = %i[def_node_matcher def_node_search].freeze
-    DEFINITION_MACROS = (ATTR_MACROS + LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
+    DEFINITION_MACROS = (LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
     LIFECYCLE_HOOKS = {
@@ -144,6 +144,7 @@ module Necropsy
       @project = project
       @files = files
       @definition_macro_overrides = {}
+      @accessor_overrides = {}
       @lifecycle_declarations = []
       @state = ScanState.new(
         nodes: [],
@@ -212,7 +213,7 @@ module Necropsy
       indexed_writes = files.flat_map do |file|
         writes = []
         parsed = parsed_files.fetch(file) { Prism.parse(File.read(file)) }
-        index_constants(parsed.value, [], writes)
+        index_constants(parsed.value, [], writes, file)
         writes
       rescue SystemCallError, EncodingError, SystemStackError
         []
@@ -282,15 +283,23 @@ module Necropsy
       ).scan(parsed)
     end
 
-    def index_constants(node, nesting, writes, conditional: false)
+    def index_constants(node, nesting, writes, file, conditional: false)
       case node
       when nil
         return
       when Prism::DefNode
+        index_accessor_override(node, node.receiver, nesting, file) if ATTR_MACROS.include?(node.name)
         mark_const_get_override(node.receiver, nesting) if node.name == :const_get
         index_nested_constant_changes(node)
         return
       when Prism::SingletonClassNode
+        if node.body.is_a?(Prism::StatementsNode)
+          node.body.body.each do |child|
+            next unless child.is_a?(Prism::DefNode) && !child.receiver && ATTR_MACROS.include?(child.name)
+
+            index_accessor_override(child, node.expression, nesting, file)
+          end
+        end
         mark_const_get_override(node.expression, nesting)
         index_nested_constant_changes(node)
         return
@@ -307,7 +316,7 @@ module Necropsy
             @uncertain_constant_ancestry << child_namespace if node.superclass && candidates.empty?
           end
         end
-        return index_constants(node.body, [child_namespace, *nesting].compact.uniq, writes, conditional: conditional)
+        return index_constants(node.body, [child_namespace, *nesting].compact.uniq, writes, file, conditional: conditional)
       when Prism::ConstantWriteNode
         name = qualify_constant(node.name.to_s, nesting.first)
         class_record(name) if struct_or_data_definition?(node.value, nesting)
@@ -341,7 +350,7 @@ module Necropsy
 
       # Statements nested inside an expression can depend on runtime control flow.
       conditional ||= !node.is_a?(Prism::ProgramNode) && !node.is_a?(Prism::StatementsNode)
-      node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, conditional: conditional) }
+      node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional) }
     end
 
     def constant_write_name(target, nesting)

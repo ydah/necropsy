@@ -80,6 +80,91 @@ RSpec.describe 'Ruby accessor declarations' do
     expect(result.call_sites.map(&:message)).to include('attr')
   end
 
+  it 'dispatches inherited and extended accessor macros without inventing methods' do
+    source = <<~RUBY
+      class Parent
+        def self.attr(name) = record(name)
+        def self.record(name) = name
+      end
+      module Helpers
+        def attr_reader(name) = save(name)
+        def save(name) = name
+      end
+      class Client < Parent
+        extend Helpers
+        attr :token
+        attr_reader :label
+      end
+      class Normal
+        attr :token
+        attr_reader :label
+      end
+      [Client.instance_methods(false), Normal.instance_methods(false).sort]
+    RUBY
+    expect(Module.new.module_eval(source)).to eq([[], %i[label token]])
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.findings.map { |finding| finding.node.symbol_id }).to match_array(%w[Normal#label Normal#token])
+      expect(report.graph.nodes.values.map(&:symbol_id)).not_to include('Client#token', 'Client#label')
+    end
+  end
+
+  it 'treats calls on ordinary instances as method calls' do
+    source = <<~RUBY
+      class Builder
+        def attr_reader(name) = name
+        def run = attr_reader(:token)
+      end
+      Builder.new.run
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      expect(definitions(scan_project(root)).map(&:first)).to eq(%w[Builder#attr_reader Builder#run])
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
+  it 'keeps a test override out of production accessor declarations' do
+    files = {
+      'lib/widget.rb' => 'class Widget; attr :label; end',
+      'spec/widget_spec.rb' => 'class Widget; def self.attr(name) = name; attr :fake; end'
+    }
+    with_project(files: files) do |root|
+      expect(definitions(scan_project(root)).map(&:first)).to contain_exactly('Widget#label', 'Widget.attr')
+    end
+  end
+
+  it 'finds a custom macro across files even when its call sorts first' do
+    files = {
+      'bin/run.rb' => "require_relative '../lib/host'\nHost.attr :token",
+      'lib/host.rb' => 'class Host; class << self; def attr(name) = name; end; end'
+    }
+    with_project(files: files) do |root|
+      expect(definitions(scan_project(root))).to eq([['Host.attr', :public]])
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
+  it 'follows a forwarding wrapper and respects declarations before the override' do
+    source = <<~RUBY
+      class Host
+        attr :before
+        def self.attr(...)
+          register
+          super
+        end
+        def self.register = :called
+        attr :after
+      end
+      [Host.new.before, Host.new.after]
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      result = scan_project(root)
+      expect(result.call_sites.select { |site| site.message == 'attr' && site.receiver_kind != :super }.map(&:line)).to eq([8])
+      expect(definitions(result).map(&:first)).to include('Host#before', 'Host#after')
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
   it 'distinguishes Struct names and options from Struct and Data members' do
     result = scan(<<~RUBY)
       Point = Struct.new("NamedPoint", :x, "y", keyword_init: true)

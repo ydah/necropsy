@@ -8,6 +8,43 @@ module Necropsy
       @definition_macro_overrides[[context.relative_file, owner, name]]
     end
 
+    def index_accessor_override(node, receiver, nesting, file)
+      owner = if !receiver || receiver.is_a?(Prism::SelfNode)
+                nesting.first
+              elsif (name = constant_name(receiver))
+                resolve_candidate_group(constant_candidates(name, nesting))
+              end
+      return unless owner
+
+      forwarding = node.body&.breadth_first_search do |child|
+        child.is_a?(Prism::ForwardingSuperNode) || (child.is_a?(Prism::SuperNode) && arguments(child).any? { |arg| !literal_name?(arg) })
+      end
+      declarations = (@accessor_overrides[node.name] ||= {})
+      key = receiver ? "#{owner}." : "#{owner}#"
+      (declarations[key] ||= []) << [file, node.location.start_offset, forwarding ? :forward : :custom]
+    end
+
+    def accessor_override(node, context, owner)
+      declarations = @accessor_overrides[node.name]
+      return unless declarations
+
+      tables = []
+      [owner, *convention_ancestors(owner, [])].each do |ancestor|
+        tables << "#{ancestor}."
+        each_mixin(ancestor, %i[singleton_includes singleton_prepends], production: !context.test) { |name| tables << "#{name}#" }
+      end
+      tables.push('Class#', 'Module#')
+      tables.each do |table|
+        declarations[table]&.reverse_each do |file, offset, mode|
+          next if file == context.file && offset >= node.location.start_offset
+          next if !context.test && project.test_file?(file)
+
+          return mode
+        end
+      end
+      nil
+    end
+
     def visit_definition_loop(node, context)
       return unless node.receiver.is_a?(Prism::ArrayNode) && arguments(node).empty? && node.block.is_a?(Prism::BlockNode)
       return unless context.owner && context.static_ancestry && context.current_caller_id == context.root_id

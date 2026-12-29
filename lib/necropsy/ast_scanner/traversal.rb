@@ -409,12 +409,11 @@ module Necropsy
     end
 
     def record_macro_super(node, context, origin)
-      lifecycle = lifecycle_macro?(context.owner, origin)
-      return unless lifecycle || ATTR_MACROS.include?(origin)
+      return unless lifecycle_macro?(context.owner, origin)
 
       if node.is_a?(Prism::SuperNode)
         args = arguments(node)
-        defer_lifecycle_callbacks(origin, node, context, args) if lifecycle
+        defer_lifecycle_callbacks(origin, node, context, args)
         if MODULE_RELATION_MACROS.include?(origin) && args.all? { |arg| constant_name(arg) }
           groups = args.reverse.map { |arg| ancestry_candidates(arg, context.lexical_nesting, context.flow_result) }
           definition_macro_override(context, origin)&.concat(groups)

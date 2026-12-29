@@ -22,7 +22,7 @@ module Necropsy
       end
 
       %i[
-        accessor_names add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
+        accessor_names accessor_override add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
         ancestry_candidates constant_candidates constant_fact_for constant_name
         convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_override delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
@@ -533,11 +533,13 @@ module Necropsy
         return false unless ATTR_MACROS.include?(node.name)
 
         local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
-        return false if local && node.name == :attr && context.current_kind == :instance_method
+        return false if local && %i[instance instance_method].include?(context.current_kind)
 
         owner = local ? context.owner : class_object_owner(node.receiver, context)
         return false unless owner
-        return false if !(local && context.singleton_scope) && definition_macro_override(context, node.name, owner)
+
+        override = accessor_override(node, context, owner) unless local && context.singleton_scope
+        return false if override == :custom
 
         names, complete = accessor_names(node)
         unless complete
@@ -564,7 +566,7 @@ module Necropsy
             visibility: local ? context.visibility : :public
           )
         end
-        handled_call
+        override == :forward ? false : handled_call
       end
 
       def handle_delegate(node, context)
