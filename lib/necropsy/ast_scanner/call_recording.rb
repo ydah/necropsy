@@ -185,6 +185,37 @@ module Necropsy
       uncertainties[context.current_caller_id] << "Dynamic dispatch at #{context.relative_file}:#{node.location.start_line}"
     end
 
+    def record_dynamic_dispatch(node, context)
+      record_uncertainty_at(node, context)
+      return if arguments(node).empty?
+
+      receiver = dynamic_dispatch_receiver(node, context)
+      owners = receiver[:candidates]
+      return if owners.empty?
+
+      record_semantic_blocker(
+        :dynamic_dispatch, node, context, "#{node.name} method name is computed at runtime",
+        scope_owner: owners, receiver_kind: receiver[:kind], suggested_action: :review_receiver_flow,
+        details: { 'original_message' => node.name.to_s, 'method_table_self' => receiver[:method_table_self] }
+      )
+    end
+
+    def dynamic_dispatch_receiver(node, context)
+      fact = context.flow_result&.fact_for(node.receiver)
+      return { kind: :instance, candidates: fact.values } if fact&.exact_instance_types?
+      return { kind: :constant, candidates: fact.values } if fact&.exact_class_object?
+
+      receiver = classify_receiver(node.receiver, context)
+      if %i[implicit self].include?(receiver[:kind])
+        return self_method_table_receiver(receiver, context, singleton: true) if %i[instance_method singleton_method].include?(context.current_kind)
+        return receiver.merge(kind: :constant) if context.current_caller_id == context.root_id && !context.singleton_scope
+      elsif %i[constant instance].include?(receiver[:kind])
+        return receiver.merge(candidates: [receiver[:name]].compact)
+      end
+
+      { candidates: [] }
+    end
+
     def unresolved_dynamic_dispatch?(node)
       DYNAMIC_SENDS.include?(node.name) && literal_argument(node, index: 0).nil?
     end

@@ -50,7 +50,7 @@ module Necropsy
       end
 
       def reachable_dispatch?(blocker)
-        return false unless %i[partial_dispatch unknown_dispatch].include?(blocker.kind) && blocker.caller_domain == :runtime
+        return false unless %i[dynamic_dispatch partial_dispatch unknown_dispatch].include?(blocker.kind) && blocker.caller_domain == :runtime
 
         metadata = blocker.metadata
         original_message = metadata['original_message'] || metadata[:original_message]

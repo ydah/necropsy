@@ -389,7 +389,8 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
-      if %i[dynamic_unbound_method method_presence].include?(blocker.kind) || (blocker.kind == :visibility_activation && receiver_kind)
+      if %i[dynamic_dispatch dynamic_unbound_method method_presence].include?(blocker.kind) ||
+         (blocker.kind == :visibility_activation && receiver_kind)
         return method_tables(blocker, owner, receiver_kind).any? do |table_owner, kind|
           method_table_matches?(blocker, node, table_owner, kind)
         end

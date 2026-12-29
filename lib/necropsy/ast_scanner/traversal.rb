@@ -206,7 +206,7 @@ module Necropsy
       sites = build_call_sites(node, context).compact
       call_sites.concat(sites)
       sites.each { |site| record_uncertainty(site) if site.dynamic }
-      record_uncertainty_at(node, context) if sites.empty? && unresolved_dynamic_dispatch?(node)
+      record_dynamic_dispatch(node, context) if sites.empty? && unresolved_dynamic_dispatch?(node)
 
       visit_call_children(node, context, visit_block: !callback_block_consumed)
     end
