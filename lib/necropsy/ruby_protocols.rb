@@ -3,6 +3,7 @@
 module Necropsy
   module RubyProtocols
     CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
+    CONTAINER_OWNERS = { 'array' => 'Array', 'hash' => 'Hash' }.freeze
     ENUMERABLE_MESSAGES = %w[
       all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
       each_slice each_with_index each_with_object entries filter filter_map find find_all find_index
@@ -30,7 +31,7 @@ module Necropsy
       fact = site.metadata['receiver_value_fact']
       return unless fact.is_a?(Hash) && fact['kind'].to_s == 'container' && fact['exact'] == true
 
-      { 'array' => 'Array', 'hash' => 'Hash' }[fact.dig('summary', 'type').to_s]
+      CONTAINER_OWNERS[fact.dig('summary', 'type').to_s]
     end
 
     def self.owner(message)

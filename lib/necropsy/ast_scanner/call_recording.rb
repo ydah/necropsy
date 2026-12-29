@@ -19,8 +19,14 @@ module Necropsy
       message = node.name&.to_s
       dynamic = false
       receiver_fact = context.flow_result&.fact_for(node.receiver)
-      receiver = class_object_receiver(receiver_fact, node.name) || classify_receiver(node.receiver, context)
+      container = literal_container_owner(node.receiver, receiver_fact)
+      receiver = if container
+                   { kind: :instance, name: container, candidates: [container] }
+                 else
+                   class_object_receiver(receiver_fact, node.name) || classify_receiver(node.receiver, context)
+                 end
       metadata = { 'original_message' => message, 'receiver_candidates' => receiver[:candidates] }
+      metadata['core_container'] = true if container
       metadata['implicit_private_dispatch'] = true if receiver[:eval_self] && node.name != :public_send
       metadata['receiver_value_fact'] = receiver[:value_fact] if receiver[:value_fact]
       if receiver_fact&.from_unbound_method?
@@ -38,7 +44,7 @@ module Necropsy
       metadata['receiver_value_fact'] = compact_receiver_fact if compact_receiver_fact
       argument_facts = arguments(node).map do |argument|
         fact = context.flow_result&.fact_for(argument)
-        record_enumerator_escape(argument, fact)
+        record_value_escape(argument, fact)
         compact_receiver_fact(fact)
       end
       metadata['argument_value_facts'] = argument_facts if argument_facts.any?
@@ -73,10 +79,10 @@ module Necropsy
       site
     end
 
-    def record_enumerator_escape(node, fact)
-      key = fact if fact&.origin == 'call_result'
+    def record_value_escape(node, fact)
+      key = fact if fact&.origin == 'call_result' || fact&.kind == :container
       key ||= node if !fact && node.is_a?(Prism::CallNode)
-      (@enumerator_escapes ||= {}.compare_by_identity)[key] = true if key
+      (@escaped_values ||= {}.compare_by_identity)[key] = true if key
     end
 
     def record_enumerator(node, context, site, receiver_fact)
@@ -88,7 +94,7 @@ module Necropsy
         key = result&.origin == 'call_result' ? result : node
         bounded_flow = flow if flow&.issues&.include?('step_budget')
         (@enumerator_sources ||= {}.compare_by_identity)[key] = [site, receiver, bounded_flow]
-        record_enumerator_escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
+        record_value_escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
       end
       return unless enumerator_reader?(site, node)
 
@@ -118,12 +124,12 @@ module Necropsy
         source, = @enumerator_sources&.[](fact)
         next unless source
 
-        uncertain = captured || @open_enumerators&.[](fact) || @enumerator_escapes&.[](fact)
+        uncertain = captured || @open_enumerators&.[](fact) || @escaped_values&.[](fact)
         reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
         mark_enumerator_chain(fact, 'enumerator_consumed') unless RubyProtocols.deferred_enumerator?(reader)
       end
-      @enumerator_escapes&.each_key { |key| mark_enumerator_chain(key, 'enumerator_escaped') } if @enumerator_sources
-      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = @enumerator_escapes = nil
+      @escaped_values&.each_key { |key| mark_enumerator_chain(key, 'enumerator_escaped') } if @enumerator_sources
+      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = @escaped_values = nil
     end
 
     def mark_enumerator_chain(key, flag)
@@ -185,6 +191,17 @@ module Necropsy
 
       receiver = constant_name(node.receiver)
       node.name == :autoload ? !receiver.nil? : receiver == 'Kernel'
+    end
+
+    def literal_container_owner(node, fact)
+      case node
+      when Prism::ArrayNode then 'Array'
+      when Prism::HashNode then 'Hash'
+      else
+        return unless fact&.kind == :container && fact.exact && !@escaped_values&.[](fact)
+
+        RubyProtocols::CONTAINER_OWNERS[fact.summary['type']]
+      end
     end
 
     def compact_receiver_fact(fact)

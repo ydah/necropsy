@@ -11,7 +11,8 @@ module Necropsy
     LAMBDA_CALLS = %i[call [] === yield].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
-      delete_if fill force_encoding insert keep_if pop prepend push rehash replace setbyte shift store unshift update
+      define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
+      pop prepend push rehash replace setbyte shift singleton_class store unshift update
     ].freeze
     MUTATING_INDEX_NODES = %i[index_and_write_node index_operator_write_node index_or_write_node index_target_node].freeze
     LOCAL_WRITE = /\Alocal_variable_(?:.+_)?(?:write|target)_node\z/

@@ -65,10 +65,10 @@ module Necropsy
       when Prism::SingletonClassNode
         visit_singleton_class(node, context)
       when Prism::ConstantWriteNode, Prism::ConstantPathWriteNode
-        record_enumerator_escape(node.value, context.flow_result&.fact_for(node.value))
+        record_value_escape(node.value, context.flow_result&.fact_for(node.value))
         visit_constant_write(node, context)
       when Prism::InstanceVariableWriteNode, Prism::ClassVariableWriteNode, Prism::GlobalVariableWriteNode
-        record_enumerator_escape(node.value, context.flow_result&.fact_for(node.value))
+        record_value_escape(node.value, context.flow_result&.fact_for(node.value))
         visit_children(node, context)
       else
         visit_generic_node(node, context)

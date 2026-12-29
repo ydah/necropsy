@@ -11,7 +11,9 @@ module Necropsy
     # a context so definition and blocker state remain in their existing
     # boundaries without duplicating them here.
     class RubyDispatch
-      CORE_PARENTS = { 'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject' }.freeze
+      CORE_PARENTS = {
+        'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject', 'Array' => 'Object', 'Hash' => 'Object'
+      }.freeze
       CORE_TABLES = %w[Class Module Object Kernel BasicObject].freeze
 
       attr_reader :graph, :resolution_cache_hits, :resolution_cache_misses
@@ -1250,6 +1252,7 @@ module Necropsy
 
         prepends = info ? info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
         includes = info ? info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
+        includes.concat(method_lookup_chain('Enumerable', seen)) if %w[Array Hash].include?(owner) && class_info('Enumerable')
         includes.concat(method_lookup_chain('Kernel', seen)) if owner == 'Object' && class_info('Kernel')
         parent = info&.superclass || implicit_core_parent(owner)
         prepends + [owner] + includes + method_lookup_chain(parent, seen)

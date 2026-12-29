@@ -278,8 +278,6 @@ module Necropsy
         end
 
         def rta_candidates(graph, site)
-          return graph.method_lookup(site).targets if site.metadata['core_container']
-
           lookup = graph.cha_method_lookup(site)
           candidates = lookup.targets
           return candidates if site.direct_lookup? || site.receiver_kind == :super

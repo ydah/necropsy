@@ -352,7 +352,7 @@ module Necropsy
     end
 
     def direct_lookup?
-      unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true ||
+      unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true || metadata['core_container'] == true ||
         metadata['relative_lifecycle_receiver'] == true || metadata['value_factory'] == true ||
         (case_comparison? && receiver_kind != :self)
     end

@@ -173,6 +173,89 @@ RSpec.describe 'Ruby protocol dispatch' do
     expect(report.findings.select(&:actionable?).map { |f| f.node.symbol_id }).to include('Unrelated#each')
   end
 
+  it 'keeps literal Array and Hash receivers out of unrelated classes and subclasses' do
+    report = analyze(<<~RUBY)
+      class Other
+        def each = yield(0)
+        def map = :not_used
+        def count = 0
+      end
+      class Tagged < Array
+        def each = yield(0)
+      end
+      Other.new
+      Tagged.new
+      [1].each { |item| item }
+      { key: 1 }.each { |key, value| value }
+      [1].map.each { |item| item }
+      { key: 1 }.map { |key, value| value }
+      values = [1].freeze
+      values.count
+      copy = { key: 1 }
+      copy.each { |key, value| value }
+      [*values].each { |item| item }
+    RUBY
+
+    expect(runtime_methods(report)).not_to include('Other#each', 'Other#map', 'Other#count', 'Tagged#each')
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+      .to include('Other#each', 'Other#map', 'Other#count', 'Tagged#each')
+  end
+
+  it 'keeps reopened containers and their prepended implementations' do
+    report = analyze(<<~RUBY)
+      module Visit
+        def each = yield(1)
+      end
+      class Array
+        prepend Visit
+      end
+      class Hash
+        def map = :custom
+      end
+      [1].each { |item| item }
+      { key: 1 }.map
+    RUBY
+
+    expect(runtime_methods(report)).to include('Visit#each', 'Hash#map')
+  end
+
+  it 'preserves the core ancestors and per-object extensions of a literal' do
+    report = analyze(<<~RUBY)
+      module Enumerable
+        def from_enum = 1
+      end
+      class Object
+        def from_object = 2
+      end
+      module Extra
+        def each = yield(3)
+      end
+      [1].from_enum
+      { key: 2 }.from_object
+      items = [3]
+      items.extend(Extra)
+      items.each { |item| item }
+    RUBY
+
+    expect(runtime_methods(report)).to include('Enumerable#from_enum', 'Object#from_object', 'Extra#each')
+  end
+
+  ['prepare(items)', 'Stored = items; Stored.extend(Extra)'].each do |change|
+    it "keeps a literal receiver open after #{change}" do
+      report = analyze(<<~RUBY)
+        module Extra
+          def each = yield(1)
+        end
+        def self.prepare(value) = value.extend(Extra)
+        items = [1]
+        #{change}
+        items.each { |item| item }
+      RUBY
+
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).not_to include('Extra#each')
+    end
+  end
+
   it 'follows a protocol reached by super on the original receiver' do
     report = analyze(<<~RUBY)
       class Items
