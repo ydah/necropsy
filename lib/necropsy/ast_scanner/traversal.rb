@@ -33,12 +33,13 @@ module Necropsy
             )
           end
           call_sites.concat(copies)
-          next unless copies.any? { |site| site.metadata['receiver_call_site_id'] }
 
           ids = copies.to_h { |site| [site.metadata['derived_from_call_site_id'], site.call_site_id] }
           copies.each do |site|
             receiver_id = site.metadata['receiver_call_site_id']
-            site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id) if receiver_id && ids.key?(receiver_id)
+            site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id, receiver_id) if receiver_id
+            argument_sources = site.metadata['collection_argument_source_ids']
+            site.metadata['collection_argument_source_ids'] = argument_sources.transform_values { |id| ids.fetch(id, id) } if argument_sources
           end
         end
       end

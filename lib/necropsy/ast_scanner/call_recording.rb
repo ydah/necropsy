@@ -40,11 +40,7 @@ module Necropsy
       end
       compact_receiver_fact = compact_receiver_fact(receiver_fact)
       metadata['receiver_value_fact'] = compact_receiver_fact if compact_receiver_fact
-      argument_facts = arguments(node).map do |argument|
-        fact = context.flow_result&.fact_for(argument)
-        @collection_flow.escape(argument, fact)
-        compact_receiver_fact(fact)
-      end
+      argument_facts = arguments(node).map { |argument| compact_receiver_fact(context.flow_result&.fact_for(argument)) }
       metadata['argument_value_facts'] = argument_facts if argument_facts.any?
       load_reference = load_reference_metadata(node)
       metadata['load_reference'] = load_reference if load_reference
@@ -57,7 +53,10 @@ module Necropsy
         metadata['finite_dynamic_dispatch'] = true if message_override
       end
 
-      return nil unless message
+      unless message
+        @collection_flow.record_arguments(node, context)
+        return
+      end
 
       site = scanned_call_site(
         source_node: node,
@@ -69,6 +68,7 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
+      @collection_flow.record_arguments(node, context, site)
       @collection_flow.record_call(node, context, site, receiver_fact)
       site
     end

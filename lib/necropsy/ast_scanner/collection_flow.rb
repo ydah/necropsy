@@ -15,6 +15,7 @@ module Necropsy
 
       def initialize
         @sources = {}.compare_by_identity
+        @argument_reads = []
         @reads = []
         @lazy = []
         @escaped = {}.compare_by_identity
@@ -34,13 +35,37 @@ module Necropsy
       end
 
       def escape(node, fact)
-        key = fact if fact&.origin == 'call_result' || fact&.kind == :container
-        key ||= node if !fact && node.is_a?(Prism::CallNode)
+        key = source_key(node, fact)
+        key ||= fact if fact&.kind == :container
         @escaped[key] = true if key
+      end
+
+      def record_arguments(node, context, site = nil)
+        arguments = node.arguments&.arguments || []
+        offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
+        collection = site && %w[chain zip].include?(site.message) && !site.metadata['finite_dynamic_dispatch']
+        arguments.each_with_index do |argument, index|
+          fact = context.flow_result&.fact_for(argument)
+          key = source_key(argument, fact)
+          if collection && index >= offset && key && !captured_read?(argument)
+            @argument_reads << [key, site, index - offset]
+          else
+            escape(argument, fact)
+          end
+        end
+        return unless collection
+
+        site.metadata['collection_argument_sizes'] = arguments.drop(offset).map do |argument|
+          collection_argument_size(argument, context.flow_result)
+        end
       end
 
       def record_call(node, context, site, receiver_fact)
         if ENUMERATOR_READS.include?(site.message)
+          if site.metadata['core_container']
+            size = container_size(node.receiver, receiver_fact)
+            site.metadata['collection_receiver_size'] = size unless size.nil?
+          end
           record_enumerator(node, context, site, receiver_fact)
         elsif receiver_fact&.origin == 'call_result' && TABLE_CHANGES.include?(site.message)
           @open[receiver_fact] = true
@@ -60,13 +85,50 @@ module Necropsy
           source, = @sources[fact]
           next unless source
 
-          reader.metadata['receiver_call_site_id'] = source.call_site_id unless captured || @open[fact] || @escaped[fact]
-          mark_chain(fact, 'enumerator_consumed') unless reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
+          uncertain = captured || @open[fact] || @escaped[fact]
+          reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
+          next if reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
+
+          mark_chain(fact, 'enumerator_consumed', uncertain: uncertain)
+        end
+        @argument_reads.each do |key, site, index|
+          source, = @sources[key]
+          next unless source && source.caller_id == site.caller_id
+
+          if @open[key]
+            @escaped[key] = true
+            next
+          end
+
+          (site.metadata['collection_argument_source_ids'] ||= {})[index.to_s] = source.call_site_id unless @escaped[key]
         end
         @escaped.each_key { |key| mark_chain(key, 'enumerator_escaped') }
       end
 
       private
+
+      def source_key(node, fact)
+        return fact if fact&.origin == 'call_result'
+
+        node if !fact && node.is_a?(Prism::CallNode)
+      end
+
+      def captured_read?(node)
+        node.is_a?(Prism::LocalVariableReadNode) && node.depth.positive?
+      end
+
+      def container_size(node, fact)
+        return fact.summary['size'] if fact&.kind == :container && fact.exact
+        return if !node.is_a?(Prism::ArrayNode) || node.elements.any?(Prism::SplatNode)
+
+        node.elements.size
+      end
+
+      def collection_argument_size(node, flow)
+        return false if %i[integer_node float_node rational_node imaginary_node nil_node true_node false_node symbol_node].include?(node.type)
+
+        container_size(node, flow&.fact_for(node))
+      end
 
       def link_lazy_transforms
         consumers = {}.compare_by_identity
@@ -85,7 +147,7 @@ module Necropsy
       def record_enumerator(node, context, site, receiver_fact)
         flow = context.flow_result
         receiver = receiver_fact&.origin == 'call_result' ? receiver_fact : node.receiver
-        site.metadata['empty_iteration'] = true if empty_iteration?(site, node)
+        record_iteration_limit(site, node)
         deferred = RubyProtocols.deferred_enumerator?(site)
         if !site.metadata['finite_dynamic_dispatch'] && (deferred || lazy_transform?(site))
           result = flow&.fact_for(node)
@@ -96,7 +158,7 @@ module Necropsy
           escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
         end
         if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode)
-          captured = node.receiver.is_a?(Prism::LocalVariableReadNode) && node.receiver.depth.positive?
+          captured = captured_read?(node.receiver)
           @reads << [receiver, site, captured, key]
         elsif !deferred && !receiver_fact && receiver.is_a?(Prism::LocalVariableReadNode) && flow&.issues&.include?('step_budget')
           @incomplete[flow] = true
@@ -107,16 +169,27 @@ module Necropsy
         LAZY_TRANSFORMS.include?(site.message) || (site.message == 'zip' && %w[none nil].include?(site.metadata['block_kind']))
       end
 
-      def empty_iteration?(site, node)
-        return false unless ITERATION_LIMITS.include?(site.message)
+      def record_iteration_limit(site, node)
+        return unless ITERATION_LIMITS.include?(site.message)
 
         count = node.arguments&.arguments&.[](site.metadata['dynamic_dispatch'] ? 1 : 0)
-        count.is_a?(Prism::IntegerNode) && (count.value.negative? || (count.value.zero? && site.message != 'drop'))
+        return unless count.is_a?(Prism::IntegerNode)
+
+        if count.value.negative? || (count.value.zero? && site.message != 'drop')
+          site.metadata['empty_iteration'] = true
+        elsif %w[first take].include?(site.message)
+          site.metadata['collection_iteration_limit'] = count.value
+        end
       end
 
-      def mark_chain(key, flag)
+      def mark_chain(key, flag, uncertain: false)
         source, previous = @sources[key]
         while source && !source.metadata[flag] && !source.metadata['empty_iteration']
+          if source.metadata.key?('collection_argument_sizes')
+            source.metadata[uncertain ? 'enumerator_escaped' : flag] = true
+            break
+          end
+
           source.metadata[flag] = true
           source, previous = @sources[previous]
         end

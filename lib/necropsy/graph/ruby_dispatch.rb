@@ -12,7 +12,8 @@ module Necropsy
     # boundaries without duplicating them here.
     class RubyDispatch
       CORE_PARENTS = {
-        'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject', 'Array' => 'Object', 'Hash' => 'Object'
+        'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject', 'Array' => 'Object', 'Hash' => 'Object',
+        'Enumerator' => 'Object', 'Enumerator::Chain' => 'Enumerator', 'Enumerator::Lazy' => 'Enumerator'
       }.freeze
       CORE_TABLES = %w[Class Module Object Kernel BasicObject].freeze
 
@@ -185,8 +186,8 @@ module Necropsy
       end
 
       def residual_scope_for(site)
-        if site.metadata['receiver_call_site_id'] && enumerator_receiver?(site)
-          return UnknownScope.new(scope_kind: :owner, scope_value: ['Enumerator'], match: :exact)
+        if (owner = enumerator_receiver(site))
+          return UnknownScope.new(scope_kind: :owner, scope_value: cached_lookup_chain(owner), match: :exact)
         end
 
         virtual_scope = virtual_self_scope(site)
@@ -212,8 +213,8 @@ module Necropsy
         return constructor_alias_target_lookup(site) if site.metadata['constructor_alias']
         return relative_lifecycle_lookup(site) if site.metadata['relative_lifecycle_receiver']
         return callable_method_lookup(site) if flow_callable?(site)
-        if site.metadata['receiver_call_site_id'] && enumerator_receiver?(site)
-          return MethodLookup.new(targets: [], status: :complete, lookup_chain: ['Enumerator'], reason: 'core_enumerator')
+        if (owner = enumerator_receiver(site))
+          return enumerator_method_lookup(site, owner)
         end
 
         if (owners = flow_receiver_types(site, :instance_types))
@@ -290,6 +291,29 @@ module Necropsy
 
         fact = hash_value(site.metadata, 'receiver_value_fact').merge('values' => matches)
         site.with(receiver_name: matches.first, metadata: site.metadata.merge('receiver_candidates' => matches, 'receiver_value_fact' => fact))
+      end
+
+      def core_collection_operation(site)
+        if (owner = enumerator_receiver(site))
+          return owner if enumerator_method_lookup(site, owner).reason == 'core_enumerator'
+
+          return
+        end
+        return unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
+
+        if (container = RubyProtocols.core_container_owner(site))
+          return if class_info(container) && unproven_constructor_receiver?(site, flow_receiver_types(site, :instance_types))
+
+          entries = instance_lookup_entries(container)
+          entries = entries.take_while { |entry| entry.first != 'Enumerable' } if site.message == 'zip' && container == 'Array'
+          return if graph.possibly_unavailable?(site, entries) || dynamic_ancestry_uncertain?(site, owners: [container])
+          return if entries.any? { |name, separator| collection_definitions("#{name}#{separator}#{site.message}", site).any? }
+
+          return container
+        end
+
+        lookup = method_lookup(site)
+        'Enumerable' if lookup.reason == 'core_protocol' && core_protocol_site(site, 'Enumerable')
       end
 
       def fallback_resolution?(site, resolved: nil)
@@ -702,38 +726,67 @@ module Necropsy
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
       end
 
-      def enumerator_receiver?(site)
-        return false if class_info('Enumerator') || class_info('Enumerator::Lazy') || class_info('Enumerable')
-
+      def enumerator_receiver(site)
         source_id = site.metadata['receiver_call_site_id']
-        cache = (@enumerator_receivers[[site.caller_id, site.test]] ||= {})
-        return cache[source_id] if cache.key?(source_id)
+        return unless source_id
 
+        cache = (@enumerator_receivers[[site.caller_id, site.test]] ||= {})
         path = []
-        result = loop do
+        owner = loop do
           break cache[source_id] if cache.key?(source_id)
 
-          cache[source_id] = false
-          path << source_id
+          cache[source_id] = nil
           source = graph.unique_call_site(source_id)
-          break false unless source && source.caller_id == site.caller_id && RubyProtocols.deferred_enumerator?(source)
+          break unless source && source.caller_id == site.caller_id && RubyProtocols.deferred_enumerator?(source)
 
-          source_id = source.metadata['receiver_call_site_id']
-          break core_enumerator_source?(source, site.test) unless source_id
+          source = source.with(test: true) if site.test && !source.test
+          previous_id = source.metadata['receiver_call_site_id']
+          unless previous_id
+            cache[source_id] = enumerator_type(source, core_collection_operation(source))
+            break cache[source_id]
+          end
+
+          path << [source_id, source]
+          source_id = previous_id
         end
-        path.each { |id| cache[id] = result }
-        result
+        path.reverse_each do |id, source|
+          native_owner = owner && enumerator_method_lookup(source, owner).reason == 'core_enumerator' ? owner : nil
+          owner = cache[id] = enumerator_type(source, native_owner)
+        end
+        owner
       end
 
-      def core_enumerator_source?(source, test)
-        return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(source.message)
+      def enumerator_type(source, owner)
+        return unless owner
+        return 'Enumerator::Chain' if source.message == 'chain'
+        return 'Enumerator::Lazy' if source.message == 'lazy' || (owner == 'Enumerator::Lazy' && source.message != 'eager')
 
-        container = RubyProtocols.core_container_owner(source)
-        return true if container && !class_info(container)
+        'Enumerator'
+      end
 
-        source = source.with(test: true) if test && !source.test
-        lookup = method_lookup(source)
-        lookup.complete? && lookup.targets.empty? && core_protocol_site(source, 'Enumerable') == source
+      def enumerator_method_lookup(site, owner)
+        entries = cached_lookup_chain(owner)
+        undefined = owner == 'Enumerator::Chain' && %w[next next_values peek peek_values feed].include?(site.message)
+        if undefined || (owner == 'Enumerator::Chain' && %w[each rewind size inspect].include?(site.message))
+          entries = entries.take_while { |name| name != 'Enumerator' }
+        end
+        entries = entries.map { |name| [name, '#'] }
+        scoped = site.with(receiver_kind: :instance, receiver_name: owner, metadata: site.metadata.merge('receiver_candidates' => [owner]))
+        changed = graph.possibly_unavailable?(scoped, entries) || dynamic_ancestry_uncertain?(scoped, owners: [owner])
+        override = entries.any? { |name, separator| collection_definitions("#{name}#{separator}#{site.message}", site).any? }
+        if !changed && !override
+          reason = undefined ? 'core_enumerator_undefined' : 'core_enumerator'
+          return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: reason)
+        end
+
+        ordered_method_lookup(scoped, entries, reason: 'enumerator_lookup') do |name, separator|
+          collection_definitions("#{name}#{separator}#{site.message}", site)
+        end
+      end
+
+      def collection_definitions(symbol_id, site)
+        targets = definitions_for(symbol_id)
+        site.test ? targets : targets.reject(&:test)
       end
 
       def uses_protocol?(owner, singleton, site, protocol, after: nil)
@@ -1196,6 +1249,7 @@ module Necropsy
         return false if singleton_on_instance?(site, node)
         return true unless node.kind == :instance_method
         return true if node.name == 'method_missing' && site.message != node.name
+        return true if site.metadata['receiver_call_site_id'] && enumerator_receiver(site)
 
         caller = nodes[site.caller_id]
         caller_owner = caller&.owner
@@ -1252,7 +1306,9 @@ module Necropsy
 
         prepends = info ? info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
         includes = info ? info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
-        includes.concat(method_lookup_chain('Enumerable', seen)) if %w[Array Hash].include?(owner) && class_info('Enumerable')
+        if %w[Array Hash Enumerator].include?(owner) && (owner == 'Enumerator' || class_info('Enumerable'))
+          includes.concat(method_lookup_chain('Enumerable', seen))
+        end
         includes.concat(method_lookup_chain('Kernel', seen)) if owner == 'Object' && class_info('Kernel')
         parent = info&.superclass || implicit_core_parent(owner)
         prepends + [owner] + includes + method_lookup_chain(parent, seen)

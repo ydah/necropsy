@@ -105,9 +105,18 @@ module Necropsy
         end
 
         def expanded_call_sites(graph)
+          collection_sites, demands = collection_iterations(graph)
           sites = graph.call_sites.each_with_object([]) do |site, expanded|
             expanded << site
-            expanded.concat(implicit_sites(site, graph: graph)) unless site.metadata['derived_via'] == 'test_mixin'
+            next if site.metadata['derived_via'] == 'test_mixin'
+
+            if site.metadata.key?('collection_argument_sizes')
+              expanded.concat(collection_sites[site.call_site_id]) if collection_sites.key?(site.call_site_id)
+            else
+              demand = demands[site.call_site_id]
+              iteration = demand ? activation_site(site, demand) : site
+              expanded.concat(implicit_sites(iteration, graph: graph))
+            end
           end
           sites.concat(graph.test_mixin_sites(sites) { |site| rta_candidates(graph, site) })
         end
@@ -149,6 +158,129 @@ module Necropsy
         end
 
         private
+
+        def collection_iterations(graph)
+          return [{}, {}] unless graph.call_sites.any? { |site| site.metadata.key?('collection_argument_sizes') }
+
+          expanded = Hash.new { |hash, id| hash[id] = [] }
+          demands = {}
+          visited = {}
+          queue = collection_queue(graph)
+          until queue.empty?
+            site, state, limit, arity = queue.pop
+            key = [site.call_site_id, state, arity]
+            limit ||= Float::INFINITY
+            next if visited.fetch(key, 0) >= limit
+
+            visited[key] = limit
+            visit_collection_iteration(graph, queue, expanded, demands, site, state, limit, arity)
+          end
+          [expanded.transform_values { |sites| sites.sort_by { |site| site.metadata['possible_iteration'] ? 1 : 0 }.uniq(&:call_site_id) },
+           demands]
+        end
+
+        def collection_queue(graph)
+          consumed = []
+          escaped = []
+          graph.call_sites.each do |site|
+            next if site.metadata['empty_iteration']
+
+            deferred = RubyProtocols.deferred_enumerator?(site)
+            if site.metadata.key?('collection_argument_sizes')
+              consumed << [site, :consumed] unless deferred
+              escapes = site.metadata['enumerator_escaped'] || site.metadata['enumerator_consumption_unknown'] ||
+                        (site.metadata['collection_argument_source_ids'] && !graph.core_collection_operation(site))
+              escaped << [site, :escaped] if escapes
+            end
+            next if deferred || !site.metadata['receiver_call_site_id'] || !graph.core_collection_operation(site)
+
+            source = graph.unique_call_site(site.metadata['receiver_call_site_id'])
+            limit = site.metadata['collection_iteration_limit']
+            limit ||= 1 if site.message == 'first' && site.metadata.dig('arguments', 'positional_count')&.zero?
+            arity = site.metadata.dig('arguments', 'positional_count') if site.message == 'each'
+            consumed << [source, :consumed, limit, arity] if source
+          end
+          escaped.concat(consumed)
+        end
+
+        def visit_collection_iteration(graph, queue, expanded, demands, site, state, limit, arity)
+          return if site.metadata['empty_iteration']
+
+          native = graph.core_collection_operation(site)
+          unless native
+            site.metadata['collection_argument_source_ids']&.each_value do |source_id|
+              source = graph.unique_call_site(source_id)
+              queue << [source, :escaped] if source
+            end
+            return
+          end
+
+          id = site.call_site_id
+          parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
+          iteration = activation_site(site, state)
+          if site.metadata.key?('collection_argument_sizes')
+            return unless collection_inputs_iterate?(graph, expanded[id], iteration, native, parent, arity)
+
+            expanded[id].concat(implicit_sites(iteration, graph: graph)) unless native == 'Array' && site.message == 'zip'
+            append_collection_arguments(graph, queue, expanded[id], iteration, state, native, limit, arity)
+          elsif state == :consumed || !demands.key?(id)
+            demands[id] = state
+          end
+          queue << [parent, state, limit, arity] if parent
+        end
+
+        def collection_inputs_iterate?(graph, expanded, site, native, parent, arity)
+          if site.message == 'chain'
+            override = derived_protocol_site(site, 'each', :collection_result, index: 1)
+            if graph.method_lookup(override).reason != 'core_enumerator'
+              expanded << override
+              return false
+            end
+            return !arity.to_i.positive? || !%w[Array Hash].include?(native)
+          end
+
+          size = site.metadata['collection_receiver_size'] || parent&.metadata&.fetch('collection_receiver_size', nil)
+          return false if size&.zero?
+          return true if native == 'Array'
+
+          !Array(site.metadata['collection_argument_sizes']).include?(false)
+        end
+
+        def append_collection_arguments(graph, queue, expanded, site, state, native, limit, arity)
+          offset = site.metadata['dynamic_dispatch'] ? 1 : 0
+          sizes = site.metadata.fetch('collection_argument_sizes')
+          remaining = site.message == 'chain' ? limit - site.metadata.fetch('collection_receiver_size', 0) : limit
+          return if remaining <= 0
+
+          sizes.each_with_index do |size, index|
+            break if size == false
+
+            id = site.metadata.dig('collection_argument_source_ids', index.to_s)
+            if id
+              source = graph.unique_call_site(id)
+              queue << [source, state, remaining, arity] if source
+            else
+              each = derived_protocol_site(site, 'each', [:collection_argument, index + offset], index: index + 2)
+              container = each.metadata['core_container']
+              if each.receiver_kind == :instance && (!container || (site.message == 'chain' && graph.class_info(each.receiver_name)))
+                expanded << collection_argument_dispatch(each, site, native, arity)
+              end
+            end
+            remaining -= size if site.message == 'chain' && size
+            break if remaining <= 0
+          end
+        end
+
+        def collection_argument_dispatch(each, site, native, arity)
+          metadata = each.metadata.merge('collection_argument' => true)
+          metadata.delete('implicit_private_dispatch') unless native == 'Array' && site.message == 'zip'
+          metadata['arguments'] = metadata['arguments'].merge('positional_count' => arity) if arity && site.message == 'chain'
+          each.with(metadata: metadata)
+        end
+
+        def activation_site(site, state)
+          site.with(metadata: site.metadata.merge('enumerator_consumed' => state == :consumed, "enumerator_#{state}" => true))
+        end
 
         def declared_protocol_sites(graph, site, protocol, message)
           return [] unless graph
@@ -221,9 +353,15 @@ module Necropsy
             return [site.receiver_kind, site.receiver_name, metadata]
           end
 
-          argument_index = receiver[1] if receiver.is_a?(Array) && receiver.first == :argument
+          return [:instance, 'Enumerator::Chain', { 'receiver_call_site_id' => site.call_site_id }] if receiver == :collection_result
+
+          argument_index = receiver[1] if receiver.is_a?(Array) && %i[argument collection_argument].include?(receiver.first)
           fact = Array(site.metadata['argument_value_facts'])[argument_index] if argument_index
           fact = site.metadata.dig('receiver_value_fact', 'summary', 'element_fact') if receiver == :element_receiver
+          if receiver.is_a?(Array) && receiver.first == :collection_argument && fact&.fetch('kind', nil) == 'container'
+            owner = RubyProtocols::CONTAINER_OWNERS[fact.dig('summary', 'type')]
+            return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }] if owner
+          end
           return receiver_from_fact(fact) if fact
 
           [:unknown, nil, { 'receiver_candidates' => [] }]
@@ -273,7 +411,7 @@ module Necropsy
         def protocol_receiver_label(receiver)
           return 'same_receiver' if receiver == :core_container
           return 'first_argument' if receiver == [:argument, 0]
-          return "argument_#{receiver[1]}" if receiver.is_a?(Array) && receiver.first == :argument
+          return "argument_#{receiver[1]}" if receiver.is_a?(Array) && %i[argument collection_argument].include?(receiver.first)
 
           receiver.to_s
         end
@@ -296,6 +434,7 @@ module Necropsy
         def rta_candidates(graph, site)
           lookup = graph.cha_method_lookup(site)
           candidates = lookup.targets
+          candidates = candidates.reject(&:test) if site.metadata['collection_argument'] && !site.test
           return candidates if site.direct_lookup? || site.receiver_kind == :super
 
           candidates = fallback_candidates(graph, site) if candidates.empty? && !lookup.complete?

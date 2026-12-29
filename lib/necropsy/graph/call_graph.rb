@@ -458,6 +458,10 @@ module Necropsy
       dispatch_for(site).method_lookup(site)
     end
 
+    def core_collection_operation(site)
+      dispatch_for(site).core_collection_operation(site)
+    end
+
     def core_protocol_sites(site, protocol)
       receiver = dispatch_for(site).core_protocol_site(site, protocol)
       sites = receiver ? [receiver] : []
