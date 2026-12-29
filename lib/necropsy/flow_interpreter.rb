@@ -503,10 +503,20 @@ module Necropsy
 
     def constant_value(node)
       name = constant_name(node)
-      return ValueFact.unknown(:dynamic_constant) unless name
+      return dynamic_constant_value(node) unless name
 
       @constant_facts[name] || @constant_lookup&.call(name) ||
         ValueFact.new(kind: :class_object, values: [@constant_resolver.call(name)], origin: :constant)
+    end
+
+    def dynamic_constant_value(node)
+      return ValueFact.unknown(:dynamic_constant) unless @constant_lookup
+
+      parent = evaluate(node.parent)
+      return parent if transfer?(parent)
+      return ValueFact.unknown(:dynamic_constant) unless parent.exact_class_object?
+
+      join_facts(parent.values.map { |owner| @constant_lookup.call("::#{owner}::#{node.name}") })
     end
 
     def assign_constant(node)

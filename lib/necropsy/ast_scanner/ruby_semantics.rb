@@ -13,18 +13,12 @@ module Necropsy
         return { kind: :implicit, name: context.owner, candidates: [context.owner].compact } unless receiver
         return { kind: :self, name: context.owner, candidates: [context.owner].compact } if receiver.is_a?(Prism::SelfNode)
 
-        constant = receiver_constant_name(receiver, context)
-        if constant
-          candidates = constant_candidates(constant, context.lexical_nesting)
-          return { kind: :constant, name: resolve_candidate_group(candidates), candidates: candidates }
-        end
+        candidates = receiver_constant_candidates(receiver, context)
+        return { kind: :constant, name: resolve_candidate_group(candidates), candidates: candidates } if candidates
 
         if receiver.is_a?(Prism::CallNode) && receiver.name == :new
-          receiver_constant = receiver_constant_name(receiver.receiver, context)
-          if receiver_constant
-            candidates = constant_candidates(receiver_constant, context.lexical_nesting)
-            return { kind: :instance, name: resolve_candidate_group(candidates), candidates: candidates }
-          end
+          candidates = receiver_constant_candidates(receiver.receiver, context)
+          return { kind: :instance, name: resolve_candidate_group(candidates), candidates: candidates } if candidates
         end
 
         { kind: :unknown, name: nil, candidates: [] }
@@ -134,7 +128,7 @@ module Necropsy
           node.name.to_s
         when Prism::ConstantPathNode
           prefix = node.parent ? constant_name(node.parent) : ''
-          [prefix, node.name.to_s].join('::')
+          [prefix, node.name.to_s].join('::') if prefix
         end
       end
 
@@ -155,18 +149,11 @@ module Necropsy
         data[:line] = node.location.start_line
         return unless node.respond_to?(:superclass)
 
-        unless node.superclass
-          data[:superclass_candidates] = implicit_superclass_candidates(namespace)
-          return
+        if node.superclass || data[:superclass_candidates].empty?
+          data[:superclass_candidates] = superclass_candidates(node, namespace, context.lexical_nesting)
         end
+        return unless node.superclass && data[:superclass_candidates].empty?
 
-        superclass = constant_name(node.superclass)
-        if superclass
-          data[:superclass_candidates] = constant_candidates(superclass, context.lexical_nesting)
-          return
-        end
-
-        data[:superclass_candidates] = []
         data[:dynamic] = true
         @record_semantic_blocker.call(
           :dynamic_ancestry,
@@ -176,6 +163,13 @@ module Necropsy
           suggested_action: :make_superclass_static,
           scope_owner: namespace
         )
+      end
+
+      def superclass_candidates(node, namespace, nesting)
+        return implicit_superclass_candidates(namespace) unless node.superclass
+
+        name = constant_name(node.superclass)
+        name ? constant_candidates(name, nesting) : []
       end
 
       def implicit_superclass_candidates(namespace)
@@ -259,12 +253,19 @@ module Necropsy
 
       private
 
-      def receiver_constant_name(expression, context)
-        name = constant_name(expression)
-        return unless name
-        return if context.flow_result&.fact_for(expression).equal?(UNKNOWN_CONSTANT_FACT)
+      def receiver_constant_candidates(expression, context)
+        return unless expression.is_a?(Prism::ConstantReadNode) || expression.is_a?(Prism::ConstantPathNode)
 
-        name
+        fact = context.flow_result&.fact_for(expression)
+        if fact && expression.is_a?(Prism::ConstantPathNode)
+          return fact.values if fact.exact_class_object?
+
+          return
+        end
+        return if fact.equal?(UNKNOWN_CONSTANT_FACT)
+
+        name = constant_name(expression)
+        constant_candidates(name, context.lexical_nesting) if name
       end
 
       def class_data

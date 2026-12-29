@@ -178,10 +178,19 @@ module Necropsy
     private
 
     def collect_constant_facts(files)
-      writes = files.flat_map do |file|
+      @unresolved_constant_writes = Set.new
+      @uncertain_constant_ancestry = Set.new
+      indexed_writes = files.flat_map do |file|
         index_constants(Prism.parse(File.read(file)).value)
       rescue SystemCallError, EncodingError, SystemStackError
         []
+      end
+      writes = indexed_writes.filter_map do |node, nesting|
+        name = constant_write_name(node, nesting)
+        next [name, node.value, nesting] if name
+
+        @unresolved_constant_writes << node.target.name.to_s
+        nil
       end.group_by(&:first)
       writes.each_key { |name| constant_facts[name] = UNKNOWN_CONSTANT_FACT }
       writes.each do |name, assignments|
@@ -229,23 +238,99 @@ module Necropsy
         node.body.flat_map { |child| index_constants(child, nesting) }
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
-        class_record(child_namespace) if child_namespace
+        if child_namespace
+          data = class_record(child_namespace)
+          if node.is_a?(Prism::ClassNode) && (node.superclass || data[:superclass_candidates].empty?)
+            candidates = superclass_candidates(node, child_namespace, nesting)
+            data[:superclass_candidates] = candidates
+            @uncertain_constant_ancestry << child_namespace if node.superclass && candidates.empty?
+          end
+        end
         index_constants(node.body, [child_namespace, *nesting].compact.uniq)
       when Prism::ConstantWriteNode
         name = qualify_constant(node.name.to_s, nesting.first)
         class_record(name) if struct_or_data_definition?(node.value)
-        [[name, node.value, nesting]]
+        [[node, nesting]]
+      when Prism::ConstantPathWriteNode
+        [[node, nesting]]
+      when Prism::CallNode
+        if nesting.first && %i[include prepend].include?(node.name) && (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
+          @uncertain_constant_ancestry << nesting.first
+        end
+        []
       else
         []
       end
     end
 
+    def constant_write_name(node, nesting)
+      return qualify_constant(node.name.to_s, nesting.first) if node.is_a?(Prism::ConstantWriteNode)
+      return node.target.name.to_s unless node.target.parent
+
+      prefix = constant_name(node.target.parent)
+      return unless prefix
+
+      owner = constant_namespace(constant_fact_for(prefix, nesting))
+      return unless class_data.key?(owner)
+
+      "#{owner}::#{node.target.name}"
+    end
+
     def constant_fact_for(name, nesting)
-      candidates = constant_candidates(name, nesting)
-      candidate = candidates.find { |key| constant_facts.key?(key) || class_data.key?(key) } || candidates.first
-      constant_facts.fetch(candidate) do
-        ValueFact.new(kind: :class_object, values: [candidate], origin: :constant)
+      return constant_fact_from_candidates(name, constant_candidates(name, nesting)) unless name.include?('::')
+
+      head, *path = name.delete_prefix('::').split('::')
+      return UNKNOWN_CONSTANT_FACT unless head
+
+      candidates = name.start_with?('::') ? [head] : constant_candidates(head, nesting)
+      fact = constant_fact_from_candidates(head, candidates)
+      path.each do |segment|
+        owner = constant_namespace(fact)
+        return UNKNOWN_CONSTANT_FACT unless owner
+
+        fact = qualified_constant_fact(owner, segment)
       end
+      fact
+    end
+
+    def constant_fact_from_candidates(name, candidates)
+      return UNKNOWN_CONSTANT_FACT if @unresolved_constant_writes.include?(name)
+
+      fact_for_constant_key(known_constant_key(candidates) || candidates.first)
+    end
+
+    def known_constant_key(candidates)
+      candidates.find { |key| constant_facts.key?(key) || class_data.key?(key) }
+    end
+
+    def fact_for_constant_key(key)
+      constant_facts.fetch(key) { ValueFact.new(kind: :class_object, values: [key], origin: :constant) }
+    end
+
+    def constant_namespace(fact)
+      return unless fact.exact_class_object? && fact.values.one?
+
+      fact.values.first
+    end
+
+    def qualified_constant_fact(owner, name)
+      return UNKNOWN_CONSTANT_FACT if @unresolved_constant_writes.include?(name)
+
+      fallback = "#{owner}::#{name}"
+      seen = Set.new
+      while seen.add?(owner)
+        key = "#{owner}::#{name}"
+        return fact_for_constant_key(key) if constant_facts.key?(key) || class_data.key?(key)
+        return UNKNOWN_CONSTANT_FACT if @uncertain_constant_ancestry.include?(owner)
+
+        parent_key = known_constant_key(Array(class_data[owner]&.fetch(:superclass_candidates)))
+        break unless parent_key
+
+        owner = constant_namespace(fact_for_constant_key(parent_key))
+        return UNKNOWN_CONSTANT_FACT unless owner
+        break if owner == 'Object'
+      end
+      fact_for_constant_key(fallback)
     end
 
     def handled_call(receiver: true, arguments: true, block: false)
@@ -266,7 +351,7 @@ module Necropsy
     %i[
       classify_receiver literal_argument literal_name?
       symbol_arguments arguments keyword_value keyword_keys literal_value method_signature call_arguments
-      incomplete_arguments constant_name qualify_constant record_class_info implicit_superclass_candidates
+      incomplete_arguments constant_name qualify_constant record_class_info implicit_superclass_candidates superclass_candidates
       class_record class_infos resolve_candidate_groups resolve_candidate_group constant_candidates inherited_namespaces
     ].each do |method_name|
       define_method(method_name) do |*args, **kwargs|
