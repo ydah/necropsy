@@ -240,7 +240,12 @@ module Necropsy
           parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
           native = graph.core_collection_operation(site)
           unless native
-            return unless may_forward_iteration?(graph, graph.method_lookup(site))
+            # A custom operation can return, store or yield a deferred input without calling any methods.
+            site.metadata['collection_argument_source_ids']&.each_value do |source_id|
+              source = graph.unique_call_site(source_id)
+              queue << [source, :escaped] if source
+            end
+            return unless site.receiver_kind == :unknown || may_forward_iteration?(graph, graph.method_lookup(site))
 
             queue << [parent, :escaped] if parent
             return unless site.metadata.key?('collection_argument_sizes')
@@ -307,10 +312,12 @@ module Necropsy
           return if remaining <= 0
 
           sizes.each_with_index do |size, index|
-            break if size == false
+            break if native && size == false
 
             id = site.metadata.dig('collection_argument_source_ids', index.to_s)
             if id
+              next unless native
+
               source = graph.unique_call_site(id)
               queue << [source, state, remaining, arity] if source
             else

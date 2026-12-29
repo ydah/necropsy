@@ -140,6 +140,24 @@ RSpec.describe 'Collection iteration arguments' do
   end
 
   [
+    '[].compact.chain(Bag.new.map).first',
+    '[1].map { |i| i }.zip(Bag.new.map)',
+    '[].compact.chain(Bag.new).first',
+    'class Wrapper; def chain(arg) = arg; end; Wrapper.new.chain(Bag.new.map).first',
+    'class Wrapper; def zip(arg) = yield(arg); end; Wrapper.new.zip(Bag.new.map) { |it| it.first }',
+    'class Wrapper; def chain(arg) = @arg = arg; def read = @arg.first; end; w = Wrapper.new; w.chain(Bag.new.map); w.read'
+  ].each do |expression|
+    it "protects the argument when the implementation of #{expression} can pass it on" do
+      report = analyze(expression)
+      candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+
+      expect(candidates).not_to include('Bag#each')
+      expect(candidates).to include('Unrelated#each')
+      expect(runtime_methods(report)).not_to include('Bag#each')
+    end
+  end
+
+  [
     'class Enumerator::Chain; def first = super; end; [].chain(Bag.new.map).first',
     'class Enumerator; def first = to_a[0]; end; [].chain(Bag.new).first',
     'class Enumerator::Lazy; def first = force[0]; end; [].chain(Bag.new).lazy.first',
