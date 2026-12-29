@@ -212,6 +212,7 @@ module Necropsy
             deferred = RubyProtocols.deferred_enumerator?(site)
             if site.metadata.key?('collection_argument_sizes')
               consumed << [site, :consumed] unless deferred
+              consumed << [site, :setup] if deferred && site.message == 'zip'
               escapes = site.metadata['enumerator_escaped'] || site.metadata['enumerator_consumption_unknown'] ||
                         (deferred && !graph.core_collection_operation(site))
               escaped << [site, :escaped] if escapes
@@ -251,6 +252,8 @@ module Necropsy
           parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
           native = graph.core_collection_operation(site)
           unless native
+            return if state == :setup
+
             if site.metadata['possible_collection_receiver']
               if site.metadata.key?('collection_argument_sizes')
                 expanded[id].concat(implicit_sites(site, graph: graph))
@@ -272,9 +275,16 @@ module Necropsy
             return
           end
 
-          if site.metadata.key?('collection_argument_sizes')
+          if site.message == 'zip' && site.metadata.key?('collection_argument_sizes')
+            size = site.metadata['collection_receiver_size'] || parent&.metadata&.fetch('collection_receiver_size', nil)
+            append_zip_arguments(graph, queue, expanded[id], site, native, state, size&.zero?, limit)
+            return if state == :setup
+
+            expanded[id].concat(implicit_sites(activation_site(site, state), graph: graph)) unless native == 'Array'
+            return if size&.zero?
+          elsif site.metadata.key?('collection_argument_sizes')
             iteration = activation_site(site, state, arity)
-            input_state = collection_input_state(graph, expanded[id], iteration, native, parent, arity, state)
+            input_state = chain_input_state(graph, expanded[id], iteration, native, arity, state)
             return unless input_state
 
             if state != input_state
@@ -283,7 +293,7 @@ module Necropsy
               limit = Float::INFINITY
             end
 
-            expanded[id].concat(implicit_sites(iteration, graph: graph)) unless native == 'Array' && site.message == 'zip'
+            expanded[id].concat(implicit_sites(iteration, graph: graph))
             append_collection_arguments(graph, queue, expanded[id], iteration, state, native, limit, arity)
           elsif state == :consumed || !demands.key?(id)
             demands[id] = state
@@ -305,25 +315,184 @@ module Necropsy
           end
         end
 
-        def collection_input_state(graph, expanded, site, native, parent, arity, state)
-          if site.message == 'chain'
-            override = derived_protocol_site(site, 'each', :collection_result, index: 1)
-            lookup = graph.method_lookup(override)
-            if lookup.reason != 'core_enumerator'
-              expanded << override
-              return :escaped if may_forward_iteration?(graph, lookup)
+        def chain_input_state(graph, expanded, site, native, arity, state)
+          override = derived_protocol_site(site, 'each', :collection_result, index: 1)
+          lookup = graph.method_lookup(override)
+          if lookup.reason != 'core_enumerator'
+            expanded << override
+            return :escaped if may_forward_iteration?(graph, lookup)
 
-              return
-            end
-            return if arity.is_a?(Integer) && arity.positive? && %w[Array Hash].include?(native)
-
-            return state
+            return
           end
 
-          size = site.metadata['collection_receiver_size'] || parent&.metadata&.fetch('collection_receiver_size', nil)
-          return if size&.zero?
+          return if arity.is_a?(Integer) && arity.positive? && %w[Array Hash].include?(native)
 
-          state if native == 'Array' || !Array(site.metadata['collection_argument_sizes']).include?(false)
+          state
+        end
+
+        def append_zip_arguments(graph, queue, expanded, site, native, state, empty, limit)
+          array = native == 'Array'
+          lazy = native == 'Enumerator::Lazy' && RubyProtocols.deferred_enumerator?(site)
+          offset = site.metadata['dynamic_dispatch'] ? 1 : 0
+          fallback = nil
+          pending = []
+          guarded = state == :escaped
+          active_site = activation_site(site, state)
+          read = !lazy || (state != :setup && !empty)
+          site.metadata.fetch('collection_argument_sizes').each_with_index do |size, index|
+            argument = [:collection_argument, index + offset]
+            each = derived_protocol_site(active_site, 'each', argument, index: index + 2)
+            id = site.metadata.dig('collection_argument_source_ids', index.to_s)
+            source = id && graph.unique_call_site(id)
+            break if size == false && (!array || !empty)
+
+            if each.receiver_kind == :unknown && !source
+              guarded = true
+              fallback = :possible unless array
+              next
+            end
+
+            each_targets = zip_targets(graph, each)
+            conversion = if !array && fallback == :certain
+                           :iterable
+                         else
+                           zip_conversion(graph, expanded, site, argument, index, each, guarded || (!array && fallback == :possible))
+                         end
+            operand = [argument, index, each, each_targets, source]
+            if conversion == :array && (array || fallback.nil?)
+              pending << operand if lazy && read
+              next
+            end
+
+            if array && empty
+              guarded ||= conversion == :unknown
+              next
+            end
+
+            # Enumerable stops checking to_ary at the first iterable and wraps the remaining raw operands.
+            needs_check = array || lazy || fallback.nil?
+            available = if needs_check
+                          zip_iteration_availability(graph, expanded, site, argument, index, each, each_targets, array, source,
+                                                     guarded || conversion == :unknown || fallback == :possible)
+                        else
+                          :available
+                        end
+            break if available == :missing && conversion == :iterable
+
+            possible = guarded || conversion == :unknown || available != :available || fallback == :possible
+            guarded ||= possible
+            fallback = possible ? :possible : :certain unless array
+            next unless read
+
+            # A lazy fallback creates enumerators from the original arguments, including the converted prefix.
+            pending << operand
+            pending.each do |input|
+              zip_dispatch_iteration(graph, queue, expanded, site, *input, array, lazy, state, empty, possible, limit)
+            end
+            pending.clear
+          end
+        end
+
+        def zip_conversion(graph, expanded, site, argument, index, each, possible)
+          if each.receiver_kind == :instance
+            owners = each.metadata.fetch('receiver_candidates', [])
+            return :array if owners.any? && owners.all? { |owner| zip_array_type?(graph, owner) }
+          end
+          return :iterable if each.receiver_kind == :unknown
+
+          conversion = zip_callback(site, 'to_ary', argument, index, 0, possible: possible)
+          targets = zip_targets(graph, conversion)
+          converter = targets.select { |target| target.name == 'to_ary' }
+          custom = zip_availability_hooks(graph, expanded, site, argument, index, known: converter.any?, possible: possible)
+          expanded << conversion if converter.any? && !custom
+          expanded << conversion.with(metadata: conversion.metadata.merge('possible_iteration' => true)) if custom && targets.any?
+
+          return custom ? :unknown : :iterable if converter.empty?
+          return :unknown if custom
+
+          results = converter.map { |target| graph.method_signatures.dig(target.graph_id, 'conversion_result') }.uniq
+          return :array if results == ['array']
+          return :iterable if results == ['nil']
+
+          :unknown
+        end
+
+        def zip_array_type?(graph, owner)
+          parents = Set.new
+          while owner && parents.add?(owner)
+            return true if owner == 'Array'
+
+            owner = graph.class_info(owner)&.superclass
+          end
+          false
+        end
+
+        def zip_iteration_availability(graph, expanded, site, argument, index, each, each_targets, array, source, possible)
+          methods = each_targets.select { |target| target.name == 'each' && (array || target.visibility == :public) }
+          core = source || (each.receiver_kind == :instance && RubyProtocols::CORE_ENUMERABLE_RECEIVERS.include?(each.receiver_name))
+          if each.receiver_kind == :unknown
+            return source && graph.core_collection_operation(source) ? :available : :unknown
+          end
+
+          custom = zip_availability_hooks(graph, expanded, site, argument, index, known: core || methods.any?, possible: possible)
+          return :unknown if custom
+          return :available if core || methods.any?
+
+          :missing
+        end
+
+        def zip_availability_hooks(graph, expanded, site, argument, index, known:, possible:)
+          hook = zip_callback(site, 'respond_to?', argument, index, nil, possible: possible)
+          custom = zip_targets(graph, hook).any? { |target| target.name == 'respond_to?' }
+          expanded << hook if custom
+          return custom if known
+
+          missing = zip_callback(site, 'respond_to_missing?', argument, index, 2, possible: possible || custom)
+          responds_to_missing = zip_targets(graph, missing).any? { |target| target.name == 'respond_to_missing?' }
+          expanded << missing if responds_to_missing
+          custom || responds_to_missing
+        end
+
+        def zip_dispatch_iteration(graph, queue, expanded, site, argument, index, each, each_targets, source, array, lazy, state, empty, possible,
+                                   limit)
+          possible ||= state == :escaped
+          unless array || each.receiver_kind == :unknown
+            enum = zip_callback(site, 'to_enum', argument, index, lazy ? 0 : 1, possible: possible)
+            lookup = graph.method_lookup(enum)
+            targets = zip_targets(graph, enum, lookup).select { |target| target.name == 'to_enum' }
+            if targets.any?
+              expanded << enum
+              return unless may_forward_iteration?(graph, lookup)
+
+              possible = true
+            elsif lookup.rejected_targets.any? { |target| target.reason == 'arity_mismatch' }
+              return
+            end
+          end
+          return if empty
+
+          if source
+            queue << [source, possible ? :escaped : state, limit]
+          elsif each_targets.any?
+            metadata = each.metadata.merge('collection_argument' => true)
+            metadata.delete('implicit_private_dispatch') unless array
+            metadata['possible_iteration'] = true if possible
+            expanded << each.with(metadata: metadata)
+          end
+        end
+
+        def zip_callback(site, message, argument, index, arity, possible:)
+          callback = derived_protocol_site(site, message, argument, index: index + 2)
+          metadata = callback.metadata.merge('collection_argument' => true)
+          metadata['possible_iteration'] = true if possible
+          metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] } if arity
+          callback.with(metadata: metadata)
+        end
+
+        def zip_targets(graph, site, lookup = graph.method_lookup(site))
+          return [] if lookup.reason == 'constructor_result_unproven'
+
+          site.test ? lookup.targets : lookup.targets.reject(&:test)
         end
 
         def append_collection_arguments(graph, queue, expanded, site, state, native, limit, arity)
@@ -344,9 +513,8 @@ module Necropsy
             else
               each = derived_protocol_site(site, 'each', [:collection_argument, index + offset], index: index + 2)
               container = each.metadata['core_container']
-              if each.receiver_kind == :instance && (!container || (site.message == 'chain' && graph.class_info(each.receiver_name)))
-                expanded << collection_argument_dispatch(each, site, native)
-              end
+              instance = each.receiver_kind == :instance && (!container || (site.message == 'chain' && graph.class_info(each.receiver_name)))
+              expanded << collection_argument_dispatch(each, site, native) if instance || each.receiver_kind == :constant
             end
             remaining -= size if site.message == 'chain' && size
             break if remaining <= 0
@@ -461,13 +629,14 @@ module Necropsy
 
         def receiver_from_fact(fact)
           return [:unknown, nil, { 'receiver_candidates' => [] }] unless fact.is_a?(Hash)
-          return [:unknown, nil, { 'receiver_candidates' => [] }] unless fact['kind'].to_s == 'instance_types'
-          return [:unknown, nil, { 'receiver_candidates' => [] }] unless fact['exact'] == true
+
+          kind = { 'instance_types' => :instance, 'class_object' => :constant }[fact['kind'].to_s]
+          return [:unknown, nil, { 'receiver_candidates' => [] }] unless kind && fact['exact'] == true
 
           values = Array(fact['values']).map(&:to_s).reject(&:empty?).uniq.sort
           return [:unknown, nil, { 'receiver_candidates' => [] }] if values.empty?
 
-          [:instance, values.first, { 'receiver_candidates' => values, 'receiver_value_fact' => fact }]
+          [kind, values.first, { 'receiver_candidates' => values, 'receiver_value_fact' => fact }]
         end
 
         def enumerable_protocol?(site)

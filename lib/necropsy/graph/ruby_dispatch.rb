@@ -13,7 +13,7 @@ module Necropsy
     class RubyDispatch
       CORE_PARENTS = {
         'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject', 'Array' => 'Object', 'Hash' => 'Object',
-        'Enumerator' => 'Object', 'Enumerator::Chain' => 'Enumerator', 'Enumerator::Lazy' => 'Enumerator'
+        'Range' => 'Object', 'Enumerator' => 'Object', 'Enumerator::Chain' => 'Enumerator', 'Enumerator::Lazy' => 'Enumerator'
       }.freeze
       CORE_TABLES = %w[Class Module Object Kernel BasicObject].freeze
 
@@ -301,15 +301,22 @@ module Necropsy
         end
         return unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
-        if (container = RubyProtocols.core_container_owner(site))
+        if (container = RubyProtocols.core_container_owner(site) || inherited_array_zip_receiver(site))
           return if class_info(container) && unproven_constructor_receiver?(site, flow_receiver_types(site, :instance_types))
 
           entries = instance_lookup_entries(container)
-          entries = entries.take_while { |entry| entry.first != 'Enumerable' } if site.message == 'zip' && container == 'Array'
+          native = container
+          if site.message == 'zip'
+            before_enumerable = entries.take_while { |name, _| name != 'Enumerable' }
+            if before_enumerable.include?(['Array', '#'])
+              entries = before_enumerable
+              native = 'Array'
+            end
+          end
           return if graph.possibly_unavailable?(site, entries) || dynamic_ancestry_uncertain?(site, owners: [container])
           return if entries.any? { |name, separator| collection_definitions("#{name}#{separator}#{site.message}", site).any? }
 
-          return container
+          return native
         end
 
         lookup = method_lookup(site)
@@ -724,6 +731,16 @@ module Necropsy
         return lookup.targets if lookup.complete? || lookup.targets.any? || virtual_self_scope(site)
 
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
+      end
+
+      def inherited_array_zip_receiver(site)
+        return unless site.message == 'zip' && site.receiver_kind == :instance
+
+        owners = flow_receiver_types(site, :instance_types) || [resolved_receiver_owner(site)]
+        return unless owners.one?
+
+        owner = owners.first
+        owner if cached_lookup_chain(owner).take_while { |name| name != 'Enumerable' }.include?('Array')
       end
 
       def enumerator_receiver(site)
@@ -1306,7 +1323,7 @@ module Necropsy
 
         prepends = info ? info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
         includes = info ? info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
-        if %w[Array Hash Enumerator].include?(owner) && (owner == 'Enumerator' || class_info('Enumerable'))
+        if %w[Array Hash Range Enumerator].include?(owner) && (owner == 'Enumerator' || class_info('Enumerable'))
           includes.concat(method_lookup_chain('Enumerable', seen))
         end
         includes.concat(method_lookup_chain('Kernel', seen)) if owner == 'Object' && class_info('Kernel')

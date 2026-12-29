@@ -25,6 +25,8 @@ module Necropsy
       end
 
       def literal_owner(node, fact)
+        return 'Range' if literal_range(node)
+
         case node
         when Prism::ArrayNode then 'Array'
         when Prism::HashNode then 'Hash'
@@ -111,7 +113,7 @@ module Necropsy
           arguments = expand_splats(arguments, context.flow_result) if arguments.any?(Prism::SplatNode)
           facts = arguments.map do |argument|
             fact = context.flow_result&.fact_for(argument)
-            possible_instances(fact) || yield(argument, fact)
+            fact&.exact_class_object? ? fact.to_h : possible_instances(fact) || yield(argument, fact)
           end
           site.metadata['collection_argument_facts'] = facts if facts.any? && facts != site.metadata['argument_value_facts']
         end
@@ -140,7 +142,7 @@ module Necropsy
           possible = possible_instances(receiver_fact)
           site.metadata['possible_collection_receiver'] = possible if possible
           if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
-            size = literal_array_size(node.receiver)
+            size = literal_array_size(node.receiver) || literal_range_size(node.receiver)
             site.metadata['collection_receiver_size'] = size unless size.nil?
           end
           record_enumerator(node, context, site, receiver_fact)
@@ -214,6 +216,18 @@ module Necropsy
         return unless node.is_a?(Prism::ArrayNode) && !node.contains_splat?
 
         node.elements.size
+      end
+
+      def literal_range(node)
+        node = node.body.body.first if node.is_a?(Prism::ParenthesesNode) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
+        node if node.is_a?(Prism::RangeNode)
+      end
+
+      def literal_range_size(node)
+        range = literal_range(node)
+        return unless range&.left.is_a?(Prism::IntegerNode) && range.right.is_a?(Prism::IntegerNode)
+
+        [range.right.value - range.left.value + (range.exclude_end? ? 0 : 1), 0].max
       end
 
       def expand_splats(arguments, flow)

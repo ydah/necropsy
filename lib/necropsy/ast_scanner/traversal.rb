@@ -232,7 +232,13 @@ module Necropsy
         end
         @definition_macro_overrides[[context.relative_file, owner, node.name]] = { groups: [], direct: direct }
       end
-      method_signatures[definition.graph_id] = method_signature(node.parameters)
+      signature = method_signature(node.parameters)
+      if node.name == :to_ary && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
+        expression = node.body.body.first
+        signature['conversion_result'] = 'array' if expression.is_a?(Prism::ArrayNode)
+        signature['conversion_result'] = 'nil' if expression.is_a?(Prism::NilNode)
+      end
+      method_signatures[definition.graph_id] = signature
       record_module_function_copy(node, context, definition) if kind == :instance_method && context.module_function
       if %i[method_missing respond_to_missing?].include?(node.name)
         uncertainties[definition.graph_id] << "#{owner} defines #{node.name}"
