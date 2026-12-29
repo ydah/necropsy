@@ -10,8 +10,13 @@ module Necropsy
       end
 
       def classify_receiver(receiver, context)
-        return { kind: :implicit, name: context.owner, candidates: [context.owner].compact } unless receiver
-        return { kind: :self, name: context.owner, candidates: [context.owner].compact } if receiver.is_a?(Prism::SelfNode)
+        if !receiver || receiver.is_a?(Prism::SelfNode)
+          if %i[constant instance].include?(context.current_kind)
+            return { kind: context.current_kind, name: context.owner, candidates: [context.owner], eval_self: true }
+          end
+
+          return { kind: receiver ? :self : :implicit, name: context.owner, candidates: [context.owner].compact }
+        end
 
         candidates = receiver_constant_candidates(receiver, context)
         return { kind: :constant, name: resolve_candidate_group(candidates), candidates: candidates } if candidates

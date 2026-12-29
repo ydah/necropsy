@@ -19,6 +19,7 @@ module Necropsy
       receiver_fact = context.flow_result&.fact_for(node.receiver)
       receiver = class_object_receiver(receiver_fact, node.name) || classify_receiver(node.receiver, context)
       metadata = { 'original_message' => message, 'receiver_candidates' => receiver[:candidates] }
+      metadata['implicit_private_dispatch'] = true if receiver[:eval_self] && node.name != :public_send
       metadata['receiver_value_fact'] = receiver[:value_fact] if receiver[:value_fact]
       if receiver_fact&.from_unbound_method?
         receiver = { kind: :instance, name: receiver_fact.summary['bound'] ? 'Method' : 'UnboundMethod' }
@@ -283,19 +284,6 @@ module Necropsy
 
       receiver = classify_receiver(node.receiver, context)
       receiver.values_at(:name, :kind)
-    end
-
-    def definition_owner_for_call(node, context)
-      return context.owner unless node.receiver
-      return context.owner if node.receiver.is_a?(Prism::SelfNode)
-
-      classify_receiver(node.receiver, context)[:name]
-    end
-
-    def eval_owner(node, context)
-      return context.owner unless node.receiver
-
-      definition_owner_for_call(node, context)
     end
 
     def method_kind_and_separator(context)

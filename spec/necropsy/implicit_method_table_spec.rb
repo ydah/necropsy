@@ -11,6 +11,60 @@ RSpec.describe 'implicit and unknown method tables' do
     report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
   end
 
+  it 'dispatches eval and exec blocks on their receivers and restores the enclosing instance' do
+    source = <<~RUBY
+      class Caller
+        def self.run = new.perform
+        def perform
+          [Caller.class_eval { helper }, Caller.instance_eval { self.second },
+           Item.new.instance_exec { third }, helper]
+        end
+        def helper = :instance
+        def second = :unused
+        def third = :unused
+        class << self
+          private
+          def helper = :class
+          def second = :singleton
+        end
+      end
+      class Item
+        private
+        def third = :item
+      end
+    RUBY
+
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run).to eq(%i[class singleton item instance])
+    report = analyze(source)
+    expect(findings(report)).to eq('Caller#second' => :unreachable, 'Caller#third' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'uses the eval receiver in parameter defaults but the new instance in method bodies' do
+    source = <<~RUBY
+      class Caller
+        def self.run
+          Item.module_exec do |value = default|
+            def read = value_from_instance
+          end
+          Item.new.read
+        end
+        def self.default = :unused
+      end
+      class Item
+        def self.default = :initialized
+        def self.value_from_instance = :unused
+        def value_from_instance = :item
+      end
+    RUBY
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run).to eq(:item)
+    expect(findings(analyze(source))).to eq('Caller.default' => :unreachable, 'Item.value_from_instance' => :unreachable)
+  end
+
   it 'keeps different instance and singleton tables separate through a branch' do
     source = <<~RUBY
       class First

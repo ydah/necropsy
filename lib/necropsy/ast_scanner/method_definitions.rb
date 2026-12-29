@@ -187,7 +187,8 @@ module Necropsy
       return false unless %i[class_eval class_exec module_eval module_exec instance_eval instance_exec eval].include?(node.name)
 
       block = node.block
-      owner = eval_owner(node, context)
+      receiver = classify_receiver(node.receiver, context)
+      owner = receiver[:name]
       unless block.is_a?(Prism::BlockNode) && owner && node.name != :eval
         details = unresolved_body_details(block, context, :dynamic_eval, nil)
         record_semantic_blocker(
@@ -206,10 +207,12 @@ module Necropsy
       block_context = context.dup
       block_context.namespace = owner
       block_context.owner = owner
+      block_context.current_kind = receiver[:kind] if %i[constant instance].include?(receiver[:kind])
       block_context.singleton_scope = %i[instance_eval instance_exec].include?(node.name)
       block_context.visibility = :public
       block_context.module_function = false
       block_context.static_ancestry = false
+      visit_default_parameters(block.parameters.parameters, block_context) if block.parameters.is_a?(Prism::BlockParametersNode)
       visit(block.body, block_context)
       handled_call
     end
