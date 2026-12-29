@@ -197,6 +197,25 @@ RSpec.describe 'dispatch after undefining a method' do
     expect(graph.method_lookup(site).targets.map(&:symbol_id)).to include('Host#method_missing')
   end
 
+  it 'retains an unknown owner only for the method table and name being changed' do
+    report = analyze(<<~RUBY)
+      class Host
+        include Enumerable
+        def method_missing(*) = :changed
+      end
+      class Other
+        def method_missing(*) = :unchanged
+      end
+      def self.disable(klass) = klass.undef_method(:map)
+      disable(Host)
+      Host.new.map
+      Other.new == 1
+    RUBY
+
+    expect(runtime_methods(report)).to include('Host#method_missing')
+    expect(runtime_methods(report)).not_to include('Other#method_missing')
+  end
+
   it 'applies a test-only undefinition to a production caller only in the test domain' do
     report = analyze(<<~RUBY, test: 'Host.undef_method :map; App.run')
       class Host

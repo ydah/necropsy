@@ -17,19 +17,11 @@ module Necropsy
     end
 
     def possibly_unavailable?(site, entries, message: site.message)
-      @method_changes[message]&.any? do |blocker|
-        next unless site.test || blocker.caller_domain == :runtime
-        next if blocker.kind == :visibility_activation && block_given? && !yield
+      changes = @method_changes[message]
+      return false unless changes
+      return true if changed_method_table?(changes[:removed], entries, site.test)
 
-        owners = Array(blocker.metadata['owner_scope'])
-        kind = blocker.metadata['receiver_kind']
-        entries.any? do |owner, separator|
-          next false if kind == 'constant' && separator != '.'
-          next false if kind == 'instance' && separator != '#'
-
-          owners.empty? || owners.include?(owner)
-        end
-      end
+      changed_method_table?(changes[:visibility], entries, site.test) && (!block_given? || yield)
     end
 
     def add_blocker(blocker)
@@ -86,6 +78,7 @@ module Necropsy
 
     def initialize_blocker_indexes
       @method_changes = {}
+      @test_method_changes = Set.new
       @blocker_keys = Set.new
       @blocker_keys_by_object = {}.compare_by_identity
       @dispatch_blocker_scopes = {}
@@ -139,8 +132,35 @@ module Necropsy
       end
     end
 
+    def index_method_change(blocker)
+      runtime = blocker.caller_domain == :runtime
+      @test_method_changes << blocker.message unless runtime
+      changes = (@method_changes[blocker.message] ||= {})
+      kind = blocker.kind == :visibility_activation ? :visibility : :removed
+      tables = (changes[kind] ||= {})
+      owners = Array(blocker.metadata['owner_scope'])
+      owners = [nil] if owners.empty?
+      receiver = blocker.metadata['receiver_kind']
+      %w[# .].each do |separator|
+        next if separator == '#' && receiver == 'constant'
+        next if separator == '.' && receiver == 'instance'
+
+        scope = (tables[separator] ||= {})
+        owners.each { |owner| scope[owner] ||= runtime }
+      end
+    end
+
+    def changed_method_table?(tables, entries, test)
+      return false unless tables
+
+      entries.any? do |owner, separator|
+        scope = tables[separator]
+        scope && (scope[owner] || scope[nil] || (test && (scope.key?(owner) || scope.key?(nil))))
+      end
+    end
+
     def index_blocker(blocker)
-      (@method_changes[blocker.message] ||= []) << blocker if method_change?(blocker)
+      index_method_change(blocker) if method_change?(blocker)
       index_dispatch_blocker(blocker) if DISPATCH_BLOCKER_KINDS.include?(blocker.kind)
       kind = blocker.scope_kind.to_sym
       match = blocker_scope_match(blocker)
