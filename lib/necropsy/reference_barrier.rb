@@ -3,6 +3,7 @@
 module Necropsy
   class ReferenceBarrier
     MAX_FILE_BYTES = 1_048_576
+    MAX_TEMPLATE_CHUNK_BYTES = MAX_FILE_BYTES
     MAX_STREAM_FILE_BYTES = 16_777_216
     MAX_TOTAL_SCAN_BYTES = 67_108_864
     MAX_TOTAL_MATCHES = 10_000
@@ -124,13 +125,7 @@ module Necropsy
 
       @bytes_scanned += bytes.bytesize
       @files_scanned += 1
-      original_lines = source.lines
-      searchable_source(source, relative).each_line.with_index(1) do |line, line_number|
-        break if time_budget_exceeded?
-
-        scan_line(relative, line, line_number, display_line: original_lines.fetch(line_number - 1, line))
-        break if @match_budget_exceeded
-      end
+      scan_source(source, relative)
       record_time_budget(relative) if @time_budget_exceeded
       record_match_budget(relative) if @match_budget_exceeded
     rescue SystemCallError => e
@@ -154,15 +149,53 @@ module Necropsy
       @files_scanned += 1
       @files_streamed += 1
       File.open(path, 'r:UTF-8') do |io|
-        io.each_line.with_index(1) do |line, line_number|
-          break if time_budget_exceeded?
+        if erb_template?(relative)
+          scan_large_template(io, relative)
+        else
+          io.each_line.with_index(1) do |line, line_number|
+            break if time_budget_exceeded?
 
-          scan_line(relative, searchable_source(line, relative), line_number, display_line: line)
-          break if @match_budget_exceeded
+            scan_line(relative, searchable_source(line, relative), line_number, display_line: line)
+            break if @match_budget_exceeded
+          end
         end
       end
       record_time_budget(relative) if @time_budget_exceeded
       record_match_budget(relative) if @match_budget_exceeded
+    end
+
+    def scan_source(source, relative, first_line: 1)
+      original_lines = source.each_line
+      searchable_source(source, relative).each_line.with_index(first_line) do |line, line_number|
+        break if time_budget_exceeded?
+
+        scan_line(relative, line, line_number, display_line: original_lines.next)
+        break if @match_budget_exceeded
+      end
+    end
+
+    def scan_large_template(io, relative)
+      source = +''
+      first_line = 1
+      tag_open = false
+      io.each_line.with_index(1) do |line, line_number|
+        break if time_budget_exceeded?
+        next if source.empty? && !line.include?('<%')
+        return skip(relative, :oversized) if source.bytesize + line.bytesize > MAX_TEMPLATE_CHUNK_BYTES
+
+        first_line = line_number if source.empty?
+        source << line
+        tag_open = EmbeddedRuby.tag_open?(line, continuing: tag_open)
+        next if tag_open
+
+        scan_source(source, relative, first_line: first_line)
+        break if @match_budget_exceeded || @time_budget_exceeded
+
+        source.clear
+      end
+      return if source.empty? || @match_budget_exceeded || @time_budget_exceeded
+
+      scan_source(source, relative, first_line: first_line)
     end
 
     def generated_path?(relative)
@@ -189,12 +222,15 @@ module Necropsy
     end
 
     def searchable_source(source, file)
-      without_block_comments = source.gsub(%r{<%#.*?%>|<!--.*?-->|/\*.*?\*/}m) do |comment|
+      return EmbeddedRuby.extract(source) if erb_template?(file)
+
+      source.gsub(%r{<%#.*?%>|<!--.*?-->|/\*.*?\*/}m) do |comment|
         comment.gsub(/[^\n]/, ' ')
       end
-      return without_block_comments unless File.extname(file).downcase == '.erb'
+    end
 
-      EmbeddedRuby.extract(without_block_comments)
+    def erb_template?(file)
+      File.extname(file).downcase == '.erb'
     end
 
     def scan_line(file, line, line_number, display_line: line)
@@ -278,7 +314,7 @@ module Necropsy
     end
 
     def structured_reference?(line, token, file)
-      return true if File.extname(file).downcase == '.erb' && line.include?('<%')
+      return true if erb_template?(file)
 
       keys = REFERENCE_DSL_KEYS.join('|')
       line.match?(/(?:\A|[,{\s])(?:#{keys})\s*[:=]\s*#{Regexp.escape(token)}(?![A-Za-z0-9_])/i)

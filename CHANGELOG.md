@@ -4,6 +4,8 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Recognize calls in adjacent and multiline ERB tags, including Ruby executed
+  inside HTML comments. Keep escaped tags and ERB comments out of the results.
 - Keep private methods out of removal candidates when caller discovery is
   incomplete or a template or configuration file references them. Search
   runtime files before test fixtures and handle empty reference files.
@@ -14,8 +16,8 @@ All notable changes to Necropsy are documented in this file.
   in local variables when Ruby code selects from a known set of names.
 - Keep ambiguous public `respond_to?` targets out of removal candidates and
   respect the visibility flag when resolving non-public methods.
-- Speed up evidence serialization and index call sites once per `--self-check`
-  run. Evidence identifiers and report formats stay the same.
+- Reduce allocations when computing definition IDs and serializing evidence.
+  Index call sites once per `--self-check` run. Identifiers stay the same.
 - Continue the internal analysis-boundary refactor after the 0.4.0 release;
   behavior and report contracts remain compatible.
 

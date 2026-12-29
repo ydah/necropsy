@@ -16,4 +16,20 @@ RSpec.describe Necropsy::EmbeddedRuby do
     expect(extracted.lines[2]).to include('visible_call')
     expect(described_class.call_names(source)).to contain_exactly('visible_call', 'object', 'perform!')
   end
+
+  it 'keeps adjacent tags as separate statements' do
+    source = '<%if ready?%><%=title%><%==subtitle%><%end%>'
+
+    expect(described_class.call_names(source)).to contain_exactly('ready?', 'title', 'subtitle')
+  end
+
+  it 'ignores escaped tags and ERB comments containing tag openers' do
+    source = <<~ERB
+      <%%= escaped_call %>
+      <%# <%= commented_call %>
+      <%- visible_call -%>
+    ERB
+
+    expect(described_class.call_names(source)).to contain_exactly('visible_call')
+  end
 end

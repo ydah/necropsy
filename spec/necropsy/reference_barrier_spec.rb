@@ -124,6 +124,79 @@ RSpec.describe Necropsy::ReferenceBarrier do
     end
   end
 
+  it 'matches common names in adjacent ERB tags and Ruby inside HTML comments' do
+    files = {
+      'lib/erb_target.rb' => <<~RUBY,
+        class ErbTarget
+          def show; end
+          def update; end
+          def html_comment_only; end
+        end
+      RUBY
+      'views/example.erb' => '<!-- html_comment_only <%=show%><%=update%> -->'
+    }
+    config = { cache: { enabled: false }, paths: { analyze: ['lib/**'], reference: ['**/*'] } }
+
+    with_project(files: files, config: config) do |root|
+      findings = Necropsy::Runner.new(root: root).analyze.findings.to_h { |finding| [finding.node.name, finding] }
+
+      %w[show update].each do |name|
+        expect(findings.fetch(name)).to have_attributes(classification: :blocked)
+        expect(findings.fetch(name).blockers.first.metadata).to include(
+          'file' => 'views/example.erb', 'line' => 1, 'snippet' => files.fetch('views/example.erb'),
+          'match_kind' => 'structured_reference'
+        )
+      end
+      expect(findings.fetch('html_comment_only')).to have_attributes(classification: :unreachable)
+    end
+  end
+
+  it 'finds multiline ERB calls and skips comments when streaming large templates' do
+    stub_const('Necropsy::ReferenceBarrier::MAX_FILE_BYTES', 16)
+    template = <<~ERB
+      #{"<p>irrelevant markup</p>\n" * 10}<%=
+        streamed_call
+      %>
+      <%#
+        commented_call
+      %>
+    ERB
+    files = {
+      'lib/stream_target.rb' => 'class StreamTarget; def streamed_call; end; def commented_call; end; end',
+      'views/streamed.erb' => template
+    }
+    config = { cache: { enabled: false }, paths: { analyze: ['lib/**'], reference: ['**/*'] } }
+
+    with_project(files: files, config: config) do |root|
+      report = Necropsy::Runner.new(root: root).analyze
+      findings = report.findings.to_h { |finding| [finding.node.name, finding] }
+
+      expect(findings.fetch('streamed_call')).to have_attributes(classification: :blocked)
+      expect(findings.fetch('streamed_call').blockers.first.metadata).to include(
+        'file' => 'views/streamed.erb', 'line' => 12, 'snippet' => 'streamed_call'
+      )
+      expect(findings.fetch('commented_call')).to have_attributes(classification: :unreachable)
+      expect(report.diagnostics.dig('non_ruby_reference_barrier', 'files_streamed')).to eq(1)
+    end
+  end
+
+  it 'fails closed when a streamed ERB tag exceeds the buffer limit' do
+    stub_const('Necropsy::ReferenceBarrier::MAX_FILE_BYTES', 128)
+    stub_const('Necropsy::ReferenceBarrier::MAX_TEMPLATE_CHUNK_BYTES', 128)
+    files = {
+      'lib/stream_target.rb' => 'class StreamTarget; def streamed_call; end; end',
+      'views/streamed.erb' => "<%=\n#{'  # padding' * 12}\n  streamed_call\n%>"
+    }
+    config = { cache: { enabled: false }, paths: { analyze: ['lib/**'], reference: ['**/*'] } }
+
+    with_project(files: files, config: config) do |root|
+      report = Necropsy::Runner.new(root: root).analyze
+
+      expect(report.analysis_health).to have_attributes(status: :degraded)
+      expect(report.diagnostics.dig('non_ruby_reference_barrier', 'skipped_counts')).to include('oversized' => 1)
+    end
+  end
+
   it 'ignores comments and Ruby references but blocks conclusions when generated references are skipped' do
     files = {
       'lib/ignored_target.rb' => <<~RUBY,

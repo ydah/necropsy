@@ -4,7 +4,7 @@ require 'prism'
 
 module Necropsy
   module EmbeddedRuby
-    TAG_PATTERN = /<%(?![%#])[-=]?(.*?)-?%>/m
+    TAG_PATTERN = /<%(={1,2}|-|\#|%)?(.*?)[-=]?%>/m
 
     module_function
 
@@ -14,11 +14,17 @@ module Necropsy
       source.to_enum(:scan, TAG_PATTERN).each do
         match = Regexp.last_match
         output << blank(source[cursor...match.begin(0)])
-        output << strip_ruby_comments(match[1])
+        kind, code = match.captures
+        output << (%w[# %].include?(kind) ? blank(code) : "#{strip_ruby_comments(code)};")
         cursor = match.end(0)
       end
       output << blank(source[cursor..])
       output
+    end
+
+    def tag_open?(line, continuing:)
+      line.scan(/<%|%>/) { |delimiter| continuing = delimiter == '<%' }
+      continuing
     end
 
     def call_names(source)
@@ -36,19 +42,19 @@ module Necropsy
     end
 
     def blank(source)
-      source.to_s.gsub(/[^\n]/, ' ')
+      source.tr("^\n", ' ')
     end
     private_class_method :blank
 
     def strip_ruby_comments(source)
-      bytes = source.bytes
-      Prism.parse(source).comments.each do |comment|
+      return source unless source.include?('#') || source.include?('=begin')
+
+      output = source.b
+      Prism.parse(source).comments.reverse_each do |comment|
         location = comment.location
-        (location.start_offset...location.end_offset).each do |offset|
-          bytes[offset] = 32 unless bytes[offset] == 10
-        end
+        output.bytesplice(location.start_offset, location.end_offset - location.start_offset, blank(location.slice.b))
       end
-      bytes.pack('C*').force_encoding(source.encoding)
+      output.force_encoding(source.encoding)
     end
     private_class_method :strip_ruby_comments
   end
