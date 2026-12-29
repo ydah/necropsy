@@ -514,7 +514,7 @@ module Necropsy
     attr_reader :project, :files, :state, :definition_emitter, :call_site_emitter, :ruby_semantics, :dsl_rules
 
     %i[
-      handle_module_relation handle_rails_callback handle_graphql_field handle_generated_rails_methods handle_attr_macro
+      handle_module_relation handle_rails_callback handle_graphql_field handle_generated_methods handle_attr_macro
       handle_delegate handle_forwardable
     ].each do |method_name|
       define_method(method_name) do |*args, **kwargs|

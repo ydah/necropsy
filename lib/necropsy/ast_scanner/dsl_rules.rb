@@ -235,7 +235,36 @@ module Necropsy
         )
       end
 
-      def handle_generated_rails_methods(node, context)
+      def handle_node_pattern(node, context)
+        return false unless context.owner && !context.singleton_scope && context.current_caller_id == context.root_id
+        return false unless node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+
+        args = arguments(node)
+        return false unless args.length == 2 || (args.length == 3 && args.last.is_a?(Prism::KeywordHashNode))
+        return false if args[1].is_a?(Prism::KeywordHashNode)
+        return false unless node_pattern_owner?(context.owner)
+
+        name = literal_argument(node, index: 0)
+        if name && !name.empty? && name.valid_encoding?
+          add_generated_methods(context, [name], node, defined_via: node.name)
+        else
+          record_semantic_blocker(
+            :dynamic_generated_methods, node, context, "#{node.name} has a runtime-computed method name",
+            suggested_action: :make_method_name_literal
+          )
+        end
+        handled_call
+      end
+
+      def node_pattern_owner?(owner)
+        convention_ancestors(owner).intersect?(%w[RuboCop::Cop::Base RuboCop::Cop::Cop]) ||
+          class_record(owner)[:extends].any? do |names|
+            names.intersect?(%w[RuboCop::NodePattern::Macros RuboCop::AST::NodePattern::Macros])
+          end
+      end
+
+      def handle_generated_methods(node, context)
+        return handle_node_pattern(node, context) if %i[def_node_matcher def_node_search].include?(node.name)
         return false unless RAILS_GENERATED_METHOD_MACROS.include?(node.name)
         return false unless context.owner && !context.test && rails_framework_enabled?
 
@@ -411,7 +440,7 @@ module Necropsy
         project.rails_enabled?
       end
 
-      def add_generated_methods(context, names, source_node, kind: nil)
+      def add_generated_methods(context, names, source_node, kind: nil, defined_via: :"rails_#{source_node.name}")
         names.uniq.map do |name|
           generated_kind, separator = if kind
                                         [kind, kind == :singleton_method ? '.' : '#']
@@ -423,7 +452,7 @@ module Necropsy
             kind: generated_kind,
             source_node: source_node,
             context: context,
-            defined_via: :"rails_#{source_node.name}",
+            defined_via: defined_via,
             owner: context.owner,
             name: name,
             visibility: :public
