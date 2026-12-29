@@ -1,6 +1,22 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::ReferenceBarrier do
+  it 'counts empty files and continues looking for references' do
+    files = {
+      'lib/target.rb' => 'class Target; def send_digest; end; end',
+      'config/empty.txt' => '',
+      'config/jobs.yml' => "handler: send_digest\n"
+    }
+
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.findings).to include(have_attributes(classification: :blocked))
+      expect(report.diagnostics.fetch('non_ruby_reference_barrier')).to include(
+        'files_scanned' => 2, 'matches' => 1, 'bytes_scanned' => files.fetch('config/jobs.yml').bytesize
+      )
+    end
+  end
+
   it 'blocks candidate definitions referenced by ERB, YAML, GraphQL, and scheduler text' do
     files = {
       'lib/barrier_target.rb' => <<~RUBY,
@@ -11,6 +27,8 @@ RSpec.describe Necropsy::ReferenceBarrier do
           def perform_cleanup; end
           def cli_dispatch; end
           def truly_dead; end
+
+          private :widget_title
         end
       RUBY
       'app/views/widgets/index.html.erb' => '<%= widget_title %>',
@@ -179,7 +197,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
   it 'fails closed when the aggregate reference scan byte budget is exhausted' do
     stub_const('Necropsy::ReferenceBarrier::MAX_TOTAL_SCAN_BYTES', 8)
     files = {
-      'lib/budget_target.rb' => 'class BudgetTarget; def hidden_reference; end; end',
+      'lib/budget_target.rb' => 'class BudgetTarget; private; def hidden_reference; end; end',
       'config/reference.txt' => "hidden_reference\n"
     }
     config = { cache: { enabled: false }, paths: { analyze: ['lib/**'], reference: ['**/*'] } }
@@ -191,6 +209,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
       expect(finding).to have_attributes(classification: :blocked)
       expect(report.analysis_health).to have_attributes(status: :degraded)
       expect(report.analysis_health.reasons).to include(include('code' => 'reference_scan_incomplete'))
+      expect(finding.blockers).to include(have_attributes(kind: :reference_scan_incomplete))
       expect(report.diagnostics.dig('non_ruby_reference_barrier', 'skipped_counts')).to include('scan_budget' => 1)
     end
   end
@@ -233,12 +252,81 @@ RSpec.describe Necropsy::ReferenceBarrier do
     end
   end
 
+  it 'retains runtime evidence when test fixtures could fill the per-definition match limit' do
+    files = {
+      'lib/target.rb' => 'class Target; def shared_reference; end; end',
+      'spec/fixtures/references.txt' => "shared_reference\n" * described_class::MAX_MATCHES_PER_DEFINITION,
+      'templates/reference.txt' => "shared_reference\n"
+    }
+    config = { cache: { enabled: false } }
+
+    with_project(files: files, config: config) do |root|
+      finding = Necropsy::Runner.new(root: root).analyze.findings.find do |candidate|
+        candidate.node.name == 'shared_reference'
+      end
+
+      expect(finding).to have_attributes(classification: :blocked)
+      expect(finding.blockers.map(&:metadata)).to include(include('file' => 'templates/reference.txt'))
+    end
+  end
+
+  it 'searches runtime evidence before test fixtures can exhaust the total match budget' do
+    stub_const('Necropsy::ReferenceBarrier::MAX_TOTAL_MATCHES', 1)
+    files = {
+      'lib/target.rb' => 'class Target; def fixture_reference; end; def runtime_reference; end; end',
+      'spec/fixtures/references.txt' => "fixture_reference\nfixture_reference\n",
+      'templates/reference.txt' => "runtime_reference\n"
+    }
+    config = { cache: { enabled: false } }
+
+    with_project(files: files, config: config) do |root|
+      report = Necropsy::Runner.new(root: root).analyze
+      findings = report.findings.to_h { |finding| [finding.node.name, finding] }
+
+      expect(findings.fetch('runtime_reference')).to have_attributes(classification: :blocked)
+      expect(findings.fetch('fixture_reference')).to have_attributes(classification: :unreachable)
+      expect(report.analysis_health).to have_attributes(status: :complete)
+      expect(report.diagnostics.dig('non_ruby_reference_barrier', 'skipped_counts')).to include('match_budget' => 1)
+    end
+  end
+
+  it 'searches runtime evidence before the scan deadline can expire in test fixtures' do
+    now = 0.0
+    allow(described_class).to receive(:new).and_wrap_original do |constructor, **options|
+      constructor.call(**options, monotonic_clock: -> { now })
+    end
+    files = {
+      'lib/target.rb' => 'class Target; def runtime_reference; end; end',
+      'spec/fixtures/references.txt' => "fixture_reference\n",
+      'templates/reference.txt' => "runtime_reference\n"
+    }
+
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      allow(File).to receive(:binread).and_call_original
+      fixture = File.join(root, 'spec/fixtures/references.txt')
+      allow(File).to receive(:binread).with(fixture, described_class::MAX_FILE_BYTES + 1)
+                                      .and_wrap_original do |read, *args|
+        now = described_class::MAX_SCAN_SECONDS + 1
+        read.call(*args)
+      end
+
+      report = Necropsy::Runner.new(root: root).analyze
+      finding = report.findings.find { |candidate| candidate.node.name == 'runtime_reference' }
+
+      expect(finding).to have_attributes(classification: :blocked)
+      expect(report.analysis_health).to have_attributes(status: :complete)
+      expect(report.diagnostics.dig('non_ruby_reference_barrier', 'time_budget_exceeded')).to be(true)
+    end
+  end
+
   it 'keeps tool metadata and test-only text references out of runtime blockers' do
     files = {
       'lib/domain_target.rb' => <<~RUBY,
         class DomainTarget
           def labeled_dead; end
           def fixture_only; end
+
+          private :fixture_only
         end
       RUBY
       'gold.yml' => <<~YAML,
@@ -260,7 +348,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
 
       expect(findings.fetch('labeled_dead')).to have_attributes(classification: :unreachable)
       expect(findings.fetch('fixture_only')).to have_attributes(classification: :unreachable)
-      expect(report.graph.blockers).to include(
+      expect(report.graph.matching_blockers(findings.fetch('fixture_only').node, caller_domain: :test)).to include(
         have_attributes(kind: :unparsed_external_reference, caller_domain: :test)
       )
       expect(report.diagnostics.dig('non_ruby_reference_barrier', 'skipped_counts')).to include(

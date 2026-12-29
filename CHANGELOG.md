@@ -4,6 +4,9 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Keep private methods out of removal candidates when caller discovery is
+  incomplete or a template or configuration file references them. Search
+  runtime files before test fixtures and handle empty reference files.
 - Add `analyze --profile` to show phase timings and include performance
   diagnostics in JSON, YAML and NDJSON. Correct the dispatch cache counters
   and exclude memory sampling overhead from phase timings.

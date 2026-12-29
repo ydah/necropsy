@@ -46,7 +46,8 @@ module Necropsy
       @scan_deadline = monotonic_time + MAX_SCAN_SECONDS
       files = project.non_ruby_reference_files
       unless candidates.empty?
-        files.each do |file|
+        runtime_files, test_files = files.partition { |file| !project.test_file?(file) }
+        (runtime_files + test_files).each do |file|
           if time_budget_exceeded?
             record_time_budget(project.relative_path(file))
           elsif @match_budget_exceeded
@@ -113,7 +114,7 @@ module Necropsy
       return skip(relative, :scan_budget) if @bytes_scanned + size > MAX_TOTAL_SCAN_BYTES
       return scan_large_file(path, relative, size) if size > MAX_FILE_BYTES
 
-      bytes = File.binread(path, MAX_FILE_BYTES + 1)
+      bytes = File.binread(path, MAX_FILE_BYTES + 1) || +''
       return skip(relative, :oversized) if bytes.bytesize > MAX_FILE_BYTES
       return skip(relative, :binary) if bytes.include?("\0")
 

@@ -96,9 +96,13 @@ RSpec.describe 'analysis, reference, and report source scopes' do
         class ReferenceTarget
           def called_outside; end
           def unknown_outside; end
+
+          private
+
+          def private_outside; end
         end
       RUBY
-      'app/excluded_caller.rb' => 'ReferenceTarget.new.called_outside'
+      'app/excluded_caller.rb' => 'ReferenceTarget.new.called_outside; ReferenceTarget.new.send(:private_outside)'
     }
     config = {
       cache: { enabled: false },
@@ -111,11 +115,24 @@ RSpec.describe 'analysis, reference, and report source scopes' do
         %r{paths.reference excludes Ruby files.*app/excluded_caller.rb}m
       ).to_stderr
 
-      expect(report.findings.map(&:classification)).to all(eq(:blocked))
-      expect(report.findings.flat_map(&:blockers)).to include(
-        have_attributes(kind: :reference_scope_incomplete, scope_kind: :global)
-      )
-      expect(report.findings.map(&:confidence)).to all(eq(:low))
+      scope_blocker = have_attributes(kind: :reference_scope_incomplete, scope_kind: :global)
+      expect(report.findings.map { |finding| finding.node.name }).to include('private_outside')
+      expect(report.findings).to all(have_attributes(classification: :blocked, confidence: :low, blockers: include(scope_blocker)))
+    end
+  end
+
+  it 'blocks private candidates when runtime source discovery skips a symlink' do
+    files = { 'lib/target.rb' => 'class Target; private; def hidden; end; end' }
+    config = { cache: { enabled: false } }
+
+    with_project(files: files, config: config) do |root|
+      File.symlink(File.join(root, 'lib/target.rb'), File.join(root, 'skipped_source.rb'))
+
+      report = Necropsy::Runner.new(root: root).analyze
+      finding = report.findings.find { |candidate| candidate.node.name == 'hidden' }
+
+      expect(finding).to have_attributes(classification: :blocked)
+      expect(finding.blockers).to include(have_attributes(kind: :source_discovery_incomplete))
     end
   end
 end
