@@ -170,6 +170,53 @@ RSpec.describe 'Enumerable result consumption' do
     expect(iterations(report).map { |site| site.metadata['implicit_from'] }).to contain_exactly('map', 'reject')
   end
 
+  it 'keeps the later value of a local captured by a deferred block' do
+    report = analyze(<<~RUBY)
+      class Other
+        def first = work
+        def work = 1
+      end
+      iterator = Bag.new.map
+      task = -> { iterator.first }
+      iterator = Other.new
+      task.call
+    RUBY
+
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+      .not_to include('Other#first', 'Other#work')
+  end
+
+  %w[extend singleton_class.include singleton_class.prepend].each do |change|
+    it "keeps reader overrides added via #{change} on an iterator alias" do
+      report = analyze(<<~RUBY)
+        module Custom
+          def first = work
+          def work = 1
+        end
+        iterator = Bag.new.map
+        copy = iterator
+        copy.#{change}(Custom)
+        iterator.first
+      RUBY
+
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+        .not_to include('Custom#first', 'Custom#work')
+    end
+  end
+
+  it 'keeps the reader on a reopened Enumerable and its helpers' do
+    report = analyze(<<~RUBY)
+      module Enumerable
+        def first = work
+        def work = 42
+      end
+      Bag.new.select.first
+    RUBY
+
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Enumerable#first').graph_id)
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Enumerable#work').graph_id)
+  end
+
   it 'binds a module function reader to the producer in the same copied body' do
     report = analyze(<<~RUBY)
       class Other

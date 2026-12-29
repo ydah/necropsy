@@ -63,7 +63,11 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
-      record_enumerator(node, context.flow_result, site, receiver_fact) if ENUMERATOR_READS.include?(message)
+      if ENUMERATOR_READS.include?(message)
+        record_enumerator(node, context.flow_result, site, receiver_fact)
+      elsif receiver_fact&.origin == 'call_result' && %w[extend singleton_class define_singleton_method instance_eval instance_exec].include?(message)
+        (@open_enumerators ||= {}.compare_by_identity)[receiver_fact] = true
+      end
       site
     end
 
@@ -79,7 +83,8 @@ module Necropsy
       return unless enumerator_reader?(site, node)
 
       if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode)
-        (@enumerator_reads ||= []) << [receiver, site]
+        captured = node.receiver.is_a?(Prism::LocalVariableReadNode) && node.receiver.depth.positive?
+        (@enumerator_reads ||= []) << [receiver, site, captured]
       elsif !deferred && !receiver_fact && receiver.is_a?(Prism::LocalVariableReadNode) && flow&.issues&.include?('step_budget')
         (@unresolved_enumerator_reads ||= {}.compare_by_identity)[flow] = true
       end
@@ -99,11 +104,11 @@ module Necropsy
           source.metadata['enumerator_consumption_unknown'] = true if @unresolved_enumerator_reads[flow]
         end
       end
-      @enumerator_reads&.each do |fact, reader|
+      @enumerator_reads&.each do |fact, reader, captured|
         source, previous = @enumerator_sources&.[](fact)
         next unless source
 
-        reader.metadata['receiver_call_site_id'] = source.call_site_id
+        reader.metadata['receiver_call_site_id'] = source.call_site_id unless captured || @open_enumerators&.[](fact)
         next if RubyProtocols.deferred_enumerator?(reader)
 
         while source && !source.metadata['enumerator_consumed']
@@ -111,7 +116,7 @@ module Necropsy
           source, previous = @enumerator_sources[previous]
         end
       end
-      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = nil
+      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = nil
     end
 
     def finite_message_names(node, context)
