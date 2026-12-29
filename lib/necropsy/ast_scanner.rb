@@ -271,7 +271,6 @@ module Necropsy
         return
       when Prism::AliasMethodNode
         mark_const_get_override(nil, nesting) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
-        return
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
         if child_namespace

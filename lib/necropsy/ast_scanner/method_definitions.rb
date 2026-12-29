@@ -287,10 +287,6 @@ module Necropsy
       return false unless node.name == :alias_method
       return false unless arguments(node).size == 2
 
-      new_name = literal_argument(node, index: 0)
-      old_name = literal_argument(node, index: 1)
-      return false unless new_name && old_name
-
       receivers = method_table_receivers(node, context)
       return false unless receivers.one? && receivers.first[:name]
 
@@ -299,6 +295,13 @@ module Necropsy
       target.owner = receiver[:name]
       target.singleton_scope = receiver[:kind] == :constant
       target.visibility = :public if target.owner != context.owner || target.singleton_scope != context.singleton_scope
+      new_name = literal_argument(node, index: 0)
+      old_name = literal_argument(node, index: 1)
+      unless new_name && old_name
+        record_dynamic_alias_target(target, node, old_name)
+        return false
+      end
+
       record_alias_method(target, node, new_name, old_name)
       call_sites << build_call_site(node, context) if node.receiver
       handled_call
@@ -346,9 +349,32 @@ module Necropsy
     def visit_alias_method_node(node, context)
       return visit_children(node, context) unless context.owner
 
-      new_name = node.new_name.unescaped.to_s
-      old_name = node.old_name.unescaped.to_s
-      record_alias_method(context, node, new_name, old_name)
+      names = [node.new_name, node.old_name]
+      return visit_children(node, context) unless names.all? { |name| literal_name?(name) || name.is_a?(Prism::InterpolatedSymbolNode) }
+
+      new_name, old_name = names.map { |name| name.unescaped.to_s if literal_name?(name) }
+      return record_alias_method(context, node, new_name, old_name) if new_name && old_name
+
+      record_dynamic_alias_target(context, node, old_name)
+      visit_children(node, context)
+    end
+
+    def record_dynamic_alias_target(context, node, old_name)
+      record_semantic_blocker(
+        :dynamic_dispatch, node, context, 'An alias name is computed at runtime',
+        receiver_kind: context.singleton_scope ? :constant : :instance,
+        suggested_action: :make_method_name_literal,
+        details: { 'message' => old_name, 'unbound_reference' => context.singleton_scope ? 'singleton_class' : 'instance' }
+      )
+      return unless context.singleton_scope && (old_name.nil? || old_name == 'new')
+      return if physical_alias_source(context, node, 'new', :singleton_method, constructor: true)
+
+      record_semantic_blocker(
+        :dynamic_dispatch, node, context, 'A runtime-computed alias may invoke the initializer through Class#new',
+        receiver_kind: :instance,
+        suggested_action: :make_method_name_literal,
+        details: { 'message' => 'initialize', 'unbound_reference' => 'instance', 'method_table_self' => 'singleton_method' }
+      )
     end
 
     def record_alias_method(context, source_node, new_name, old_name)
