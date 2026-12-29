@@ -264,10 +264,11 @@ module Necropsy
         return
       when Prism::DefNode
         mark_const_get_override(node.receiver, nesting) if node.name == :const_get
-        @dynamic_const_get_override ||= installs_const_get?(node.body) if node.body&.slice&.include?('const_get')
+        index_nested_constant_changes(node)
         return
       when Prism::SingletonClassNode
         mark_const_get_override(node.expression, nesting)
+        index_nested_constant_changes(node)
         return
       when Prism::AliasMethodNode
         mark_const_get_override(nil, nesting) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
@@ -295,6 +296,7 @@ module Necropsy
       when Prism::ConstantPathAndWriteNode, Prism::ConstantPathOrWriteNode, Prism::ConstantPathOperatorWriteNode
         writes << [node.target, nil, nesting]
       when Prism::CallNode
+        record_constant_mutation(node)
         case node.name
         when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
           mark_const_get_override(node.receiver, nesting)
@@ -344,15 +346,40 @@ module Necropsy
       end
     end
 
-    def installs_const_get?(node)
-      case node
-      when Prism::DefNode
-        return true if node.name == :const_get
-      when Prism::CallNode
-        return true if %i[define_singleton_method alias_method define_method].include?(node.name) && literal_argument(node, index: 0) == 'const_get'
-      end
+    def record_constant_mutation(node)
+      if DYNAMIC_SENDS.include?(node.name)
+        return unless %w[const_set remove_const].include?(literal_argument(node, index: 0))
 
-      node.compact_child_nodes.any? { |child| installs_const_get?(child) }
+        name = literal_argument(node, index: 1)
+      elsif %i[const_set remove_const].include?(node.name)
+        name = literal_argument(node, index: 0)
+      else
+        return
+      end
+      if name
+        @unresolved_constant_writes << name
+      else
+        @dynamic_const_get_override = true
+      end
+    end
+
+    def index_nested_constant_changes(node)
+      source = node.slice
+      return unless source.include?('const_') || source.include?('remove_const')
+
+      pending = node.compact_child_nodes
+      until pending.empty?
+        child = pending.pop
+        if child.is_a?(Prism::CallNode)
+          record_constant_mutation(child)
+          if %i[define_singleton_method alias_method define_method].include?(child.name) && literal_argument(child, index: 0) == 'const_get'
+            @dynamic_const_get_override = true
+          end
+        elsif child.is_a?(Prism::DefNode) && child.name == :const_get
+          @dynamic_const_get_override = true
+        end
+        pending.concat(child.compact_child_nodes)
+      end
     end
 
     def builtin_const_get?(owner)

@@ -86,6 +86,28 @@ RSpec.describe 'Constructors selected by const_get' do
     expect(constructors('Jobs.const_get(:Worker).new', definitions)).to be_empty
   end
 
+  it 'does not trust constants replaced by reflective writes in a class body or a method' do
+    definitions = <<~RUBY
+      class Replacement; end
+      module Jobs
+        class Worker; end
+        class Other; end
+      end
+    RUBY
+    lookup = 'Jobs.const_get(:Worker).new'
+    changes = <<~RUBY
+      module Jobs
+        remove_const(:Worker)
+        const_set(:Worker, Replacement)
+      end
+    RUBY
+    expect(constructors(lookup, definitions + changes)).to be_empty
+    expect(constructors("Jobs.const_set('Worker', Replacement); #{lookup}", definitions)).to be_empty
+    expect(constructors("Jobs.send(:const_set, :Worker, Replacement); #{lookup}", definitions)).to be_empty
+    expect(constructors("Jobs.const_set(name, Replacement); #{lookup}", definitions)).to be_empty
+    expect(constructors('Jobs.const_get(:Other).new', definitions + changes)).to eq([['Jobs::Other']])
+  end
+
   it 'does not infer the built-in result from an overridden method or a dynamic ancestor' do
     definitions = <<~RUBY
       class Worker; end
