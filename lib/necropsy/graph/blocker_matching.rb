@@ -16,11 +16,26 @@ module Necropsy
       @blockers.dup
     end
 
+    def possibly_undefined?(site, entries)
+      @undefinitions[site.message]&.any? do |blocker|
+        next unless site.test || blocker.caller_domain == :runtime
+
+        owners = Array(blocker.metadata['owner_scope'])
+        kind = blocker.metadata['receiver_kind']
+        entries.any? do |owner, separator|
+          next false if kind == 'constant' && separator != '.'
+          next false if kind == 'instance' && separator != '#'
+
+          owners.empty? || owners.include?(owner)
+        end
+      end
+    end
+
     def add_blocker(blocker)
       blocker, key = canonical_blocker(blocker)
       return blocker unless @blocker_keys.add?(key)
 
-      reset_dispatch if blocker.kind == :dynamic_ancestry
+      reset_dispatch if %i[dynamic_ancestry undef_method].include?(blocker.kind)
       @blockers << blocker
       @blocker_keys_by_object[blocker] = key
       index_blocker(blocker)
@@ -69,6 +84,7 @@ module Necropsy
     end
 
     def initialize_blocker_indexes
+      @undefinitions = {}
       @blocker_keys = Set.new
       @blocker_keys_by_object = {}.compare_by_identity
       @dispatch_blocker_scopes = {}
@@ -90,9 +106,8 @@ module Necropsy
         @blocker_keys.delete(key) if key
       end
       @blockers = retained
-      previous_ancestry = @dispatch_blocker_scopes[:dynamic_ancestry]
       rebuild_blocker_indexes(validate_retained: validate_retained)
-      reset_dispatch if previous_ancestry != @dispatch_blocker_scopes[:dynamic_ancestry]
+      reset_dispatch if removed.any? { |blocker| %i[dynamic_ancestry undef_method].include?(blocker.kind) }
     end
 
     def rebuild_blocker_indexes(validate_retained: true)
@@ -117,6 +132,7 @@ module Necropsy
     end
 
     def index_blocker(blocker)
+      (@undefinitions[blocker.message] ||= []) << blocker if blocker.kind == :undef_method
       index_dispatch_blocker(blocker) if DISPATCH_BLOCKER_KINDS.include?(blocker.kind)
       kind = blocker.scope_kind.to_sym
       match = blocker_scope_match(blocker)

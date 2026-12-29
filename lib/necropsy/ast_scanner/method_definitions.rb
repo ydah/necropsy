@@ -461,16 +461,22 @@ module Necropsy
     def handle_method_removal(node, context)
       return false unless %i[remove_method undef_method].include?(node.name)
 
-      owners = method_table_receivers(node, context).filter_map { |receiver| receiver[:name] }.uniq
+      tables = method_table_receivers(node, context)
+      owners = tables.filter_map { |receiver| receiver[:name] }.uniq
       call_sites << build_call_site(node, context) if node.receiver || owners.empty?
-      args = arguments(node)
+      kinds = tables.map { |receiver| receiver[:singleton_class] ? :constant : receiver[:kind] }.uniq
+      record_method_removal(node, context, node.name, arguments(node), owners, kinds.one? ? kinds.first : nil)
+      handled_call(block: true)
+    end
+
+    def record_method_removal(node, context, operation, args, owners, kind)
       names = args.filter_map { |argument| literal_value(argument) if literal_name?(argument) }
       if names.empty? || names.size != args.size
         record_semantic_blocker(
           :dynamic_method_removal,
           node,
           context,
-          "#{node.name} target is not statically bounded",
+          "#{operation} target is not statically bounded",
           suggested_action: :make_method_name_literal,
           force_global: true
         )
@@ -479,13 +485,13 @@ module Necropsy
       receiver = owners.empty? ? 'An unresolved receiver' : owners.join(', ')
       names.each do |name|
         record_semantic_blocker(
-          node.name, node, context,
-          "#{receiver} calls #{node.name} for #{name} with uncertain activation order",
+          operation, node, context,
+          "#{receiver} calls #{operation} for #{name} with uncertain activation order",
           suggested_action: :review_method_activation,
+          receiver_kind: kind,
           scope_owner: nil, details: { 'message' => name, 'owner_scope' => owners }
         )
       end
-      handled_call(block: true)
     end
 
     def visit_alias_method_node(node, context)

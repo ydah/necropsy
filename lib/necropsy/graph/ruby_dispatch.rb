@@ -873,15 +873,20 @@ module Necropsy
       def ordered_method_lookup(site, entries, reason:, completeness_entries: [], force_partial: false)
         entries = Array(entries)
         targets = nil
+        if graph.possibly_undefined?(site, entries)
+          alternative = method_missing_lookup(site, entries, reason, completeness_entries, true, undefined: true)
+        end
         protocol = RubyProtocols.owner(site.message)
         target_index = entries.index do |owner, separator|
           targets = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
-          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site)
+          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site) && !alternative
             return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
           end
 
           targets.any?
         end
+        return incomplete_method_lookup(Array(targets) | alternative.targets, entries, 'possible_undef_method') if alternative
+
         unless target_index
           if %w[== != ===].include?(site.message) && !dynamic_ancestry_uncertain?(site) &&
              entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
@@ -916,13 +921,14 @@ module Necropsy
         )
       end
 
-      def method_missing_lookup(site, entries, reason, completeness_entries, force_partial)
-        return if site.unbound_reference? || site.synthetic_initialize?
+      def method_missing_lookup(site, entries, reason, completeness_entries, force_partial, undefined: false)
+        return if site.unbound_reference? || (site.synthetic_initialize? && !undefined)
 
         missing_index = entries.index do |owner, separator|
           definitions_for("#{owner}#{separator}method_missing").any?
         end
         return unless missing_index
+        return if !undefined && site.message == 'new' && entries.any? { |name, sep| sep == '.' && class_info(name)&.kind == :class }
 
         entry = entries.fetch(missing_index)
         targets = definitions_for("#{entry.first}#{entry.last}method_missing")
@@ -1162,6 +1168,7 @@ module Necropsy
         return false if node.visibility != :public && site.public_only_reference?
         return false if singleton_on_instance?(site, node)
         return true unless node.kind == :instance_method
+        return true if node.name == 'method_missing' && site.message != node.name
 
         caller = nodes[site.caller_id]
         caller_owner = caller&.owner

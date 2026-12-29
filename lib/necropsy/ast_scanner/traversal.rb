@@ -48,6 +48,10 @@ module Necropsy
         visit_call(node, context)
       when Prism::AliasMethodNode
         visit_alias_method_node(node, context)
+      when Prism::UndefNode
+        kind = context.singleton_scope ? :constant : :instance
+        record_method_removal(node, context, :undef_method, node.names, Array(context.owner), kind)
+        visit_children(node, context)
       when Prism::SuperNode, Prism::ForwardingSuperNode
         visit_super(node, context)
       when Prism::SingletonClassNode
