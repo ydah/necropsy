@@ -5,15 +5,20 @@ All notable changes to Necropsy are documented in this file.
 ## Unreleased
 
 - Follow Ruby inheritance and mixin callbacks, including `Class.new(self)`.
-  Keep test-only mixins out of production method lookup.
+  Track test-only mixins through shared callers while keeping production
+  lookup independent of test setup.
+- Resolve calls in `class_eval` and `instance_exec` blocks on their bound
+  receiver. Keep method removals visible when the receiver is unknown.
 - Resolve `super` through namespace aliases and Ruby's core ancestors.
   Use the implicit method's own arguments for comparisons, string conversion
   and reflection hooks.
 - Track string-named module functions, `attr` declarations and qualified
   `Struct` and `Data` assignments. Skip phantom readers for `attr_writer`
   and treat the name and options of a `Struct` separately from its members.
-- Reduce repeated work when registering entry points, hashing grouped
-  declarations and copying module function calls.
+- Handle custom accessor macros and singleton-class declarations. Track
+  calls to overridden `Data.define` and `Struct.new` factories.
+- Reduce repeated work when indexing definitions, registering entry points,
+  hashing grouped declarations and copying module function calls.
 - Follow RuboCop callbacks, lifecycle hooks and predicates called from
   `def_node_matcher` and `def_node_search` patterns.
 - Resolve fixed paths relative to `__dir__` in `require`, `require_relative`
@@ -23,8 +28,8 @@ All notable changes to Necropsy are documented in this file.
 - Reduce repeated work in graph resolution, canonicalization and definition
   lookup. Record the running engine version in live benchmark results.
 - Preview a removal with a unified diff that supports `git apply --check`.
-  Reject stale definitions, shared lines and invalid Ruby before running
-  the verification command.
+  Recheck constant aliases across files and reject stale definitions,
+  shared lines and invalid Ruby before running the verification command.
 - Show observed executions without a known path in `why` and handle live
   definitions in human-readable `explain` output.
 - Track names captured by `define_method` and `define_singleton_method` in

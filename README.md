@@ -187,7 +187,10 @@ git apply --check tmp/removal.patch
 ```
 
 `patch` and `verify` check the reported definition against the current source
-and parse the result of the proposed deletion. They accept standalone
+and parse the result of the proposed deletion. For `def Target.run` and
+`class << Target`, they also recheck the constants that identify `Target`.
+Changing an alias in another file can invalidate the report even when the
+method body is unchanged. The commands accept standalone
 `def` statements, including inline visibility modifiers, and literal
 `define_method` or `define_singleton_method` blocks. If multiple definitions
 share the source lines, review the edit manually. Rerun analysis if the
@@ -298,11 +301,16 @@ It also follows the hooks on each known module passed to a mixin operation.
 | `prepend Feature` | `prepend_features`, `prepended` |
 | `extend Feature` | `extend_object`, `extended` |
 
-These calls keep their original caller. For example, a hook reached only
-through a test can appear as `test_only_reachable`. A test that prepends a
-fake implementation leaves the production lookup order unchanged. Ruby can
-also compute ancestors at runtime. Check the reported blockers before
-removing code that depends on dynamic mixins.
+These calls keep their original caller. A hook reached only through a
+test can appear as `test_only_reachable`. If a test prepends a fake
+implementation, Necropsy follows it even when the call goes through
+production code. The test graph keeps both paths because tests can run
+before and after the prepend. Production lookup still uses the original
+method table.
+
+An override such as `def self.include(*) = super(Feature)` installs
+`Feature` when called. Conditional mixins can change the lookup order at
+runtime. Check the reported blockers before removing methods on those paths.
 
 ### RuboCop extensions
 
