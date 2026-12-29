@@ -8,6 +8,19 @@ module Necropsy
       @definition_macro_overrides[[context.relative_file, owner, name]]
     end
 
+    def index_singleton_accessors(node, receiver, nesting, file)
+      case node
+      when Prism::StatementsNode, Prism::BeginNode
+        node.compact_child_nodes.each { |child| index_singleton_accessors(child, receiver, nesting, file) }
+      when Prism::CallNode
+        return unless VISIBILITY_MACROS.include?(node.name)
+
+        arguments(node).each { |child| index_singleton_accessors(child, receiver, nesting, file) }
+      when Prism::DefNode
+        index_accessor_override(node, receiver, nesting, file) if !node.receiver && ATTR_MACROS.include?(node.name)
+      end
+    end
+
     def index_accessor_override(node, receiver, nesting, file)
       owner = if !receiver || receiver.is_a?(Prism::SelfNode)
                 nesting.first

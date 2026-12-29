@@ -144,6 +144,26 @@ RSpec.describe 'Ruby accessor declarations' do
     end
   end
 
+  it 'tracks private accessor overrides inside singleton-class statements' do
+    source = <<~RUBY
+      class Host
+        class << self
+          begin
+            private def attr_reader(name) = register(name)
+          end
+          def register(name) = name
+        end
+        attr_reader :token
+      end
+      Host.instance_methods(false)
+    RUBY
+    expect(Module.new.module_eval(source)).to be_empty
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      expect(definitions(scan_project(root))).to eq([['Host.attr_reader', :private], ['Host.register', :public]])
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
   it 'follows a forwarding wrapper and respects declarations before the override' do
     source = <<~RUBY
       class Host

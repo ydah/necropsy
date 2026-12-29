@@ -293,13 +293,7 @@ module Necropsy
         index_nested_constant_changes(node)
         return
       when Prism::SingletonClassNode
-        if node.body.is_a?(Prism::StatementsNode)
-          node.body.body.each do |child|
-            next unless child.is_a?(Prism::DefNode) && !child.receiver && ATTR_MACROS.include?(child.name)
-
-            index_accessor_override(child, node.expression, nesting, file)
-          end
-        end
+        index_singleton_accessors(node.body, node.expression, nesting, file)
         mark_const_get_override(node.expression, nesting)
         index_nested_constant_changes(node)
         return
