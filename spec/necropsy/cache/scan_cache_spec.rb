@@ -244,6 +244,18 @@ RSpec.describe Necropsy::Cache::ScanCache do
     end
   end
 
+  it 'discards malformed test ancestry before it can reach dispatch' do
+    with_project(files: { 'lib/sample.rb' => 'class Sample; end' }) do |root|
+      first = scan_project(root)
+      path = File.join(root, '.necropsy_cache/scan.json')
+      payload = JSON.parse(File.read(path))
+      payload.fetch('scan_result').fetch('class_infos').first['test_relations'] = { 'includes' => 'Bad' }
+      File.write(path, JSON.generate(payload))
+
+      expect(scan_project(root)).to eq(first)
+    end
+  end
+
   it 'falls back to a fresh scan when a legacy cache version is present' do
     with_project(files: { 'app/sample.rb' => 'class LegacyCache; def run = helper; def helper; end; end' }) do |root|
       project = project_for(root)

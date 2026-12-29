@@ -218,7 +218,8 @@ module Necropsy
     :extends,
     :singleton_includes,
     :singleton_prepends,
-    :dynamic
+    :dynamic,
+    :test_relations
   ) do
     class << self
       alias_method :data_new, :new
@@ -246,13 +247,23 @@ module Necropsy
     end
 
     def initialize(id:, kind:, file:, line:, superclass:, superclass_candidates:, includes:, prepends:, extends:,
-                   dynamic:, singleton_includes: [], singleton_prepends: [])
+                   dynamic:, singleton_includes: [], singleton_prepends: [], test_relations: nil)
       singleton_includes = extends if singleton_includes.empty? && !extends.empty?
       super
     end
 
+    def for_test
+      return self unless test_relations
+
+      with(
+        includes: test_relations.fetch('includes', includes), prepends: test_relations.fetch('prepends', prepends),
+        extends: test_relations.fetch('extends', extends), singleton_includes: test_relations.fetch('singleton_includes', singleton_includes),
+        singleton_prepends: test_relations.fetch('singleton_prepends', singleton_prepends), test_relations: nil
+      )
+    end
+
     def to_h
-      {
+      data = {
         'id' => id,
         'kind' => kind.to_s,
         'file' => file,
@@ -266,6 +277,8 @@ module Necropsy
         'singleton_prepends' => singleton_prepends,
         'dynamic' => dynamic
       }
+      data['test_relations'] = test_relations if test_relations
+      data
     end
   end
 

@@ -116,6 +116,41 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'keeps test-only mixins in test dispatch across cache reads' do
+    files = {
+      'bin/run.rb' => <<~RUBY,
+        module Fake
+          def run = :test
+          def injected = :test
+          def hook = :test
+        end
+        class Host
+          def run = real
+          def real = :runtime
+        end
+        Host.new.run
+      RUBY
+      'spec/example_spec.rb' => <<~RUBY
+        Host.prepend Fake
+        Host.extend Fake
+        Host.new.run
+        Host.hook
+      RUBY
+    }
+    with_project(files: files, config: { cache: { enabled: true } }) do |root|
+      2.times do
+        report = Necropsy.analyze(root: root)
+        graph = report.graph
+        calls = graph.call_sites.select { |site| site.message == 'run' }
+        targets = calls.to_h { |site| [site.test, graph.method_lookup(site).targets.map(&:symbol_id)] }
+        expect(targets).to eq(false => ['Host#run'], true => ['Fake#run'])
+        expect(report.reachability.runtime_alive).to include(graph.nodes.fetch('Host#run').graph_id, graph.nodes.fetch('Host#real').graph_id)
+        expect(findings(report)).to include('Fake#run' => :test_only_reachable, 'Fake#hook' => :test_only_reachable)
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
+    end
+  end
+
   it 'uses lexical constant aliases before unrelated top-level names' do
     report = analyze(
       'bin/run.rb' => 'module App; Parent = Actual; Feature = Support; class Job < Parent; include Feature; end; class Child < Job; end; end',

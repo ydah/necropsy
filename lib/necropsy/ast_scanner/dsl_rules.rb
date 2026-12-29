@@ -67,8 +67,10 @@ module Necropsy
 
         data = class_record(owner)
         if context.owner && node.name == :extend && arguments(node).any?(Prism::SelfNode)
-          data[:extends] << [context.owner]
-          data[:singleton_includes] << [context.owner]
+          group = [context.owner]
+          data[:extends] << group
+          data[:singleton_includes] << group
+          (data[:test_module_relations] ||= {}.compare_by_identity)[group] = true if context.test
         end
 
         dynamic_arguments = arguments(node).reject do |argument|

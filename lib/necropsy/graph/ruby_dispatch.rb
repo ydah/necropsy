@@ -14,8 +14,9 @@ module Necropsy
 
       attr_reader :graph, :resolution_cache_hits, :resolution_cache_misses
 
-      def initialize(graph)
+      def initialize(graph, test: false)
         @graph = graph
+        @test_class_infos = graph.class_infos.transform_values(&:for_test) if test
         @resolution_cache_hits = 0
         @resolution_cache_misses = 0
         reset!
@@ -45,7 +46,7 @@ module Necropsy
       end
 
       def class_infos
-        graph.class_infos
+        @test_class_infos || graph.class_infos
       end
 
       def method_signatures

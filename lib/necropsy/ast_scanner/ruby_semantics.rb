@@ -218,14 +218,24 @@ module Necropsy
             line: data[:line],
             superclass: resolve_candidate_group(superclass_candidates),
             superclass_candidates: superclass_candidates,
-            includes: resolve_candidate_groups(data.fetch(:includes)),
-            prepends: resolve_candidate_groups(data.fetch(:prepends)),
-            extends: resolve_candidate_groups(data.fetch(:extends)),
-            singleton_includes: resolve_candidate_groups(data.fetch(:singleton_includes)),
-            singleton_prepends: resolve_candidate_groups(data.fetch(:singleton_prepends)),
-            dynamic: data.fetch(:dynamic)
+            dynamic: data.fetch(:dynamic),
+            **module_relations(data)
           )
         end
+      end
+
+      def module_relations(data)
+        test_groups = data[:test_module_relations]
+        relations = {}
+        %i[includes prepends extends singleton_includes singleton_prepends].each do |key|
+          groups = data.fetch(key)
+          if test_groups && groups.any? { |group| test_groups.key?(group) }
+            (relations[:test_relations] ||= {})[key.to_s] = resolve_candidate_groups(groups)
+            groups = groups.reject { |group| test_groups.key?(group) }
+          end
+          relations[key] = resolve_candidate_groups(groups)
+        end
+        relations
       end
 
       def resolve_candidate_groups(groups)

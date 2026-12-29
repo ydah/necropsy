@@ -91,6 +91,7 @@ module Necropsy
       @resolution_ledger = Graph::ResolutionLedger.new(self)
       @duplicate_blockers_initialized = false
       scan_result.nodes.each { |node| add_node(node) }
+      @test_dispatch = Graph::RubyDispatch.new(self, test: true) if @class_infos.each_value.any?(&:test_relations)
       register_duplicate_definition_blockers
       @duplicate_blockers_initialized = true
       register_incomplete_source_blockers
@@ -103,7 +104,7 @@ module Necropsy
       existing = nodes.exact(node.graph_id)
       return existing if existing
 
-      @dispatch.reset!
+      reset_dispatch
       added = nodes.add(node)
       register_duplicate_definition_blocker(node.symbol_id) if @duplicate_blockers_initialized
       refresh_resolution_derived_state
@@ -260,8 +261,8 @@ module Necropsy
         'call_sites' => call_sites.length,
         'edges' => edge_count,
         'blockers' => blockers.length,
-        'resolution_cache_hits' => @dispatch.resolution_cache_hits,
-        'resolution_cache_misses' => @dispatch.resolution_cache_misses
+        'resolution_cache_hits' => @dispatch.resolution_cache_hits + @test_dispatch&.resolution_cache_hits.to_i,
+        'resolution_cache_misses' => @dispatch.resolution_cache_misses + @test_dispatch&.resolution_cache_misses.to_i
       }
     end
 
@@ -383,7 +384,7 @@ module Necropsy
     end
 
     def fallback_resolution?(site, resolved: nil)
-      @dispatch.fallback_resolution?(site, resolved: resolved)
+      dispatch_for(site).fallback_resolution?(site, resolved: resolved)
     end
 
     # Public CallGraph methods remain stable while dispatch state lives in a
@@ -413,7 +414,7 @@ module Necropsy
     end
 
     def uncertain_constructor_initializers(site)
-      @dispatch.uncertain_constructor_initializers(site)
+      dispatch_for(site).uncertain_constructor_initializers(site)
     end
 
     def ambiguous_fallback_candidates(message, domain: nil)
@@ -433,23 +434,23 @@ module Necropsy
     end
 
     def resolve_call_site(site, rta: false)
-      @dispatch.resolve_call_site(site, rta: rta)
+      dispatch_for(site).resolve_call_site(site, rta: rta)
     end
 
     def cha_method_lookup(site)
-      @dispatch.cha_method_lookup(site)
+      dispatch_for(site).cha_method_lookup(site)
     end
 
     def residual_scope_for(site)
-      @dispatch.residual_scope_for(site)
+      dispatch_for(site).residual_scope_for(site)
     end
 
     def method_lookup(site)
-      @dispatch.method_lookup(site)
+      dispatch_for(site).method_lookup(site)
     end
 
     def retain_rta_candidates(candidates, site)
-      @dispatch.retain_rta_candidates(candidates, site)
+      dispatch_for(site).retain_rta_candidates(candidates, site)
     end
 
     def to_h
@@ -477,6 +478,15 @@ module Necropsy
     end
 
     private
+
+    def dispatch_for(site)
+      @test_dispatch && site.test ? @test_dispatch : @dispatch
+    end
+
+    def reset_dispatch
+      @dispatch.reset!
+      @test_dispatch&.reset!
+    end
 
     attr_reader :evidence_ledger, :resolution_ledger
 
@@ -532,7 +542,7 @@ module Necropsy
         next unless resolution_ledger.register_call_site(site)
 
         @call_sites_by_message = nil
-        @dispatch.reset! if site.receiver_kind == :super && site.message == 'new'
+        reset_dispatch if site.receiver_kind == :super && site.message == 'new'
       end
     end
 

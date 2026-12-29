@@ -7,7 +7,7 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 40
+      VERSION = 41
 
       def initialize(project:)
         @project = project
@@ -195,6 +195,15 @@ module Necropsy
       end
 
       def deserialize_class_info(data)
+        test_relations = data['test_relations']
+        unless test_relations.nil?
+          raise ArgumentError, 'invalid test module relations' unless test_relations.is_a?(Hash)
+
+          test_relations.each_value do |names|
+            raise ArgumentError, 'invalid test module names' unless names.is_a?(Array) && names.all?(String)
+          end
+        end
+
         ClassInfo.new(
           id: data['id'],
           kind: data['kind'].to_sym,
@@ -207,6 +216,7 @@ module Necropsy
           extends: Array(data['extends']),
           singleton_includes: Array(data['singleton_includes']),
           singleton_prepends: Array(data['singleton_prepends']),
+          test_relations: test_relations,
           dynamic: data['dynamic']
         )
       end
