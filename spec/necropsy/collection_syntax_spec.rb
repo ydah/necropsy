@@ -25,8 +25,12 @@ RSpec.describe 'implicit iteration and conversion in Ruby syntax' do
   [
     'for x in Bag.new; x; end',
     'bag = Bag.new; for x in bag; x; end',
+    'bag = ARGV.empty? ? Bag.new : []; for x in bag; x; end',
+    'bag = ARGV.empty? ? Bag.new : []; [*bag]',
     'for x in Bag.new.map; x; end',
     'enum = Bag.new.map.with_index; for x in enum; x; end',
+    'for n in [].chain(Bag.new); n; end',
+    'enum = [].chain(Bag.new); [*enum]',
     'enum = Bag.new.lazy.map { |x| x }; for x in enum; x; end',
     '[*Bag.new]', '[*Bag.new.map]', 'enum = Bag.new.map; [*enum]',
     'def self.accept(*) = nil; accept(*Bag.new.map)', 'case 1; when *Bag.new then true; end'

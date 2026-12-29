@@ -20,10 +20,11 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil, const_get_lookup: nil)
+                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil)
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
+      @on_uncertain_join = on_uncertain_join
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -417,13 +418,13 @@ module Necropsy
       track_container(container, entries, entries.values.flat_map(&:values))
     end
 
-    def evaluate_callable(node)
+    def evaluate_callable(node, locals: nil)
       previous_returns = @return_facts
       previous_invalidations = @invalidated_facts
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
-      locals = node.locals.empty? ? @locals : @locals.except(*node.locals)
+      locals ||= node.locals.empty? ? @locals : @locals.except(*node.locals)
       value, = evaluate_branch(node.body, locals)
       value = return_fact(value)
       ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
@@ -578,14 +579,16 @@ module Necropsy
       writes = {}
       mutation_receivers = []
       ambiguous_mutation = false
+      local_assignments = false
       until pending.empty?
         node, depth, invoked = pending.pop
         consume_step!
         next if node.is_a?(Prism::LambdaNode) && !invoked
 
         depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
-        if LOCAL_WRITE.match?(node.type) && node.depth >= depth
-          writes[node.name] = true
+        if LOCAL_WRITE.match?(node.type)
+          writes[node.name] = true if node.depth >= depth
+          local_assignments = true if depth == 1 && node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           captures[node.name] = @locals[node.name]
           captured_results << node if captures[node.name]&.origin == 'call_result'
@@ -606,6 +609,8 @@ module Necropsy
         end
       end
 
+      # Local assignments are stable inside the block, but captured variables can change before it runs.
+      evaluate_callable(block, locals: {}) if local_assignments && block.is_a?(Prism::BlockNode)
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
         invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
@@ -714,16 +719,16 @@ module Necropsy
       if facts.any? { |fact| fact.kind == :unknown || !fact.exact }
         return ValueFact.new(kind: :singleton_class, exact: false, origin: :branch_join) if facts.all? { |fact| fact.kind == :singleton_class }
 
-        return ValueFact.unknown(:unknown_join)
+        return uncertain_join(:unknown_join, facts)
       end
 
-      return ValueFact.unknown(:mixed_join) unless kinds.one?
+      return uncertain_join(:mixed_join, facts) unless kinds.one?
 
       values = facts.flat_map(&:values).uniq.sort
       if values.length > MAX_ATOMS
         return ValueFact.new(kind: :singleton_class, exact: false, origin: :atom_budget) if kinds.first == :singleton_class
 
-        return ValueFact.unknown(:atom_budget)
+        return uncertain_join(:atom_budget, facts)
       end
 
       fact = ValueFact.new(
@@ -735,6 +740,12 @@ module Necropsy
         summary: joined_summary(facts)
       )
       mutable_kind?(fact.kind) ? track_joined_fact(fact, facts) : fact
+    end
+
+    def uncertain_join(reason, facts)
+      value = ValueFact.unknown(reason)
+      @on_uncertain_join&.call(value, facts)
+      value
     end
 
     def joined_summary(facts)

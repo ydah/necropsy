@@ -100,10 +100,13 @@ module Necropsy
       visit_children(node, nested_context)
     end
 
-    def record_syntax_call(operand, context, message, operation)
+    def record_syntax_call(operand, context, message, operation, fact = context.flow_result&.fact_for(operand))
       return if !operand || operand.is_a?(Prism::SplatNode)
 
-      fact = context.flow_result&.fact_for(operand)
+      if (alternatives = @collection_flow.alternatives(fact))
+        return alternatives.each { |input| record_syntax_call(operand, context, message, operation, input) }
+      end
+
       if fact&.exact_instance_types? || fact&.exact_class_object?
         owners = fact.values.select { |owner| class_data.key?(owner) }
         kind = fact.kind == :instance_types ? :instance : :constant

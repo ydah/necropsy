@@ -21,6 +21,35 @@ RSpec.describe 'Enumerable result consumption' do
     report.graph.call_sites.select { |site| site.message == 'each' && site.metadata['derived_via'] == 'rta_implicit' }
   end
 
+  [
+    'values = ARGV.empty? ? Bag.new.map : []; values.first',
+    'values = ARGV.empty? ? Bag.new.map : []; [*values]',
+    'values = ARGV.empty? ? Bag.new.map : []; for value in values; value; end',
+    'values = ARGV.empty? ? Bag.new.map : []; values.with_index.first',
+    'values = []; values = Bag.new.map if ARGV.empty?; values.first',
+    'values = ARGV.empty? ? Bag.new.map : []; consume(values)',
+    'def self.values = ARGV.empty? ? Bag.new.map : []; values.first',
+    '1.times { values = Bag.new.map; values.first }',
+    '1.times { values = Bag.new.map; [*values] }'
+  ].each do |expression|
+    it "retains a possible source for #{expression}" do
+      report = analyze(expression)
+      expect(report.findings.select(&:actionable?).map { |item| item.node.symbol_id }).not_to include('Bag#each')
+    end
+  end
+
+  [
+    'values = ARGV.empty? ? Bag.new.map : []; values.with_index',
+    'values = ARGV.empty? ? Bag.new.map : []; values = [1]; values.first',
+    '1.times { values = Bag.new.map; values = [1]; values.first }',
+    '1.times { values = Bag.new.map }; 2.times { values = [1]; values.first }'
+  ].each do |expression|
+    it "keeps an unused source eligible for #{expression}" do
+      report = analyze(expression)
+      expect(report.findings.select(&:actionable?).map { |item| item.node.symbol_id }).to include('Bag#each')
+    end
+  end
+
   {
     'Bag.new.map.to_a' => %w[map to_a none],
     'Bag.new.map.take(1)' => %w[map take none],

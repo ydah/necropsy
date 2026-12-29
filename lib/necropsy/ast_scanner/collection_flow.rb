@@ -40,6 +40,30 @@ module Necropsy
         @escaped[key] = true if key
       end
 
+      def record_join(result, inputs)
+        return unless inputs.any? do |value|
+          value.origin == 'call_result' || value.exact_instance_types? || value.exact_class_object? || @joins&.key?(value)
+        end
+
+        (@joins ||= {}.compare_by_identity)[result] = inputs
+      end
+
+      def alternatives(fact)
+        return unless @joins&.key?(fact)
+
+        pending = @joins.fetch(fact).dup
+        seen = {}.compare_by_identity
+        values = []
+        while (input = pending.pop)
+          next if seen.key?(input)
+
+          seen[input] = true
+          children = @joins[input]
+          children ? pending.concat(children) : values << input
+        end
+        values
+      end
+
       def record_syntax_read(node, fact, &emit)
         key = source_key(node, fact)
         (@syntax_reads ||= []) << [key, captured_read?(node), emit] if key
@@ -52,7 +76,7 @@ module Necropsy
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
           key = source_key(argument, fact)
-          if collection && index >= offset && key && !captured_read?(argument)
+          if collection && index >= offset && key && !@joins&.key?(key) && !captured_read?(argument)
             @argument_reads << [key, site, index - offset]
           else
             escape(argument, fact)
@@ -91,9 +115,9 @@ module Necropsy
         end
         @reads.each do |fact, reader, captured|
           source, = @sources[fact]
-          next unless source
+          next unless source || @joins&.key?(fact)
 
-          uncertain = captured || @open[fact] || @escaped[fact]
+          uncertain = !source || captured || @open[fact] || @escaped[fact]
           reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
           next if reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
 
@@ -116,7 +140,7 @@ module Necropsy
       private
 
       def source_key(node, fact)
-        return fact if fact&.origin == 'call_result'
+        return fact if fact&.origin == 'call_result' || @joins&.key?(fact)
 
         node if !fact && node.is_a?(Prism::CallNode)
       end
@@ -154,7 +178,7 @@ module Necropsy
 
       def record_enumerator(node, context, site, receiver_fact)
         flow = context.flow_result
-        receiver = receiver_fact&.origin == 'call_result' ? receiver_fact : node.receiver
+        receiver = source_key(node.receiver, receiver_fact) || node.receiver
         record_iteration_limit(site, node)
         deferred = RubyProtocols.deferred_enumerator?(site)
         if !site.metadata['finite_dynamic_dispatch'] && (deferred || lazy_transform?(site))
@@ -164,8 +188,9 @@ module Necropsy
           @sources[key] = [site, receiver, bounded_flow] if deferred
           @lazy << key if site.message == 'lazy'
           escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
+          @escaped[flow.return_fact] = true if context.current_method_name && flow && @joins&.key?(flow.return_fact)
         end
-        if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode)
+        if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode) || @joins&.key?(receiver)
           captured = captured_read?(node.receiver)
           @reads << [receiver, site, captured, key]
         elsif !deferred && !receiver_fact && receiver.is_a?(Prism::LocalVariableReadNode) && flow&.issues&.include?('step_budget')
@@ -191,15 +216,20 @@ module Necropsy
       end
 
       def mark_chain(key, flag, uncertain: false)
-        source, previous = @sources[key]
-        while source && !source.metadata[flag] && !source.metadata['empty_iteration']
+        while key
+          if (inputs = alternatives(key))
+            inputs.each { |input| mark_chain(input, flag, uncertain: true) }
+            break
+          end
+          source, key = @sources[key]
+          break if !source || source.metadata[flag] || source.metadata['empty_iteration']
+
           if source.metadata.key?('collection_argument_sizes')
             source.metadata[uncertain ? 'enumerator_escaped' : flag] = true
             break
           end
 
           source.metadata[flag] = true
-          source, previous = @sources[previous]
         end
       end
     end

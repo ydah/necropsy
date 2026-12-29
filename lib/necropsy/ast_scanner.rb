@@ -270,6 +270,7 @@ module Necropsy
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
+        on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
       ).analyze(node)
     end
