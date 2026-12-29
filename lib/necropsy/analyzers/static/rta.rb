@@ -11,7 +11,7 @@ module Necropsy
         CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
-        PROTOCOL_ARITIES = { 'to_s' => 0, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
+        PROTOCOL_ARITIES = { 'to_s' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
 
         attr_reader :pruning, :emit_redundant_edges
 
@@ -128,6 +128,11 @@ module Necropsy
             summaries.concat(comparison_summaries(site)) if owner == 'Array'
           elsif RubyProtocols::COMPARABLE_MESSAGES.include?(site.message)
             return declared_protocol_sites(graph, site, 'Comparable', '<=>')
+          elsif %w[!= ===].include?(site.message)
+            owner = site.message == '!=' ? 'BasicObject' : 'Kernel'
+            return declared_protocol_sites(graph, site, owner, '==').flat_map do |equality|
+              [equality, *declared_protocol_sites(graph, equality, 'Comparable', '<=>')]
+            end
           end
           summaries.concat(output_summaries(site)) if kernel_output_call?(site, graph)
           summaries << ['respond_to_missing?', :same_receiver] if reflection_hook_call?(site, graph)

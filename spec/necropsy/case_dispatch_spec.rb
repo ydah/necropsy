@@ -138,4 +138,59 @@ RSpec.describe 'case equality dispatch' do
 
     expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to be_empty
   end
+
+  it 'follows the default case equality and inequality through a private equality method' do
+    report = analyze('bin/main.rb' => <<~RUBY)
+      class Matcher
+        private def ==(value) = matched
+        def matched = true
+      end
+      class Other
+        def ==(value) = false
+      end
+      Other.new
+      case 1
+      when Matcher.new then :matched
+      end
+      Matcher.new != 1
+    RUBY
+
+    expect(runtime_methods(report)).to contain_exactly('Matcher#==', 'Matcher#matched')
+    equality = report.graph.call_sites.select { |site| site.message == '==' }
+    expect(equality.map { |site| site.metadata['implicit_from'] }).to contain_exactly('===', '!=')
+  end
+
+  it 'follows Comparable equality through default operators on instances' do
+    report = analyze('bin/main.rb' => <<~RUBY)
+      class Number
+        include Comparable
+        def <=>(other) = 1
+      end
+      Number.new != 0
+      case 1
+      when Number.new then :matched
+      end
+    RUBY
+
+    expect(runtime_methods(report)).to eq(['Number#<=>'])
+    expect(report.graph.call_sites.count { |site| site.message == '<=>' }).to eq(2)
+  end
+
+  it 'respects explicit comparison operators and the class type check' do
+    report = analyze('bin/main.rb' => <<~RUBY)
+      class Pattern
+        include Comparable
+        def self.==(other) = false
+        def !=(other) = true
+        def ===(other) = false
+        def <=>(other) = 0
+      end
+      Pattern.new != 1
+      case 1
+      when Pattern, Pattern.new then :matched
+      end
+    RUBY
+
+    expect(runtime_methods(report)).to contain_exactly('Pattern#!=', 'Pattern#===')
+  end
 end

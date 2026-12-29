@@ -692,7 +692,13 @@ module Necropsy
       end
 
       def uses_protocol?(owner, singleton, site, protocol, after: nil)
-        return false unless singleton || cached_lookup_chain(owner).include?(protocol)
+        return false if singleton && protocol == 'Kernel'
+
+        implicit = case protocol
+                   when 'BasicObject' then !class_info(owner).nil?
+                   when 'Kernel' then cached_lookup_chain(owner).include?('Object')
+                   end
+        return false unless implicit || singleton || cached_lookup_chain(owner).include?(protocol)
 
         entries = singleton ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
         if site.receiver_kind == :super
@@ -705,7 +711,7 @@ module Necropsy
           return false if definitions_for("#{name}#{separator}#{site.message}").any?
           return true if name == protocol && separator == '#'
         end
-        false
+        implicit
       end
 
       def singleton_self?(caller)
@@ -847,6 +853,10 @@ module Necropsy
           targets.any?
         end
         unless target_index
+          if %w[== != ===].include?(site.message) && entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
+            return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_equality')
+          end
+
           missing = method_missing_lookup(site, entries, reason, completeness_entries, force_partial)
           return missing if missing
 
