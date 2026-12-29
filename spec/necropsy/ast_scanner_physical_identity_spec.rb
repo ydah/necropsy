@@ -294,6 +294,40 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'updates newly scanned definitions and retains cross-file visibility blockers' do
+    files = {
+      'lib/a_definition.rb' => <<~RUBY,
+        class VisibilityOrder
+          def self.work = :earlier
+          def self.earlier_only; end
+          private_class_method :earlier_only
+        end
+      RUBY
+      'lib/b_modifier.rb' => <<~RUBY
+        class VisibilityOrder
+          def self.work = :local; def self.work = :local
+          private_class_method :work, :work
+          public_class_method :earlier_only
+          private attr_accessor :first, "second"
+        end
+      RUBY
+    }
+
+    with_project(files: files) do |root|
+      scan = scan_project(root)
+
+      expect(definitions(scan, 'VisibilityOrder.work').map(&:visibility)).to eq(%i[public public private])
+      expect(definitions(scan, 'VisibilityOrder.earlier_only').first.visibility).to eq(:private)
+      expect(scan.nodes.select { |node| node.defined_via == :attr_accessor }.map { |node| [node.name, node.visibility] }).to eq(
+        [['first', :private], ['first=', :private], ['second', :private], ['second=', :private]]
+      )
+      expect(scan.semantic_blockers.select { |blocker| blocker.kind == :visibility_activation }).to contain_exactly(
+        have_attributes(scope_kind: :message, scope_value: 'work', metadata: include('file' => 'lib/b_modifier.rb', 'line' => 3)),
+        have_attributes(scope_kind: :message, scope_value: 'earlier_only', metadata: include('file' => 'lib/b_modifier.rb', 'line' => 4))
+      )
+    end
+  end
+
   it 'keeps a stable source digest and separate identities for grouped declarations' do
     source = <<~RUBY
       module Tools

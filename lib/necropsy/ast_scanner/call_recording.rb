@@ -295,14 +295,15 @@ module Necropsy
     def update_method_visibility(context, name, visibility, source_node, singleton: false)
       separator = singleton ? '.' : method_kind_and_separator(context).last
       id = "#{context.owner}#{separator}#{name}"
-      candidates = nodes.each_index.select { |index| nodes[index].symbol_id == id }
+      definitions = nodes
+      candidates = visibility_candidates(id, definitions)
       local = candidates.select do |index|
-        definition = nodes[index]
+        definition = definitions[index]
         definition.file == context.relative_file && definition.line <= source_node.location.end_line
       end
-      index = local.max_by { |candidate| [nodes[candidate].line, nodes[candidate].ordinal] }
-      nodes[index] = nodes[index].with(visibility: visibility) if index
-      return if index && candidates == [index]
+      index = local.max_by { |candidate| [definitions[candidate].line, definitions[candidate].ordinal] }
+      definitions[index] = definitions[index].with(visibility: visibility) if index
+      return if index && candidates.one?
 
       semantic_blockers << Blocker.new(
         kind: :visibility_activation,
@@ -322,6 +323,17 @@ module Necropsy
           'reason_code' => 'visibility_activation'
         }
       )
+    end
+
+    def visibility_candidates(symbol_id, definitions)
+      @visibility_candidates ||= {}
+      @visibility_indexed_count ||= 0
+      # Visibility changes replace definitions in place, so their indexes stay valid.
+      @visibility_indexed_count.upto(definitions.length - 1) do |index|
+        (@visibility_candidates[definitions[index].symbol_id] ||= []) << index
+      end
+      @visibility_indexed_count = definitions.length
+      @visibility_candidates[symbol_id] || []
     end
 
     def defer_module_functions(context, names, source_node)
