@@ -5,16 +5,23 @@ module Necropsy
     private
 
     def visit_constant_write(node, context)
-      return visit_children(node, context) unless struct_or_data_definition?(node.value)
+      return visit_children(node, context) unless struct_or_data_definition?(node.value, context.lexical_nesting)
 
-      owner = qualify_constant(node.name.to_s, context.namespace)
+      owner = if node.is_a?(Prism::ConstantPathWriteNode)
+                constant_write_name(node.target, context.lexical_nesting)
+              else
+                qualify_constant(node.name.to_s, context.namespace)
+              end
+      return visit_children(node, context) unless owner
+
+      arguments(node.value).each { |argument| visit(argument, context) }
       data = class_record(owner)
       data[:kind] = :class
       data[:file] = context.relative_file
       data[:line] = node.location.start_line
       instantiated_classes << owner
 
-      value_arguments = arguments(node.value)
+      value_arguments = member_arguments(node.value)
       names = value_arguments.filter_map { |argument| literal_value(argument) if literal_name?(argument) }
       if names.length != value_arguments.length
         record_semantic_blocker(
@@ -76,11 +83,29 @@ module Necropsy
       visit(block.body, block_context)
     end
 
-    def struct_or_data_definition?(value)
+    def member_arguments(call)
+      args = arguments(call)
+      return args unless call.name == :new
+
+      args = args.drop(1) if args.first.is_a?(Prism::StringNode) || args.first.is_a?(Prism::NilNode)
+      args.last.is_a?(Prism::KeywordHashNode) ? args.take(args.length - 1) : args
+    end
+
+    def struct_or_data_definition?(value, nesting)
       return false unless value.is_a?(Prism::CallNode)
 
-      receiver_name = constant_name(value.receiver)
-      (receiver_name == 'Struct' && value.name == :new) || (receiver_name == 'Data' && value.name == :define)
+      expected = case value.name
+                 when :new then 'Struct'
+                 when :define then 'Data'
+                 else return false
+                 end
+
+      name = constant_name(value.receiver)
+      return true if name == "::#{expected}"
+      return false unless name == expected
+
+      key = known_constant_key(constant_candidates(name, nesting))
+      !key || constant_namespace(fact_for_constant_key(key)) == expected
     end
 
     def visit_children(node, context)

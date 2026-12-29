@@ -230,7 +230,7 @@ module Necropsy
         constant_facts[name] = assignments.reduce(nil) do |current, (_, value, nesting)|
           break UNKNOWN_CONSTANT_FACT unless value
 
-          fact = if struct_or_data_definition?(value)
+          fact = if struct_or_data_definition?(value, nesting)
                    ValueFact.new(kind: :class_object, values: [name], origin: :constant)
                  else
                    flow_result_for(value, nesting).return_fact
@@ -310,7 +310,7 @@ module Necropsy
         return index_constants(node.body, [child_namespace, *nesting].compact.uniq, writes, conditional: conditional)
       when Prism::ConstantWriteNode
         name = qualify_constant(node.name.to_s, nesting.first)
-        class_record(name) if struct_or_data_definition?(node.value)
+        class_record(name) if struct_or_data_definition?(node.value, nesting)
         writes << [node, conditional ? nil : node.value, nesting]
       when Prism::ConstantPathWriteNode
         writes << [node.target, conditional ? nil : node.value, nesting]

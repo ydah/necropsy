@@ -52,7 +52,7 @@ module Necropsy
         visit_super(node, context)
       when Prism::SingletonClassNode
         visit_singleton_class(node, context)
-      when Prism::ConstantWriteNode
+      when Prism::ConstantWriteNode, Prism::ConstantPathWriteNode
         visit_constant_write(node, context)
       else
         visit_generic_node(node, context)

@@ -79,4 +79,50 @@ RSpec.describe 'Ruby accessor declarations' do
     )
     expect(result.call_sites.map(&:message)).to include('attr')
   end
+
+  it 'distinguishes Struct names and options from Struct and Data members' do
+    result = scan(<<~RUBY)
+      Point = Struct.new("NamedPoint", :x, "y", keyword_init: true)
+      Box = ::Struct.new(nil, :item, keyword_init: false)
+      Pair = ::Data.define("first", :last)
+    RUBY
+    expect(definitions(result).map(&:first)).to contain_exactly(
+      'Point#x', 'Point#x=', 'Point#y', 'Point#y=', 'Box#item', 'Box#item=', 'Pair#first', 'Pair#last'
+    )
+    expect(result.semantic_blockers).to be_empty
+  end
+
+  it 'retains calls that compute options and member names on qualified assignments' do
+    source = <<~RUBY
+      module Types
+        def self.keywords? = true
+        def self.field = :value
+      end
+      Types::Box = Struct.new(:id, Types.field, keyword_init: Types.keywords?)
+      Types::Label = Data.define(:name)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      result = scan_project(root)
+      expect(definitions(result).map(&:first)).to contain_exactly(
+        'Types.keywords?', 'Types.field', 'Types::Box#id', 'Types::Box#id=', 'Types::Label#name'
+      )
+      expect(result.semantic_blockers).to contain_exactly(have_attributes(kind: :dynamic_generated_methods, scope_value: 'Types::Box'))
+      report = Necropsy.analyze(root: root)
+      expect(report.findings.map { |finding| finding.node.symbol_id }).not_to include('Types.field', 'Types.keywords?')
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'visits expressions inside ordinary Struct declarations and ignores a shadowed Struct' do
+    result = scan(<<~RUBY)
+      Example = Struct.new(:id, keyword_init: configured?)
+      module App
+        class Struct; def self.new(name) = name; end
+        Local = Struct.new(:token)
+      end
+    RUBY
+    expect(definitions(result).map(&:first)).to contain_exactly('Example#id', 'Example#id=', 'App::Struct.new')
+    expect(result.call_sites.map(&:message)).to include('configured?', 'new')
+    expect(result.semantic_blockers).to be_empty
+  end
 end
