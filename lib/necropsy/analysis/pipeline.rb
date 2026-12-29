@@ -30,7 +30,6 @@ module Necropsy
 
         reachability = measure_phase('reachability_engine') { Reachability::Engine.new(graph).call }
         measure_phase('load_graph') { LoadGraph.record_unrooted_units(graph: graph, reachability: reachability) }
-        measure_phase('uncertain_callers') { UncertainCallers.new(graph: graph, reachability: reachability).call }
         findings = score(graph, reachability, project)
         findings = apply_reference_barrier(graph, project, reachability, findings)
         final_source_snapshot = measure_phase('source_snapshot_verification') { project.fresh_source_snapshot }
@@ -103,10 +102,12 @@ module Necropsy
       end
 
       def apply_reference_barrier(graph, project, reachability, findings)
-        matches = measure_phase('reference_barrier') do
+        previous_count = graph.blockers.length
+        measure_phase('reference_barrier') do
           ReferenceBarrier.new(graph: graph, project: project, ignored_paths: ignored_reference_paths).apply(findings)
         end
-        return findings unless matches.positive?
+        measure_phase('uncertain_callers') { UncertainCallers.new(graph: graph, reachability: reachability).call }
+        return findings if graph.blockers.length == previous_count
 
         score(graph, reachability, project, phase: 'reference_rescoring')
       end

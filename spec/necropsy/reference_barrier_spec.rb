@@ -70,7 +70,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
       )
 
       explanation = Necropsy::Diagnostics.new(report).explain('BarrierTarget#widget_title')
-      blocker = explanation.fetch('blockers').first
+      blocker = explanation.fetch('blockers').find { |entry| entry['kind'] == 'unparsed_external_reference' }
       expect(blocker.fetch('metadata')).to include(
         'file' => 'app/views/widgets/index.html.erb',
         'line' => 1,
@@ -80,6 +80,37 @@ RSpec.describe Necropsy::ReferenceBarrier do
       expect(Necropsy::Diagnostics.new(report).render(explanation)).to include(
         'Match: <%= widget_title %>'
       )
+    end
+  end
+
+  ['private def widget_title = format_title', "def widget_title = format_title\n  private :widget_title"].each do |declaration|
+    it "keeps private helpers of a possible template entry point for #{declaration.inspect}" do
+      files = {
+        'lib/widget.rb' => <<~RUBY,
+          class Widget
+            #{declaration}
+            private def format_title = normalize_title
+            private def normalize_title = 'title'
+            private def unused = 1
+          end
+        RUBY
+        'app/views/layout.html.erb' => '<%= widget_title %>'
+      }
+      with_project(files: files) do |root|
+        report = Necropsy.analyze(root: root)
+        findings = report.findings.to_h { |finding| [finding.node.name, finding] }
+
+        %w[format_title normalize_title].each do |name|
+          finding = findings.fetch(name)
+          expect(finding.blockers).to include(have_attributes(
+                                                kind: :uncertain_caller,
+                                                metadata: include('file' => 'app/views/layout.html.erb', 'line' => 1)
+                                              ))
+          expect(report.reachability.runtime_paths).not_to have_key(finding.node.graph_id)
+        end
+        expect(findings.fetch('unused')).to be_actionable
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
     end
   end
 
@@ -410,9 +441,8 @@ RSpec.describe Necropsy::ReferenceBarrier do
       'lib/domain_target.rb' => <<~RUBY,
         class DomainTarget
           def labeled_dead; end
-          def fixture_only; end
-
-          private :fixture_only
+          private def fixture_only = fixture_helper
+          private def fixture_helper = :ok
         end
       RUBY
       'gold.yml' => <<~YAML,
@@ -434,6 +464,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
 
       expect(findings.fetch('labeled_dead')).to have_attributes(classification: :unreachable)
       expect(findings.fetch('fixture_only')).to have_attributes(classification: :unreachable)
+      expect(findings.fetch('fixture_helper')).to be_actionable
       expect(report.graph.matching_blockers(findings.fetch('fixture_only').node, caller_domain: :test)).to include(
         have_attributes(kind: :unparsed_external_reference, caller_domain: :test)
       )

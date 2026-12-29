@@ -42,12 +42,13 @@ module Necropsy
 
       def propagate_uncertainty
         blockers = graph.blockers
+        references = blockers.select { |blocker| blocker.kind == :unparsed_external_reference && blocker.caller_domain == :runtime }
         bodies = blockers.select { |blocker| blocker.metadata['synthetic_body_definition_id'] && blocker.caller_domain == :runtime }
                          .group_by { |blocker| dispatch_caller(blocker) }
         dispatches = blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
         constructors = graph.call_sites_for_message('new').select { |site| unknown_constructor_call?(site) }.group_by(&:caller_id)
         unrooted_loads = graph.observation.dig('unrooted_load_units', 'count') != 0
-        return unless unrooted_loads || bodies.any? || dispatches.each_key.any? { |id| reachable?(id) } ||
+        return unless unrooted_loads || references.any? || bodies.any? || dispatches.each_key.any? { |id| reachable?(id) } ||
                       constructors.each_key.any? { |id| reachable?(id) }
 
         production = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
@@ -64,6 +65,10 @@ module Necropsy
           queue << callee_id
         end
         activate_targets(seeds, pending, &enqueue_target)
+        references.each do |reference|
+          target = graph.nodes.exact(reference.scope_value)
+          enqueue_target.call(target, reference.metadata) if target
+        end
         bodies.each do |caller_id, definitions|
           next unless production.key?(caller_id) || (production.empty? && file_unit?(graph.nodes.exact(caller_id)))
 
@@ -215,6 +220,8 @@ module Necropsy
                    "May be called when #{target.file} is loaded to define #{target.symbol_id}"
                  elsif load_unit_id
                    "May be called when #{target.file} is loaded"
+                 elsif metadata['match_kind']
+                   "May be called through #{target.symbol_id}, referenced by #{metadata['file']}:#{metadata['line']}"
                  elsif metadata['synthetic_body_definition_id']
                    "May be called by a dynamic block or method at #{target.file}:#{target.line}"
                  elsif callee_id == target.graph_id
