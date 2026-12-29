@@ -85,6 +85,12 @@ exploratory findings explicitly when needed:
 bundle exec necropsy analyze --root . --min-confidence low
 ```
 
+To find the slowest analysis phases, run `bundle exec necropsy analyze --profile`.
+The human report stays on stdout and the timings go to stderr. JSON, YAML and
+NDJSON reports include phase timings, allocations and cache counts under
+`diagnostics.performance`. The total covers the measured analysis phases and
+excludes report rendering.
+
 Check for new actionable candidates in CI:
 
 ```bash

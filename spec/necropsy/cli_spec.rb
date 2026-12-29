@@ -691,6 +691,41 @@ RSpec.describe Necropsy::CLI do
       end
     end
 
+    context 'with performance profiling' do
+      let(:project_root) { create_project(files: { 'app/sample.rb' => 'class CliSample; def dead; end; end' }) }
+      let(:argv) { ['analyze', '--root', project_root] }
+
+      it 'includes performance diagnostics in JSON only on request' do
+        reports = []
+        allow($stdout).to receive(:puts) { |text| reports << JSON.parse(text) }
+
+        expect(described_class.run(argv + %w[--format json])).to eq(0)
+        expect(reports.last.dig('diagnostics', 'performance')).to be_nil
+        expect do
+          expect(described_class.run(argv + %w[--format json --profile])).to eq(0)
+        end.to output('').to_stderr
+        expect(reports.last.dig('diagnostics', 'performance')).to include('phases', 'totals', 'counts')
+      end
+
+      it 'preserves human output and prints phase timings to stderr, slowest first' do
+        original = Necropsy::Reporter.new(Necropsy.analyze(root: project_root)).render
+        timings = satisfy do |text|
+          durations = text.scan(/^  (\d+\.\d+)s /).flatten.map(&:to_f)
+          text.include?('Analysis profile') && text.include?('scan') && durations.length > 1 && durations == durations.sort.reverse
+        end
+
+        expect do
+          expect(described_class.run(argv + ['--profile'])).to eq(0)
+        end.to output("#{original}\n").to_stdout.and output(timings).to_stderr
+      end
+
+      it 'rejects --profile on other commands' do
+        expect do
+          expect(described_class.run(['check', '--profile', '--root', project_root])).to eq(2)
+        end.to output(/invalid option: --profile/).to_stderr
+      end
+    end
+
     context 'with graph self-check' do
       let(:project_root) { create_project(files: { 'app/sample.rb' => 'class CliGraph; def dead; end; end' }) }
 

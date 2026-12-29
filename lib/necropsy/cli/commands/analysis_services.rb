@@ -16,6 +16,7 @@ module Necropsy
             root: options[:root],
             config_path: options[:config],
             ignored_reference_paths: ignored_reference_paths,
+            profile: options.fetch(:profile, false),
             as_of: options[:as_of]
           )
           @self_checker.new(report).validate! if options[:self_check]

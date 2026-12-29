@@ -17,9 +17,19 @@ module Necropsy
 
           report = @analysis.call(options: options)
           @report_emitter.emit(report: report, options: options, min_confidence: options[:min_confidence])
+          print_profile(report.performance_profile) if options[:profile] && !%i[json yaml yml ndjson].include?(options[:format])
           return 0 if @health.acceptable?(report: report, options: options, strict: false)
 
           CLI::HEALTH_FAILURE_STATUS
+        end
+
+        private
+
+        def print_profile(profile)
+          warn format('Analysis profile %.6fs across measured phases', profile.dig('totals', 'wall_time_seconds'))
+          profile.fetch('phases').sort_by { |phase| -phase.fetch('wall_time_seconds') }.each do |phase|
+            warn format('  %<time>.6fs %<name>s', time: phase.fetch('wall_time_seconds'), name: phase.fetch('name'))
+          end
         end
       end
     end

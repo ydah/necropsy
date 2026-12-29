@@ -23,11 +23,11 @@ module Necropsy
         add_scope_blockers(graph, project)
         apply_entry_points(graph, project)
         rta_results = run_analyzers(graph, project)
-        graph.refresh_derived_state
+        measure_phase('refresh_derived_state') { graph.refresh_derived_state }
         reconcile_rta_results(graph, rta_results)
 
         reachability = measure_phase('reachability_engine') { Reachability::Engine.new(graph).call }
-        LoadGraph.record_unrooted_units(graph: graph, reachability: reachability)
+        measure_phase('load_graph') { LoadGraph.record_unrooted_units(graph: graph, reachability: reachability) }
         findings = score(graph, reachability, project)
         findings = apply_reference_barrier(graph, project, reachability, findings)
         final_source_snapshot = measure_phase('source_snapshot_verification') { project.fresh_source_snapshot }
@@ -93,8 +93,8 @@ module Necropsy
         end
       end
 
-      def score(graph, reachability, project)
-        measure_phase('scoring') do
+      def score(graph, reachability, project, phase: 'scoring')
+        measure_phase(phase) do
           Confidence::Scorer.new(graph: graph, reachability: reachability, project: project, clock: clock).findings
         end
       end
@@ -105,15 +105,17 @@ module Necropsy
         end
         return findings unless matches.positive?
 
-        Confidence::Scorer.new(graph: graph, reachability: reachability, project: project, clock: clock).findings
+        score(graph, reachability, project, phase: 'reference_rescoring')
       end
 
       def build_report(graph:, project:, reachability:, findings:, source_snapshot:, final_source_snapshot:)
-        analysis_health = AnalysisHealthBuilder.new(
-          graph: graph,
-          initial_snapshot: source_snapshot,
-          final_snapshot: final_source_snapshot
-        ).call
+        analysis_health = measure_phase('analysis_health') do
+          AnalysisHealthBuilder.new(
+            graph: graph,
+            initial_snapshot: source_snapshot,
+            final_snapshot: final_source_snapshot
+          ).call
+        end
         Report.new(
           root: root,
           graph: graph,

@@ -1,6 +1,24 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::PerformanceProfiler do
+  it 'excludes the cost of sampling memory from phase times and allocations' do
+    time = 0
+    allocations = 0
+    read_memory = lambda do
+      time += 2
+      allocations += 10
+      100
+    end
+    profiler = described_class.new(clock: ->(*) { time }, rss_reader: read_memory, allocation_reader: -> { allocations })
+
+    profiler.measure('scan') do
+      time += 0.25
+      allocations += 3
+    end
+
+    expect(profiler.report.fetch('totals')).to eq('wall_time_seconds' => 0.25, 'allocated_objects' => 3)
+  end
+
   it 'records deterministic phase timing, allocations, RSS, and counts' do
     clock_values = [1.0, 1.25, 2.0, 2.5]
     allocations = [10, 15, 20, 24]
@@ -24,6 +42,21 @@ RSpec.describe Necropsy::PerformanceProfiler do
       include('name' => 'scan', 'wall_time_seconds' => 0.25, 'allocated_objects' => 5),
       include('name' => 'resolve', 'wall_time_seconds' => 0.5, 'allocated_objects' => 4)
     )
+  end
+
+  it 'counts dispatch lookups and times derived state, load analysis, reference rescoring and health' do
+    files = {
+      'lib/example.rb' => 'class Example; def run; helper; helper; end; def helper; end; def send_digest; end; end',
+      'config/jobs.yml' => "handler: send_digest\n"
+    }
+    with_project(files: files) do |root|
+      profile = Necropsy.analyze(root: root, profile: true).performance_profile
+
+      expect(profile.fetch('counts')).to include('resolution_cache_hits' => 1, 'resolution_cache_misses' => 1)
+      expect(profile.fetch('phases').map { |phase| phase.fetch('name') }).to include(
+        'refresh_derived_state', 'load_graph', 'reference_rescoring', 'analysis_health'
+      )
+    end
   end
 
   it 'exposes an opt-in profile on analysis reports' do

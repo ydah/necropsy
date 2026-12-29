@@ -19,10 +19,21 @@ module Necropsy
     attr_reader :phases
 
     def measure(name)
-      started = snapshot
+      initial_rss = sample(rss_reader)
+      initial_allocations = sample(allocation_reader)
+      started = clock.call(Process::CLOCK_MONOTONIC)
       value = yield
-      finished = snapshot
-      @phases << phase_payload(name, started, finished)
+      elapsed = clock.call(Process::CLOCK_MONOTONIC) - started
+      final_allocations = sample(allocation_reader)
+      allocated = final_allocations - initial_allocations if initial_allocations && final_allocations
+      rss = [initial_rss, sample(rss_reader)].compact.max
+      @peak_rss_kb = [@peak_rss_kb, rss].compact.max
+      @phases << {
+        'name' => name.to_s,
+        'wall_time_seconds' => [elapsed, 0].max.round(6),
+        'allocated_objects' => [allocated || 0, 0].max,
+        'rss_kb' => rss
+      }.compact
       value
     end
 
@@ -49,35 +60,10 @@ module Necropsy
 
     attr_reader :clock, :rss_reader, :allocation_reader
 
-    def snapshot
-      {
-        'time' => clock.call(Process::CLOCK_MONOTONIC),
-        'rss_kb' => rss_reader.call,
-        'allocations' => allocation_reader.call
-      }
+    def sample(reader)
+      reader.call
     rescue StandardError
-      {
-        'time' => clock.call(Process::CLOCK_MONOTONIC),
-        'rss_kb' => nil,
-        'allocations' => nil
-      }
-    end
-
-    def phase_payload(name, started, finished)
-      elapsed = [finished.fetch('time') - started.fetch('time'), 0].max
-      allocated = if started['allocations'] && finished['allocations']
-                    [finished['allocations'] - started['allocations'], 0].max
-                  else
-                    0
-                  end
-      rss = [started['rss_kb'], finished['rss_kb']].compact.max
-      @peak_rss_kb = [@peak_rss_kb, rss].compact.max
-      {
-        'name' => name.to_s,
-        'wall_time_seconds' => elapsed.round(6),
-        'allocated_objects' => allocated,
-        'rss_kb' => rss
-      }.compact
+      nil
     end
 
     def normalize_counts(counts)
@@ -88,8 +74,6 @@ module Necropsy
 
     def allocated_objects
       GC.stat.fetch(:total_allocated_objects, 0)
-    rescue StandardError
-      0
     end
 
     def process_rss_kb
@@ -101,8 +85,6 @@ module Necropsy
 
       output = IO.popen(['ps', '-o', 'rss=', '-p', Process.pid.to_s], &:read)
       Integer(output.strip, exception: false)
-    rescue StandardError
-      nil
     end
   end
 end

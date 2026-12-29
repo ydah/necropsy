@@ -9,10 +9,12 @@ module Necropsy
     # a context so definition and blocker state remain in their existing
     # boundaries without duplicating them here.
     class RubyDispatch
-      attr_reader :graph
+      attr_reader :graph, :resolution_cache_hits, :resolution_cache_misses
 
       def initialize(graph)
         @graph = graph
+        @resolution_cache_hits = 0
+        @resolution_cache_misses = 0
         reset!
       end
 
@@ -731,11 +733,11 @@ module Necropsy
       def dispatched_instance_owner(owner, message)
         key = [owner, message]
         if @dispatch_cache.key?(key)
-          @resolution_cache_hits = @resolution_cache_hits.to_i + 1
+          @resolution_cache_hits += 1
           return @dispatch_cache[key]
         end
 
-        @resolution_cache_misses = @resolution_cache_misses.to_i + 1
+        @resolution_cache_misses += 1
         @dispatch_cache[key] = cached_lookup_chain(owner).find do |candidate|
           definitions_for("#{candidate}##{message}").any?
         end

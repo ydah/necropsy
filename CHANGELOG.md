@@ -4,6 +4,9 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Add `analyze --profile` to show phase timings and include performance
+  diagnostics in JSON, YAML and NDJSON. Correct the dispatch cache counters
+  and exclude memory sampling overhead from phase timings.
 - Track callbacks passed through `public_method` and follow method names stored
   in local variables when Ruby code selects from a known set of names.
 - Keep ambiguous public `respond_to?` targets out of removal candidates and

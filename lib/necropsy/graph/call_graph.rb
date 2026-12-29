@@ -260,8 +260,8 @@ module Necropsy
         'call_sites' => call_sites.length,
         'edges' => edges.length,
         'blockers' => blockers.length,
-        'resolution_cache_hits' => @resolution_cache_hits.to_i,
-        'resolution_cache_misses' => @resolution_cache_misses.to_i
+        'resolution_cache_hits' => @dispatch.resolution_cache_hits,
+        'resolution_cache_misses' => @dispatch.resolution_cache_misses
       }
     end
 
