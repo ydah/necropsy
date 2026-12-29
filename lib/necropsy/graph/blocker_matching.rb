@@ -222,6 +222,7 @@ module Necropsy
         metadata['caller_kind'] || metadata[:caller_kind],
         metadata['receiver_kind'] || metadata[:receiver_kind],
         metadata['method_table_self'],
+        metadata['method_body_definition_id'],
         metadata['method_name_prefixes'] && canonical_key_value(metadata['method_name_prefixes']),
         metadata['original_message'] || metadata[:original_message],
         metadata['call_site_id'] || metadata[:call_site_id],

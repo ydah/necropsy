@@ -109,6 +109,7 @@ module Necropsy
       :owner,
       :current_caller_id,
       :current_method_name,
+      :dynamic_method_details,
       :current_kind,
       :root_id,
       :file,

@@ -75,17 +75,18 @@ module Necropsy
     end
 
     def visit_def(node, context)
-      owner = definition_owner(node, context)
-      unless owner
+      owner = context.owner
+      owner, receiver_kind = singleton_definition_receiver(node, context) if node.receiver
+      if !owner || receiver_kind == :instance
         visit(node.receiver, context) if node.receiver
         details = unresolved_method_details(node, context, :dynamic_singleton_method, node.name.to_s)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
           context,
-          'singleton method receiver is not statically bounded',
+          'method is defined outside a known class or module table',
           suggested_action: :make_singleton_receiver_static,
-          scope_owner: nil, details: details
+          scope_owner: owner, receiver_kind: receiver_kind, details: details
         )
         return
       end
@@ -333,6 +334,8 @@ module Necropsy
             'arguments' => node.is_a?(Prism::ForwardingSuperNode) ? incomplete_arguments : call_arguments(node)
           }
         )
+      elsif context.dynamic_method_details
+        context.dynamic_method_details['forwards_super'] = true
       end
       visit_children(node, context)
     end

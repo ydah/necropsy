@@ -31,6 +31,7 @@ module Necropsy
           queue << callee_id
         end
         activate_targets(seeds, pending, &enqueue_target)
+        activate_targets(bodies.select { |blocker| blocker.metadata['forwards_super'] }, pending, &enqueue_target)
         bodies.each do |blocker|
           body = graph.nodes.exact(blocker.metadata['method_body_definition_id'])
           enqueue_target.call(body, blocker.metadata) if body

@@ -50,6 +50,37 @@ RSpec.describe 'method definitions on unresolved receivers' do
     expect(report.graph.matching_blockers('Job#base_value')).to include(have_attributes(kind: :uncertain_caller))
   end
 
+  it 'keeps calls made by same-name bodies defined on the same line' do
+    report = analyze('a = Object.new; b = Object.new; def a.hook; :a; end; def b.hook; Job.fetch; end')
+    expect(report.graph.matching_blockers('Job.load_default')).to include(have_attributes(kind: :uncertain_caller))
+  end
+
+  [
+    'Job.new.define_singleton_method(name) { support }',
+    'class Job; def install(name); define_singleton_method(name) { support }; end; end'
+  ].each do |definition|
+    it "uses the instance method table for #{definition}" do
+      report = analyze(definition)
+      expect(report.graph.matching_blockers('Job#hook')).to include(have_attributes(kind: :dynamic_singleton_definition))
+      expect(report.graph.matching_blockers('Job#prepare')).not_to be_empty
+      expect(report.graph.matching_blockers('Job.fetch')).to be_empty
+    end
+  end
+
+  [
+    'Job.new.define_singleton_method(:hook) { super() }',
+    'def (Job.new).hook; super; end',
+    'class Job; def install; def self.hook; super; end; end; end'
+  ].each do |definition|
+    it "does not invent a class method for #{definition}" do
+      report = analyze(definition)
+      expect(report.graph.nodes['Job.hook']).to be_nil
+      expect(report.graph.matching_blockers('Job#hook')).to include(have_attributes(kind: :dynamic_singleton_definition))
+      expect(report.graph.matching_blockers('Job#base_value')).not_to be_empty
+      expect(report.graph.matching_blockers('Job#spare')).to be_empty
+    end
+  end
+
   it 'visits numbered block bodies without treating _1 as a default argument' do
     report = analyze('receiver.define_singleton_method(:hook) { support if _1 }')
     expect(report.graph.matching_blockers('Job#prepare')).to include(have_attributes(kind: :uncertain_caller))
@@ -59,6 +90,37 @@ RSpec.describe 'method definitions on unresolved receivers' do
     report = analyze('Job.define_singleton_method(name) { fetch }')
     expect(report.graph.matching_blockers('Job.fetch')).to include(have_attributes(kind: :dynamic_singleton_definition))
     expect(report.graph.matching_blockers('Job#spare')).to be_empty
+  end
+
+  it 'protects transitive calls through super in a computed definition' do
+    source = <<~RUBY
+      class Utility
+        def self.called = :active
+        def self.spare = :unused
+      end
+      class Job
+        def self.hook = Utility.called
+      end
+      class Child < Job; end
+      Child.define_singleton_method(name) { super() }
+    RUBY
+    graph = analyze(source).graph
+    expect(graph.matching_blockers('Utility.called')).to include(have_attributes(kind: :uncertain_caller))
+    expect(graph.matching_blockers('Utility.spare')).to be_empty
+  end
+
+  it 'retains broad protection for a proc rebound to an unknown receiver' do
+    source = <<~RUBY
+      class Installer
+        def install(obj)
+          obj.define_singleton_method(:hook, -> { support })
+        end
+        def support = :other
+      end
+    RUBY
+    expect(analyze(source).graph.matching_blockers('Job#support')).to include(
+      have_attributes(kind: :dynamic_singleton_definition, scope_kind: :global)
+    )
   end
 
   it 'does not activate test-only method bodies in production' do

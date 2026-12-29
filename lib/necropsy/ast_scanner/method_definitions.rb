@@ -115,17 +115,18 @@ module Necropsy
       return false unless node.name == :define_singleton_method
 
       block = node.block
-      owner = definition_owner_for_call(node, context)
+      owner, receiver_kind = singleton_definition_receiver(node, context)
       method_name ||= literal_argument(node, index: 0)
-      unless owner && method_name
-        details = unresolved_method_details(block, context, :dynamic_define_singleton_method, method_name, owner)
+      unless owner && method_name && receiver_kind == :constant
+        body_owner = owner if receiver_kind == :constant
+        details = unresolved_method_details(block, context, :dynamic_define_singleton_method, method_name, body_owner)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
           context,
-          'define_singleton_method receiver or name is not statically bounded',
+          'define_singleton_method targets an individual object or a runtime-computed method',
           suggested_action: :make_singleton_definition_static,
-          scope_owner: owner, receiver_kind: :constant, details: details
+          scope_owner: owner, receiver_kind: receiver_kind, details: details
         )
         return handled_call
       end
@@ -146,12 +147,13 @@ module Necropsy
     end
 
     def unresolved_method_details(node, context, purpose, name, owner = nil)
+      return {} unless node.is_a?(Prism::DefNode) || node.is_a?(Prism::BlockNode)
+
       details = {}
       details['message'] = name if name
-      return details unless node.is_a?(Prism::DefNode) || node.is_a?(Prism::BlockNode)
-
       body_context = context.dup
       body_context.owner = owner
+      body_context.dynamic_method_details = details unless name
       parameters = node.parameters if node.is_a?(Prism::DefNode)
       parameters = node.parameters.parameters if node.parameters.is_a?(Prism::BlockParametersNode)
       body = visit_synthetic_body(node.body, body_context, purpose, parameters: parameters, method_name: name)

@@ -243,12 +243,13 @@ module Necropsy
       )
     end
 
-    def definition_owner(node, context)
-      return context.owner unless node.receiver
-      return context.owner if node.receiver.is_a?(Prism::SelfNode)
+    def singleton_definition_receiver(node, context)
+      if !node.receiver || node.receiver.is_a?(Prism::SelfNode)
+        return [context.owner, context.current_kind == :instance_method ? :instance : :constant]
+      end
 
       receiver = classify_receiver(node.receiver, context)
-      receiver[:name]
+      receiver.values_at(:name, :kind)
     end
 
     def definition_owner_for_call(node, context)
