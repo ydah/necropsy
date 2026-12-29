@@ -510,6 +510,7 @@ module Necropsy
       visibility = operation.to_s.delete_suffix('_class_method') if VISIBILITY_MACROS.include?(operation)
       return if args.empty? && (visibility || operation == :module_function)
 
+      owners = Array(declaration_scope(owners.first)) if owners.one?
       args = args.first.elements if visibility && args.one? && args.first.is_a?(Prism::ArrayNode)
       names = args.map { |argument| declaration_names(argument, context) }
       if operation == :module_function && owners.one? && kind == :instance && names.none?(&:empty?)
@@ -645,7 +646,15 @@ module Necropsy
       )
     end
 
-    def record_declaration_dependency(node, context, name, operation, singleton:, scope_owner: context.owner)
+    def declaration_scope(owner)
+      fact = constant_facts[owner]
+      return owner unless fact
+      return unless fact.exact
+
+      fact.exact_class_object? ? fact.values : owner
+    end
+
+    def record_declaration_dependency(node, context, name, operation, singleton:, scope_owner: declaration_scope(context.owner))
       record_semantic_blocker(
         :declaration_dependency, node, context,
         "#{operation} at #{context.relative_file}:#{node.location.start_line} needs #{name} when the file loads",

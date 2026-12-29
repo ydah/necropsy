@@ -106,6 +106,38 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
     expect(finding(report, 'Tool::Nested#work')).not_to be_actionable
   end
 
+  ['undef work', 'alias run work', 'private :work', 'module_function :work'].each do |directive|
+    it "bounds #{directive} to all possible modules in a conditional alias" do
+      report = analyze('def work = :used', call: <<~RUBY)
+        module Spare
+          def work = :possible
+        end
+        module Other
+          def work = :unused
+        end
+        T = ARGV.empty? ? Tool : Spare
+        module T
+          #{directive}
+        end
+      RUBY
+      expect(finding(report)).not_to be_actionable
+      expect(finding(report, 'Spare#work')).not_to be_actionable
+      expect(finding(report, 'Other#work')).to be_actionable
+    end
+  end
+
+  it 'keeps the name in scope if the target of a reopened module cannot be determined' do
+    report = analyze("def work = :ok\n  def spare = :unused", call: <<~RUBY)
+      def self.choose = Tool
+      T = choose
+      module T
+        remove_method :work
+      end
+    RUBY
+    expect(finding(report)).not_to be_actionable
+    expect(finding(report, 'Tool#spare')).to be_actionable
+  end
+
   it 'keeps a new nested module separate from an outer alias of the same name' do
     report = analyze('def work = :ok', call: <<~RUBY)
       T = Tool
