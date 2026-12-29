@@ -13,7 +13,6 @@ module Necropsy
       delete_if fill force_encoding insert keep_if pop prepend push rehash replace setbyte shift store unshift update
     ].freeze
     MUTATING_INDEX_NODES = %i[index_and_write_node index_operator_write_node index_or_write_node index_target_node].freeze
-    BLOCK_SCOPE_BOUNDARIES = %i[class_node def_node lambda_node module_node singleton_class_node].freeze
     LOCAL_WRITE = /\Alocal_variable_(?:.+_)?(?:write|target)_node\z/
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
@@ -40,6 +39,7 @@ module Necropsy
       @issues = []
       @return_facts = []
       @constant_facts = @initial_constant_facts.dup
+      @external_mutable_facts = {}.compare_by_identity
       @steps = 0
       value = evaluate(body)
       FlowResult.new(
@@ -68,10 +68,12 @@ module Necropsy
 
       consume_step!
       value = case node
+              when Prism::ProgramNode, Prism::EmbeddedStatementsNode
+                evaluate(node.statements)
               when Prism::StatementsNode
                 evaluate_statements(node)
-              when Prism::EmbeddedStatementsNode
-                evaluate(node.statements)
+              when Prism::ClassNode, Prism::ModuleNode, Prism::DefNode, Prism::SingletonClassNode
+                evaluate_declaration(node)
               when Prism::ParenthesesNode
                 evaluate(node.body)
               when Prism::IfNode
@@ -131,6 +133,42 @@ module Necropsy
         break if transfer?(value)
       end
       value
+    end
+
+    def evaluate_declaration(node)
+      enclosing_scope_children(node).each do |expression|
+        value = evaluate(expression)
+        return value if transfer?(value)
+      end
+      invalidate_namespace_constants(node) unless node.is_a?(Prism::DefNode)
+      ValueFact.unknown(node.type)
+    end
+
+    def enclosing_scope_children(node)
+      case node
+      when Prism::ClassNode, Prism::ModuleNode
+        parent = node.constant_path.parent if node.constant_path.is_a?(Prism::ConstantPathNode)
+        superclass = node.superclass if node.is_a?(Prism::ClassNode)
+        [parent, superclass].compact
+      when Prism::DefNode
+        [node.receiver].compact
+      when Prism::SingletonClassNode
+        [node.expression]
+      else
+        node.compact_child_nodes
+      end
+    end
+
+    def invalidate_namespace_constants(node)
+      body = node.body
+      return unless body
+      return if body.is_a?(Prism::StatementsNode) && body.body.all? { |statement| statement.is_a?(Prism::DefNode) && !statement.receiver }
+
+      # An executing namespace body can mutate objects shared through constants.
+      facts = @constant_facts.values.select { |fact| fact&.exact && mutable_kind?(fact.kind) }
+      facts.concat(@external_mutable_facts.keys) if @external_mutable_facts
+      invalidate_yielded_facts(facts) unless facts.empty?
+      @external_mutable_facts = nil
     end
 
     def evaluate_clause(node)
@@ -373,6 +411,7 @@ module Necropsy
     def evaluate_callable(node)
       previous_returns = @return_facts
       previous_invalidations = @invalidated_facts
+      previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
       value, = evaluate_branch(node.body)
@@ -382,6 +421,7 @@ module Necropsy
     ensure
       @return_facts = previous_returns
       @invalidated_facts = previous_invalidations
+      @external_mutable_facts = previous_mutable_constants
     end
 
     def container_lookup(receiver_fact, arguments)
@@ -502,7 +542,7 @@ module Necropsy
         child = pending.pop
         consume_step!
         names << child.name if LOCAL_WRITE.match?(child.type)
-        pending.concat(child.compact_child_nodes)
+        pending.concat(enclosing_scope_children(child))
       end
       names.uniq
     end
@@ -516,7 +556,7 @@ module Necropsy
       until pending.empty?
         node, depth = pending.pop
         consume_step!
-        next if BLOCK_SCOPE_BOUNDARIES.include?(node.type)
+        next if node.is_a?(Prism::LambdaNode)
 
         depth += 1 if node.is_a?(Prism::BlockNode)
         if LOCAL_WRITE.match?(node.type) && node.depth >= depth
@@ -533,7 +573,7 @@ module Necropsy
             ambiguous_mutation = true
           end
         end
-        node.compact_child_nodes.each { |child| pending << [child, depth] }
+        enclosing_scope_children(node).each { |child| pending << [child, depth] }
       end
 
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
@@ -713,18 +753,24 @@ module Necropsy
       name = constant_name(node)
       return dynamic_constant_value(node) unless name
 
-      @constant_facts[name] || @constant_lookup&.call(name) ||
+      @constant_facts[name] || external_constant_fact(@constant_lookup&.call(name)) ||
         ValueFact.new(kind: :class_object, values: [@constant_resolver.call(name)], origin: :constant)
     end
 
     def dynamic_constant_value(node)
-      return ValueFact.unknown(:dynamic_constant) unless @constant_lookup
-
       parent = evaluate(node.parent)
       return parent if transfer?(parent)
-      return ValueFact.unknown(:dynamic_constant) unless parent.exact_class_object?
+      return ValueFact.unknown(:dynamic_constant) unless @constant_lookup && parent.exact_class_object?
 
-      join_facts(parent.values.map { |owner| @constant_lookup.call("::#{owner}::#{node.name}") })
+      join_facts(parent.values.map { |owner| external_constant_fact(@constant_lookup.call("::#{owner}::#{node.name}")) })
+    end
+
+    def external_constant_fact(fact)
+      return fact unless fact&.exact && mutable_kind?(fact.kind)
+      return ValueFact.unknown(:namespace_mutation) unless @external_mutable_facts
+
+      @external_mutable_facts[fact] = true
+      fact
     end
 
     def assign_constant(node)

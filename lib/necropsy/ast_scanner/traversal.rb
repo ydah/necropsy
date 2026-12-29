@@ -284,6 +284,7 @@ module Necropsy
       singleton_context.singleton_scope = true
       singleton_context.visibility = :public
       singleton_context.module_function = false
+      singleton_context.flow_result = flow_result_for(node.body, singleton_context.lexical_nesting)
       visit(node.body, singleton_context)
     end
 
