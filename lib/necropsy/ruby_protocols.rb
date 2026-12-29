@@ -5,6 +5,7 @@ module Necropsy
     CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
     CONTAINER_OWNERS = { 'array' => 'Array', 'hash' => 'Hash' }.freeze
     CONVERSION_TYPES = { 'to_a' => 'Array', 'to_ary' => 'Array', 'to_hash' => 'Hash' }.freeze
+    ENUMERATOR_FACTORIES = %w[enum_for to_enum].freeze
     ALWAYS_DEFERRED = %w[chain chunk chunk_while lazy slice_after slice_before slice_when].to_set.freeze
     ENUMERABLE_MESSAGES = (ALWAYS_DEFERRED | %w[
       all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
@@ -21,7 +22,7 @@ module Necropsy
     ].to_set.freeze
 
     def self.deferred_enumerator?(site)
-      return true if site.metadata['lazy_transform'] || ALWAYS_DEFERRED.include?(site.message)
+      return true if site.metadata['enumerator_methods'] || site.metadata['lazy_transform'] || ALWAYS_DEFERRED.include?(site.message)
       return false unless DEFERRED_ENUMERATORS.include?(site.message) || site.message == 'find_index'
       return false if site.message == 'find_index' && site.metadata.dig('arguments', 'positional_count') != 0
 

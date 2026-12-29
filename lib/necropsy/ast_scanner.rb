@@ -308,6 +308,7 @@ module Necropsy
         return
       when Prism::AliasMethodNode
         mark_const_get_override(nil, nesting) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
+        index_enumerator_alias(nesting.first, node.new_name, node.old_name)
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
         if child_namespace
@@ -338,6 +339,7 @@ module Necropsy
           mark_const_get_override(node.receiver, nesting)
         when :define_singleton_method, :alias_method, :define_method
           mark_const_get_override(node.receiver, nesting) if [nil, 'const_get'].include?(literal_argument(node, index: 0))
+          index_enumerator_alias(nesting.first, arguments(node)[0], arguments(node)[1]) if node.name == :alias_method && !node.receiver
         when :include, :prepend
           mark_const_get_override(node.receiver, nesting) if node.receiver && !node.receiver.is_a?(Prism::SelfNode)
         end
@@ -354,6 +356,13 @@ module Necropsy
       # Statements nested inside an expression can depend on runtime control flow.
       conditional ||= !node.is_a?(Prism::ProgramNode) && !node.is_a?(Prism::StatementsNode)
       node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional) }
+    end
+
+    def index_enumerator_alias(owner, name, original)
+      return unless owner && literal_name?(name) && literal_name?(original) && RubyProtocols::ENUMERATOR_FACTORIES.include?(original.unescaped)
+
+      @enumerator_aliases ||= {}
+      (@enumerator_aliases[owner] ||= {})[name.unescaped] = original.unescaped
     end
 
     def constant_write_name(target, nesting)

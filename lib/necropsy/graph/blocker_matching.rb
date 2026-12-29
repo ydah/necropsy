@@ -511,7 +511,7 @@ module Necropsy
       end
       return node.visibility == :public if original_message == 'public_send'
       return node.visibility == :public if original_message == 'public_method' && blocker.message != 'public_method'
-      return true if %w[send __send__ method].include?(original_message)
+      return true if %w[send __send__ method enum_for to_enum].include?(original_message)
       if original_message == 'respond_to?' && blocker.message != 'respond_to?'
         return node.visibility == :public || respond_to_include_private(metadata) != false
       end

@@ -105,6 +105,11 @@ module Necropsy
         (@possible_reads ||= []) << container if context.current_method_name && flow&.return_fact.equal?(container)
       end
 
+      def expanded_arguments(node, context)
+        arguments = node.arguments&.arguments || []
+        arguments.any?(Prism::SplatNode) ? expand_splats(arguments, context.flow_result) : arguments
+      end
+
       def record_arguments(node, context, site = nil)
         arguments = node.arguments&.arguments || []
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
@@ -138,7 +143,7 @@ module Necropsy
            !PASSIVE_READS.include?(site&.message)
           (@possible_reads ||= []) << (receiver_fact || node.receiver)
         end
-        if site && ENUMERATOR_READS.include?(site.message)
+        if site && (ENUMERATOR_READS.include?(site.message) || site.metadata['enumerator_alias'])
           possible = possible_instances(receiver_fact)
           site.metadata['possible_collection_receiver'] = possible if possible
           if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
@@ -175,6 +180,7 @@ module Necropsy
           uncertain = !source || captured || @open[fact] || @escaped[fact]
           reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
           reader.metadata['empty_iteration'] = true if PASSIVE_READS.include?(reader.message)
+          forward_reader_arguments(source, reader) if source&.metadata&.key?('enumerator_arguments')
           next if reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
 
           mark_chain(fact, 'enumerator_consumed', uncertain: uncertain)
@@ -200,6 +206,21 @@ module Necropsy
         return fact || node if fact&.kind == :container || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
 
         source_key(node, fact)
+      end
+
+      def forward_reader_arguments(source, reader)
+        return unless %w[each each_entry entries reverse_each to_a to_h].include?(reader.message)
+
+        extra = reader.metadata['arguments']
+        return unless extra && (!extra['complete'] || extra['positional_count'].positive? || extra['keywords'].any?)
+
+        original = source.metadata.fetch('enumerator_arguments')
+        # Enumerator#each appends arguments and passes both keyword hashes as positional arguments.
+        count = [original, extra].sum { |args| args['positional_count'] + (args['keywords'].empty? ? 0 : 1) }
+        forwarded = { 'complete' => original['complete'] && extra['complete'], 'positional_count' => count, 'keywords' => [] }
+        previous = source.metadata['enumerator_reader_arguments']
+        forwarded['complete'] = false if previous && previous != forwarded
+        source.metadata['enumerator_reader_arguments'] = forwarded
       end
 
       def source_key(node, fact)
@@ -279,7 +300,7 @@ module Necropsy
         receiver = source_key(node.receiver, receiver_fact) || node.receiver
         record_iteration_limit(site, node)
         deferred = RubyProtocols.deferred_enumerator?(site)
-        if !site.metadata['finite_dynamic_dispatch'] && (deferred || lazy_transform?(site))
+        if (site.metadata['enumerator_methods'] || !site.metadata['finite_dynamic_dispatch']) && (deferred || lazy_transform?(site))
           result = flow&.fact_for(node)
           key = result&.origin == 'call_result' ? result : node
           bounded_flow = flow if flow&.issues&.include?('step_budget')

@@ -36,7 +36,8 @@ module Necropsy
         end
 
         def analyze(graph, _project)
-          sites = expanded_call_sites(graph)
+          blockers = []
+          sites = expanded_call_sites(graph, blockers: blockers)
           original_call_site_ids = graph.call_sites.to_set(&:call_site_id)
           derived_sites = sites.reject { |site| original_call_site_ids.include?(site.call_site_id) }
           instantiated_metadata = instantiated_classes_metadata(graph)
@@ -80,6 +81,7 @@ module Necropsy
             edge_evidences: edge_evidences,
             alive_evidences: [],
             uncertainties: {},
+            blockers: blockers,
             observation: { 'rta' => { 'pruning' => pruning.to_s, 'analyzed_sites' => sites.map(&:to_h) } },
             resolutions: resolutions,
             evidences: result_evidences(edge_evidences),
@@ -107,7 +109,7 @@ module Necropsy
           [:complete_resolution].freeze
         end
 
-        def expanded_call_sites(graph)
+        def expanded_call_sites(graph, blockers: [])
           collection_sites, demands = collection_iterations(graph)
           sites = graph.call_sites.each_with_object([]) do |site, expanded|
             expanded << site
@@ -118,6 +120,10 @@ module Necropsy
             else
               demand = demands[site.call_site_id]
               iteration = demand ? activation_site(site, demand) : site
+              if iteration.metadata['enumerator_methods']&.empty? && iteration_requested?(iteration) &&
+                 graph.core_collection_operation(iteration) == 'Kernel'
+                blockers << unknown_enumerator_target(graph, iteration)
+              end
               expanded.concat(implicit_sites(iteration, graph: graph))
             end
           end
@@ -126,6 +132,7 @@ module Necropsy
 
         def implicit_sites(site, graph: nil)
           return [] if site.metadata['symbol_reference'] && site.metadata['original_message'] == 'respond_to?'
+          return enumerator_calls(graph, site) if site.metadata['enumerator_methods']
 
           if graph && site.metadata['implicit_from'] && RubyProtocols::CONVERSION_TYPES.key?(site.message)
             hooks = conversion_hooks(graph, site)
@@ -606,7 +613,8 @@ module Necropsy
           end
 
           if receiver == :same_receiver
-            metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin')
+            metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin',
+                                           'core_container')
             return [site.receiver_kind, site.receiver_name, metadata]
           end
 
@@ -639,11 +647,80 @@ module Necropsy
           [kind, values.first, { 'receiver_candidates' => values, 'receiver_value_fact' => fact }]
         end
 
+        def unknown_enumerator_target(graph, site)
+          kind = site.receiver_kind
+          if %i[implicit self].include?(kind)
+            kind = graph.nodes.exact(site.caller_id)&.kind == :instance_method ? :instance : :constant
+          end
+          Blocker.new(
+            kind: :dynamic_dispatch, source: :rta, suggested_action: :review_receiver_flow,
+            scope_kind: :owner, scope_value: graph.residual_scope_for(site).scope_value,
+            reason: "#{site.message} selects an iteration method at runtime",
+            metadata: call_site_evidence_source(site).merge(
+              'caller_domain' => site.test ? 'test' : 'runtime', 'caller_id' => site.caller_id,
+              'receiver_kind' => kind.to_s, 'original_message' => site.message
+            )
+          )
+        end
+
+        def enumerator_factory(graph, site)
+          owner = graph.core_collection_operation(site)
+          return site if owner == 'Kernel'
+          return if owner
+
+          native = graph.core_protocol_sites(site, 'Kernel').first
+          return native if native
+
+          lookup = graph.method_lookup(site)
+          if lookup.reason == 'constructor_result_unproven' ||
+             (lookup.reason == 'unknown_receiver' && site.metadata['enumerator_methods'] != ['each'])
+            return activation_site(site, :escaped)
+          end
+
+          forwarded = lookup.targets.flat_map do |target|
+            graph.call_sites_for_caller(target.graph_id).filter_map do |call|
+              next unless call.receiver_kind == :super && call.message == site.message
+
+              call.metadata['zsuper'] ? site.metadata['enumerator_methods'] : call.metadata['forwarded_enumerator_methods']
+            end
+          end
+          return if forwarded.empty?
+
+          factory = activation_site(site, :escaped)
+          factory.metadata['enumerator_methods'] = forwarded.flatten.uniq
+          factory
+        end
+
+        def enumerator_calls(graph, source)
+          return [] unless graph && iteration_requested?(source)
+
+          site = enumerator_factory(graph, source)
+          return [] unless site
+
+          container = RubyProtocols.core_container_owner(site)
+          site.metadata.fetch('enumerator_methods').flat_map do |message|
+            next [] if message == 'each' && container && !graph.class_info(container)
+
+            call = derived_protocol_site(site, message, :same_receiver)
+            call.metadata['arguments'] = site.metadata['enumerator_reader_arguments'] || site.metadata.fetch('enumerator_arguments')
+            call.metadata['block_kind'] = 'literal'
+            if site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']
+              call.metadata['possible_iteration'] = true
+              call.metadata['enumerator_escaped'] = true
+            end
+            [call, *implicit_sites(call, graph: graph)]
+          end
+        end
+
         def enumerable_protocol?(site)
           return false if site.metadata['empty_iteration'] || !RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
+          iteration_requested?(site) || !RubyProtocols.deferred_enumerator?(site)
+        end
+
+        def iteration_requested?(site)
           site.metadata['enumerator_consumed'] || site.metadata['enumerator_consumption_unknown'] ||
-            site.metadata['enumerator_escaped'] || !RubyProtocols.deferred_enumerator?(site)
+            site.metadata['enumerator_escaped']
         end
 
         def comparison_protocol?(site)

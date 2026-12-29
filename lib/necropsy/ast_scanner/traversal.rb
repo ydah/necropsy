@@ -557,6 +557,11 @@ module Necropsy
       method_name = context.current_method_name
       if method_name
         record_macro_super(node, context, method_name.to_sym) if context.current_kind == :singleton_method
+        zsuper = node.is_a?(Prism::ForwardingSuperNode)
+        metadata = { 'super' => true, 'zsuper' => zsuper, 'arguments' => zsuper ? incomplete_arguments : call_arguments(node) }
+        if !zsuper && RubyProtocols::ENUMERATOR_FACTORIES.include?(method_name)
+          metadata['forwarded_enumerator_methods'] = enumerator_methods(arguments(node).first, context)
+        end
         add_scanned_call_site(
           source_node: node,
           context: context,
@@ -565,11 +570,7 @@ module Necropsy
           receiver_kind: :super,
           receiver_name: context.owner,
           dynamic: false,
-          metadata: {
-            'super' => true,
-            'zsuper' => node.is_a?(Prism::ForwardingSuperNode),
-            'arguments' => node.is_a?(Prism::ForwardingSuperNode) ? incomplete_arguments : call_arguments(node)
-          }
+          metadata: metadata
         )
       elsif context.dynamic_method_details
         context.dynamic_method_details['forwards_super'] = true

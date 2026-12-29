@@ -59,6 +59,17 @@ module Necropsy
         return
       end
 
+      if @enumerator_aliases && receiver[:kind] != :constant
+        owner = receiver_fact&.exact_instance_types? ? receiver_fact.values.first : receiver[:name]
+        factory = @enumerator_aliases.dig(owner, message)
+        metadata['enumerator_alias'] = factory if factory
+      end
+      if factory || RubyProtocols::ENUMERATOR_FACTORIES.include?(message)
+        offset = metadata['dynamic_dispatch'] ? 1 : 0
+        values = @collection_flow.expanded_arguments(node, context)
+        metadata['enumerator_methods'] = enumerator_methods(values[offset], context)
+        metadata['enumerator_arguments'] = call_arguments(node, values: values, offset: offset + 1)
+      end
       site = scanned_call_site(
         source_node: node,
         context: context,
@@ -79,6 +90,16 @@ module Necropsy
       end
       @collection_flow.record_call(node, context, site, receiver_fact)
       site
+    end
+
+    def enumerator_methods(selector, context)
+      return ['each'] unless selector
+      return [selector.unescaped.to_s] if literal_name?(selector)
+      if selector.is_a?(Prism::CallNode) && !selector.receiver && %i[__method__ __callee__].include?(selector.name)
+        return [context.current_method_name].compact
+      end
+
+      finite_argument_names(selector, context)
     end
 
     def finite_message_names(node, context)

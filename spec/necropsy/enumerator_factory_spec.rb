@@ -1,0 +1,237 @@
+# frozen_string_literal: true
+
+RSpec.describe 'Enumerator factories' do
+  def analyze(source, test: nil)
+    code = <<~RUBY
+      class Bag
+        include Enumerable
+        def each = yield(4)
+        def rows(n = 0) = yield(n)
+        def lookup(key:) = yield(key)
+        def self.rows = yield(0)
+        private def hidden = yield(1)
+      end
+      class Unrelated
+        def each = yield(0)
+        def rows = yield(0)
+      end
+      Unrelated.new
+      #{source}
+    RUBY
+    files = { 'bin/run.rb' => code }
+    files['spec/run_spec.rb'] = test if test
+    with_project(files: files) do |root|
+      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+    end
+  end
+
+  def runtime_methods(report)
+    report.graph.method_nodes.select { |node| report.reachability.runtime_paths.key?(node.graph_id) }.map(&:symbol_id)
+  end
+
+  def candidates(report)
+    report.actionable_candidates.map { |finding| finding.node.symbol_id }
+  end
+
+  {
+    'Bag.new.to_enum.next' => 'Bag#each',
+    'it = Bag.new.enum_for; copy = it; it = nil; copy.first' => 'Bag#each',
+    'Bag.new.public_send(:to_enum).lazy.take(1).force' => 'Bag#each',
+    'Bag.new.to_enum(:map).first' => 'Bag#each',
+    'Bag.new.enum_for(:reverse_each).to_a' => 'Bag#each',
+    '[].chain(Bag.new.enum_for).first' => 'Bag#each',
+    '[1].zip(Bag.new.to_enum)' => 'Bag#each',
+    'Bag.new.to_enum(:rows, 3).peek' => 'Bag#rows',
+    'Bag.new.enum_for("rows").each { |n| n }' => 'Bag#rows',
+    'name = :rows; Bag.new.enum_for(name).first' => 'Bag#rows',
+    'factory = :to_enum; Bag.new.send(factory, :rows).first' => 'Bag#rows',
+    'Bag.new.enum_for(*[:rows, 1]).next' => 'Bag#rows',
+    'args = [:rows]; Bag.new.send(:enum_for, *args).first' => 'Bag#rows',
+    'Bag.new.send(:enum_for, :rows, 1).to_a' => 'Bag#rows',
+    'Bag.new.to_enum(:lookup, key: 7).next' => 'Bag#lookup',
+    'Bag.new.enum_for(:hidden).first' => 'Bag#hidden',
+    'Bag.enum_for(:rows).first' => 'Bag.rows',
+    'Bag.new.to_enum(:rows).to_enum.first' => 'Bag#rows'
+  }.each do |expression, target|
+    it "dispatches #{expression} on the original receiver" do
+      report = analyze(expression)
+      expect(runtime_methods(report)).to contain_exactly(target)
+      expect(candidates(report)).to include('Unrelated#each', 'Unrelated#rows')
+    end
+  end
+
+  it 'preserves finite alternatives and forwarded keyword shape' do
+    report = analyze(<<~RUBY)
+      method = ARGV.empty? ? :each : :rows
+      Bag.new.to_enum(method).first
+      Bag.new.__send__(:enum_for, :lookup, key: 1).first
+    RUBY
+    expect(runtime_methods(report)).to contain_exactly('Bag#each', 'Bag#rows', 'Bag#lookup')
+    site = report.graph.call_sites.find { |call| call.message == 'lookup' }
+    expect(site.metadata.fetch('arguments')).to eq('complete' => true, 'keywords' => ['key'], 'positional_count' => 0)
+  end
+
+  it 'does not invoke the method until a nonempty read' do
+    report = analyze(<<~RUBY)
+      Bag.new.to_enum
+      Bag.new.map.to_enum
+      Bag.new.enum_for(:rows) { 7 }.size
+      Bag.new.to_enum(:rows).take(0)
+      Bag.new.enum_for(ENV.fetch('SELECTOR'))
+      [].chain(Bag.new).enum_for
+      [1].lazy.zip(Bag.new.to_enum)
+    RUBY
+    expect(candidates(report)).to include('Bag#each', 'Bag#rows')
+  end
+
+  it 'keeps built-in factory reads separate from unrelated user methods' do
+    report = analyze(<<~RUBY)
+      Bag.new
+      [1].to_enum.next
+      {}.enum_for.to_a
+      (1..3).to_enum.first
+    RUBY
+
+    expect(runtime_methods(report)).to be_empty
+    expect(candidates(report)).to include('Bag#each', 'Unrelated#each')
+  end
+
+  it 'follows a replacement for the built-in each without activating unrelated classes' do
+    report = analyze('class Range; def each = yield(1); end; (1..3).to_enum.next')
+
+    expect(runtime_methods(report)).to eq(['Range#each'])
+    expect(candidates(report)).to include('Bag#each', 'Unrelated#each')
+  end
+
+  it 'checks only the known receiver when the target name is dynamic' do
+    report = analyze('Bag.new.enum_for(ENV.fetch("SELECTOR")).next')
+    expect(runtime_methods(report)).to be_empty
+    expect(candidates(report)).not_to include('Bag#each', 'Bag#rows', 'Bag#hidden')
+    expect(candidates(report)).to include('Bag.rows', 'Unrelated#each', 'Unrelated#rows')
+  end
+
+  it 'keeps all native factory receivers in a joined value' do
+    report = analyze('bag = ARGV.empty? ? Bag.new : Unrelated.new; bag.enum_for(:rows).first')
+    expect(runtime_methods(report)).to contain_exactly('Bag#rows', 'Unrelated#rows')
+    expect(candidates(report)).to include('Bag#each', 'Unrelated#each')
+  end
+
+  it 'filters the branch whose factory was overridden' do
+    report = analyze(<<~RUBY)
+      class Unrelated
+        def enum_for(*) = []
+      end
+      bag = ARGV.empty? ? Bag.new : Unrelated.new
+      bag.enum_for(:rows).first
+    RUBY
+    expect(runtime_methods(report)).to contain_exactly('Bag#rows', 'Unrelated#enum_for')
+    expect(candidates(report)).to include('Unrelated#rows')
+  end
+
+  it 'keeps an unknown receiver from turning a named read into a proven call' do
+    report = analyze('def self.use(bag) = bag.enum_for(:rows).first; use(Bag.new)')
+    expect(candidates(report)).not_to include('Bag#rows')
+    expect(runtime_methods(report)).not_to include('Bag#rows')
+    expect(candidates(report)).to include('Bag#each')
+  end
+
+  it 'recognizes the current method in an iterator fallback' do
+    report = analyze(<<~RUBY)
+      class Bag
+        def walk
+          return enum_for(__method__) unless block_given?
+          yield 1
+        end
+      end
+      Bag.new.walk.first
+    RUBY
+    site = report.graph.call_sites.find { |call| call.message == 'enum_for' }
+    expect(site.metadata.fetch('enumerator_methods')).to eq(['walk'])
+    expect(candidates(report)).to include('Bag#each', 'Bag#rows')
+  end
+
+  it 'checks the receiver for a factory override' do
+    report = analyze(<<~RUBY)
+      class Replacement
+        def first = 4
+      end
+      class Bag
+        def enum_for(*) = Replacement.new
+      end
+      Bag.new.enum_for(:rows).first
+    RUBY
+    expect(runtime_methods(report)).to contain_exactly('Bag#enum_for', 'Replacement#first')
+    expect(candidates(report)).to include('Bag#rows')
+  end
+
+  it 'resolves a literal alias for an inherited factory without matching other receivers' do
+    report = analyze(<<~RUBY)
+      class Bag
+        alias walk enum_for
+      end
+      class Unrelated
+        def walk(*) = []
+      end
+      bag = Bag.new
+      bag.walk(:rows).first
+      Unrelated.new.walk(:rows).first
+    RUBY
+    expect(runtime_methods(report)).to include('Bag#rows', 'Unrelated#walk')
+    expect(candidates(report)).to include('Unrelated#rows')
+  end
+
+  it 'keeps an alias of a replacement method separate from the built-in factory' do
+    report = analyze('class Bag; def enum_for(*) = []; alias_method :walk, :enum_for; end; Bag.new.walk(:rows).first')
+    expect(candidates(report)).to include('Bag#rows')
+  end
+
+  [
+    'class Bag; def enum_for(*) = super; end; Bag.new.enum_for(:rows).first',
+    'class Bag; def to_enum(*) = super(:rows); end; Bag.new.to_enum.next'
+  ].each do |expression|
+    it "retains a native call through #{expression}" do
+      report = analyze(expression)
+      expect(candidates(report)).not_to include('Bag#rows')
+      expect(candidates(report)).to include('Unrelated#rows', 'Bag#each')
+    end
+  end
+
+  it 'appends reader arguments to the original positional arguments' do
+    report = analyze('class Bag; def pair(a, b) = yield(a, b); end; Bag.new.enum_for(:pair, 1).each(2) { |a, b| a + b }')
+    expect(runtime_methods(report)).to contain_exactly('Bag#pair')
+    site = report.graph.call_sites.find { |call| call.message == 'pair' }
+    expect(site.metadata.dig('arguments', 'positional_count')).to eq(2)
+  end
+
+  it 'passes keyword hashes positionally when the reader adds arguments' do
+    report = analyze('class Bag; def pair(a, b) = yield(a, b); end; Bag.new.enum_for(:pair, key: 1).to_a(value: 2)')
+    expect(runtime_methods(report)).to contain_exactly('Bag#pair')
+    site = report.graph.call_sites.find { |call| call.message == 'pair' }
+    expect(site.metadata.fetch('arguments')).to eq('complete' => true, 'keywords' => [], 'positional_count' => 2)
+  end
+
+  it 'dispatches a custom collection method instead of its Enumerable implementation' do
+    report = analyze('class Bag; def map = yield(1); end; Bag.new.enum_for(:map).first')
+    expect(runtime_methods(report)).to contain_exactly('Bag#map')
+    expect(candidates(report)).to include('Bag#each')
+  end
+
+  it 'protects an escaped iterator and its helpers without marking them as executed' do
+    report = analyze(<<~RUBY)
+      class Bag
+        def entries_for = enum_for(:pending)
+        def pending = yield(work)
+        private def work = 1
+      end
+      Bag.new.entries_for
+    RUBY
+    expect(candidates(report)).not_to include('Bag#pending', 'Bag#work')
+    expect(runtime_methods(report)).to contain_exactly('Bag#entries_for')
+  end
+
+  it 'keeps iteration in tests out of runtime reachability' do
+    report = analyze('', test: 'Bag.new.enum_for(:rows).next')
+    expect(runtime_methods(report)).to be_empty
+    expect(report.findings).to include(have_attributes(node: have_attributes(symbol_id: 'Bag#rows'), classification: :test_only_reachable))
+  end
+end

@@ -299,6 +299,17 @@ module Necropsy
 
           return
         end
+        if site.metadata['enumerator_methods']
+          if (factory = site.metadata['enumerator_alias'])
+            alias_target = method_lookup(site).targets.any? { |target| target.defined_via == :alias_method }
+            return 'Kernel' if alias_target && core_protocol_site(site.with(message: factory), 'Kernel')
+
+            return
+          end
+          return 'Kernel' if method_lookup(site).reason == 'core_protocol' || core_protocol_site(site, 'Kernel') == site
+
+          return
+        end
         return unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
         if (container = RubyProtocols.core_container_owner(site) || inherited_array_zip_receiver(site))
@@ -974,6 +985,11 @@ module Necropsy
         end
 
         unless target_index
+          if site.metadata['enumerator_methods'] && !unavailable && !dynamic_ancestry_uncertain?(site) &&
+             entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
+            return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
+          end
+
           if %w[== != ===].include?(site.message) && !dynamic_ancestry_uncertain?(site) &&
              entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
             return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_equality')

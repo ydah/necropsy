@@ -101,8 +101,8 @@ module Necropsy
         }
       end
 
-      def call_arguments(node, offset: 0)
-        values = Array(node.arguments&.arguments).drop(offset)
+      def call_arguments(node, offset: 0, values: arguments(node))
+        values = values.drop(offset)
         keyword_hash = values.find { |argument| argument.is_a?(Prism::KeywordHashNode) }
         positional = values.grep_v(Prism::KeywordHashNode)
         keyword_elements = Array(keyword_hash&.elements)
