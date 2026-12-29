@@ -9,6 +9,38 @@ module Necropsy
       end
 
       def call
+        propagate_uncertainty
+        protect_module_function_sources
+      end
+
+      private
+
+      attr_reader :graph, :reachability
+
+      def protect_module_function_sources
+        graph.method_nodes.each do |copy|
+          next unless copy.defined_via == :module_function
+
+          graph.definitions_for("#{copy.owner}##{copy.name}").each do |source|
+            next unless source.file == copy.file && source.line == copy.line && source.end_line == copy.end_line
+
+            required, candidates = [copy, source].partition do |node|
+              reachable?(node.graph_id) || reachability.test_paths.key?(node.graph_id) ||
+                graph.dynamic_alive?(node.graph_id) || graph.matching_blockers(node).any?
+            end
+            next unless required.one?
+
+            graph.add_blocker(Blocker.new(
+                                kind: :declaration_dependency, scope_kind: :definition, scope_value: candidates.first.graph_id,
+                                source: :reachability, suggested_action: :review_method_activation,
+                                reason: "The same module_function definition also defines #{required.first.symbol_id}",
+                                metadata: { 'file' => copy.file, 'line' => copy.line, 'related_definition_id' => required.first.graph_id }
+                              ))
+          end
+        end
+      end
+
+      def propagate_uncertainty
         blockers = graph.blockers
         bodies = blockers.select { |blocker| blocker.metadata['synthetic_body_definition_id'] && blocker.caller_domain == :runtime }
                          .group_by { |blocker| dispatch_caller(blocker) }
@@ -62,10 +94,6 @@ module Necropsy
           end
         end
       end
-
-      private
-
-      attr_reader :graph, :reachability
 
       def activate_bodies(definitions, pending, &)
         activate_targets(definitions.select { |blocker| blocker.metadata['forwards_super'] }, pending, &)

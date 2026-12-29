@@ -75,8 +75,12 @@ module Necropsy
         components = [score_component("base(#{classification})", score, 'Base classification score')]
 
         if blockers.any?
-          components << score_component('matching_blocker', 0.0, 'Incomplete runtime dispatch matches this definition')
-          reasons << "Blocked by #{blockers.length} unresolved runtime dispatch#{'es' unless blockers.one?}."
+          declarations, dispatches = blockers.partition { |blocker| blocker.kind == :declaration_dependency }
+          components << score_component('matching_blocker', 0.0, 'A blocker applies to this definition')
+          reasons.concat(declarations.map(&:reason).uniq)
+          if dispatches.any?
+            reasons << "Blocked by #{dispatches.length} unresolved runtime dispatch#{'es' unless dispatches.one?}."
+          end
         end
 
         if graph.uncertainties(node.graph_id).any?

@@ -360,7 +360,11 @@ module Necropsy
           visit_def(argument, definition_context)
           next class_method ? [argument.name.to_s] : []
         end
-        next [argument.unescaped.to_s] if literal_name?(argument)
+        if literal_name?(argument)
+          name = argument.unescaped.to_s
+          record_declaration_dependency(node, target, name, node.name, singleton: class_method || target.singleton_scope)
+          next [name]
+        end
 
         visit(argument, context)
         result = argument.is_a?(Prism::CallNode) && ATTR_MACROS.include?(argument.name) ? accessor_names(argument).first : []
@@ -418,6 +422,7 @@ module Necropsy
           definition_context.visibility = :private
           visit_def(argument, definition_context)
         elsif literal_name?(argument)
+          record_declaration_dependency(node, context, literal_value(argument), :module_function, singleton: false)
           names << literal_value(argument)
         else
           unknown << argument
@@ -561,6 +566,7 @@ module Necropsy
     end
 
     def record_alias_method(context, source_node, new_name, old_name)
+      record_declaration_dependency(source_node, context, old_name, :alias, singleton: context.singleton_scope)
       kind = context.singleton_scope ? :singleton_method : :instance_method
       separator = kind == :singleton_method ? '.' : '#'
       id = "#{context.owner}#{separator}#{new_name}"
@@ -605,6 +611,15 @@ module Necropsy
         receiver_kind: :instance,
         receiver_name: context.owner,
         metadata: initialize_metadata
+      )
+    end
+
+    def record_declaration_dependency(node, context, name, operation, singleton:)
+      record_semantic_blocker(
+        :declaration_dependency, node, context,
+        "#{operation} at #{context.relative_file}:#{node.location.start_line} needs #{name} when the file loads",
+        receiver_kind: singleton ? :constant : :instance, suggested_action: :review_method_activation,
+        details: { 'message' => name, 'operation' => operation.to_s }
       )
     end
 

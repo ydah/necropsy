@@ -5,7 +5,7 @@ module Necropsy
     VISIBILITY_INDEPENDENT_BLOCKERS = %i[
       analyzer_failure duplicate_definition parse_incomplete rails_route_health reference_scan_incomplete
       reference_scope_incomplete source_discovery_incomplete uncertain_caller unparsed_external_reference
-      dynamic_singleton_definition unsound_rta_pruning visibility_activation
+      dynamic_singleton_definition unsound_rta_pruning visibility_activation declaration_dependency
     ].freeze
     private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
 
@@ -471,7 +471,7 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
-      if %i[dynamic_dispatch dynamic_unbound_method method_presence].include?(blocker.kind) ||
+      if %i[dynamic_dispatch dynamic_unbound_method method_presence declaration_dependency].include?(blocker.kind) ||
          (blocker.kind == :visibility_activation && receiver_kind)
         return method_tables(blocker, owner, receiver_kind).any? do |table_owner, kind|
           method_table_matches?(blocker, node, table_owner, kind)

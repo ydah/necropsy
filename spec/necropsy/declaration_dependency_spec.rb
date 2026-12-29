@@ -1,0 +1,82 @@
+# frozen_string_literal: true
+
+RSpec.describe 'references required when Ruby evaluates method declarations' do
+  def analyze(body, call: '', extra: {})
+    source = "module Tool\n  #{body}\nend\n"
+    with_project(files: { 'lib/tool.rb' => source, 'bin/run.rb' => "require_relative '../lib/tool'\n#{call}" }.merge(extra)) do |root|
+      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+    end
+  end
+
+  def finding(report, name = 'Tool#work')
+    report.findings.find { |entry| entry.node.symbol_id == name }
+  end
+
+  [
+    'module_function :work', 'private :work', 'protected "work"', 'public [:work]',
+    'alias run work', 'alias_method :run, :work'
+  ].each do |directive|
+    it "keeps the target of #{directive} without treating its body as executed" do
+      report = analyze("def work = helper\n  #{directive}\n  private def helper = :ok")
+
+      expect(finding(report)).to have_attributes(classification: :blocked, actionability: :diagnostic)
+      expect(finding(report).blockers).to include(have_attributes(kind: :declaration_dependency,
+                                                                  metadata: include('file' => 'lib/tool.rb', 'line' => 3)))
+      expect(finding(report).reasons).to include(%r{lib/tool.rb:3 needs work})
+      expect(finding(report).reasons).not_to include(/unresolved runtime dispatch/)
+      expect(finding(report, 'Tool#helper')).to be_actionable
+    end
+  end
+
+  it 'keeps the right side of a named singleton visibility change' do
+    report = analyze("def work = :instance\n  def self.work = :class\n  private_class_method :work")
+
+    expect(finding(report, 'Tool.work')).not_to be_actionable
+    expect(finding(report)).to be_actionable
+  end
+
+  it 'links an explicit module function to its definition in a reopened module' do
+    report = analyze('def work = :ok', call: "require_relative '../lib/copy'\nTool.work",
+                                       extra: { 'lib/copy.rb' => "module Tool\n  module_function :work\nend\n" })
+
+    expect(finding(report)).not_to be_actionable
+    expect(finding(report).blockers).to include(have_attributes(kind: :declaration_dependency,
+                                                                metadata: include('file' => 'lib/copy.rb', 'line' => 2)))
+  end
+
+  ["module_function\n  def work = 1", 'module_function def work = 1'].each do |body|
+    it "protects the source of a live singleton copy in #{body.inspect}" do
+      report = analyze(body, call: 'Tool.work')
+
+      expect(finding(report)).not_to be_actionable
+      expect(report.reachability.runtime_paths).not_to have_key(finding(report).node.graph_id)
+    end
+  end
+
+  it 'protects a public copy when its private instance definition is used through a mixin' do
+    report = analyze("module_function\n  def work = 1", call: <<~RUBY)
+      class Job
+        include Tool
+        def run = work
+      end
+      Job.new.run
+    RUBY
+
+    expect(finding(report, 'Tool.work')).not_to be_actionable
+  end
+
+  it 'keeps standalone visibility wrappers and unrelated declarations eligible' do
+    report = analyze("private def work = 1\n  def self.build = 1\n  private_class_method def self.spare = 2")
+
+    expect(finding(report)).to be_actionable
+    expect(finding(report, 'Tool.spare')).to be_actionable
+    expect(finding(report, 'Tool.build')).to be_actionable
+  end
+
+  it 'retains review candidates when neither copy is needed' do
+    report = analyze("module_function\n  def work = :unused")
+
+    expect(finding(report)).to be_actionable
+    expect(finding(report, 'Tool.work')).to be_actionable
+  end
+end
