@@ -89,8 +89,7 @@ module Necropsy
       @observation = {}
       record_generated_macro_observation(scan_result.nodes)
       @resolution_ledger = Graph::ResolutionLedger.new(self)
-      @duplicate_blockers_initialized = false
-      scan_result.nodes.each { |node| add_node(node) }
+      scan_result.nodes.each { |node| nodes.add(node) unless nodes.exact(node.graph_id) }
       if @class_infos.each_value.any?(&:test_relations)
         @test_dispatch = Graph::RubyDispatch.new(self, test: true)
         @mixin_site_domains = {}
@@ -102,7 +101,6 @@ module Necropsy
         end
       end
       register_duplicate_definition_blockers
-      @duplicate_blockers_initialized = true
       register_incomplete_source_blockers
       scan_result.semantic_blockers.each { |blocker| add_blocker(blocker) }
       retain_known_instantiated_classes
@@ -115,7 +113,7 @@ module Necropsy
 
       reset_dispatch
       added = nodes.add(node)
-      register_duplicate_definition_blocker(node.symbol_id) if @duplicate_blockers_initialized
+      register_duplicate_definition_blocker(node.symbol_id)
       refresh_resolution_derived_state
       added
     end

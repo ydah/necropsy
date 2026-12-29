@@ -1,6 +1,15 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::CallGraph do
+  it 'keeps the first physical definition both at initialization and during later additions' do
+    original = node('Job#run', owner: 'Job')
+    duplicate = original.with(line: 2, end_line: 2)
+    graph = graph_with(nodes: [original, duplicate])
+    expect(graph.nodes.exact(original.graph_id)).to equal(original)
+    expect(graph.add_node(duplicate)).to equal(original)
+    expect(graph.definitions_for('Job#run')).to eq([original])
+  end
+
   it 'caches singleton lookup chains and invalidates them when definitions change' do
     graph = graph_with(
       nodes: [node('Child.run', owner: 'Child', name: 'run', kind: :singleton_method)],
