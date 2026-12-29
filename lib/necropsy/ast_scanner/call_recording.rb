@@ -40,7 +40,10 @@ module Necropsy
       end
       compact_receiver_fact = compact_receiver_fact(receiver_fact)
       metadata['receiver_value_fact'] = compact_receiver_fact if compact_receiver_fact
-      argument_facts = arguments(node).map { |argument| compact_receiver_fact(context.flow_result&.fact_for(argument)) }
+      argument_facts = arguments(node).map do |argument|
+        fact = context.flow_result&.fact_for(argument)
+        fact&.exact_class_object? ? fact.to_h : compact_receiver_fact(fact)
+      end
       metadata['argument_value_facts'] = argument_facts if argument_facts.any?
       load_reference = load_reference_metadata(node)
       metadata['load_reference'] = load_reference if load_reference

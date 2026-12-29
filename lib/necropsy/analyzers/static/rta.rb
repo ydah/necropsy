@@ -129,6 +129,7 @@ module Necropsy
               expanded.concat(implicit_sites(iteration, graph: graph))
             end
           end
+          sites.concat(forwarded_block_conversions(graph))
           sites.concat(graph.test_mixin_sites(sites) { |site| rta_candidates(graph, site) })
         end
 
@@ -180,6 +181,33 @@ module Necropsy
         end
 
         private
+
+        def forwarded_block_conversions(graph)
+          names = graph.method_signatures.filter_map do |id, signature|
+            graph.nodes.exact(id)&.name if signature['block_conversions']
+          end
+          names.uniq.flat_map do |name|
+            graph.call_sites_for_message(name).flat_map do |site|
+              next [] unless site.metadata['argument_value_facts']
+
+              positions = rta_candidates(graph, site).flat_map { |node| graph.method_signatures.dig(node.graph_id, 'block_conversions') || [] }
+              positions.uniq.flat_map { |index| block_conversion(graph, site, index) }
+            end
+          end
+        end
+
+        def block_conversion(graph, site, position)
+          index = site.metadata['dynamic_dispatch'] ? position + 1 : position
+          conversion = derived_protocol_site(site, 'to_proc', [:argument, index], index: index + 1)
+          return [] if conversion.receiver_kind == :unknown
+
+          if conversion.receiver_kind == :instance
+            owners = conversion.metadata['receiver_candidates']
+            return [] if owners.all? { |owner| native_type?(graph, owner, 'Proc') }
+          end
+
+          [conversion, *conversion_hooks(graph, conversion)]
+        end
 
         def conversion_hooks(graph, site)
           lookup = graph.method_lookup(site)

@@ -132,6 +132,53 @@ RSpec.describe 'implicit iteration and conversion in Ruby syntax' do
     expect(report.findings.first.classification).to eq(:test_only_reachable)
   end
 
+  ['Consumer.new.run(Other.new, Bag.new)', 'Consumer.new.send(:run, Other.new, Bag.new)'].each do |expression|
+    it "keeps the block conversion tied to the correct positional argument of #{expression}" do
+      report = analyze(expression, definitions: <<~RUBY)
+        class Parent; def run = 1; end
+        class Consumer < Parent; def run(ignored, converter) = super(&converter); end
+        class Bag; private def to_proc = ->(x) { x }; end
+        class Other; def to_proc = -> { 1 }; end
+      RUBY
+      expect(runtime_methods(report)).to include('Consumer#run', 'Bag#to_proc')
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Other#to_proc')
+    end
+  end
+
+  it 'uses typed class objects as forwarded block arguments' do
+    report = analyze('Consumer.map(Bag)', definitions: <<~RUBY)
+      class Consumer; def self.map(converter) = [1].map(&converter); end
+      class Bag; def self.to_proc = ->(x) { x }; end
+    RUBY
+    expect(runtime_methods(report)).to contain_exactly('Consumer.map', 'Bag.to_proc')
+  end
+
+  it 'follows conversion hooks on a forwarded block argument' do
+    report = analyze('Consumer.map(Bag.new)', definitions: <<~RUBY)
+      class Consumer; def self.map(converter) = [1].map(&converter); end
+      class Bag
+        def respond_to_missing?(*) = true
+        def method_missing(*) = ->(x) { x }
+      end
+    RUBY
+    expect(runtime_methods(report)).to include('Bag#respond_to_missing?', 'Bag#method_missing')
+  end
+
+  it 'does not convert overwritten arguments or Proc subclasses' do
+    report = analyze('Consumer.map(Bag.new, Callable.new { |x| x })', definitions: <<~RUBY)
+      class Consumer
+        def self.map(first, second)
+          first = nil
+          [1].map(&first)
+          [1].map(&second)
+        end
+      end
+      class Bag; def to_proc = ->(x) { x }; end
+      class Callable < Proc; def to_proc = self; end
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag#to_proc', 'Callable#to_proc')
+  end
+
   ['[*Bag.new]', 'x, y = Bag.new', '{ **Bag.new }', '[1].map(&Bag.new)'].each do |expression|
     it "checks custom availability hooks before converting #{expression}" do
       report = analyze(expression, definitions: <<~RUBY)

@@ -89,7 +89,7 @@ module Necropsy
         def conversion_for(input, possible)
           if input.iteration.receiver_kind == :instance
             owners = input.iteration.metadata.fetch('receiver_candidates', [])
-            return :array if owners.any? && owners.all? { |owner| array_type?(owner) }
+            return :array if owners.any? && owners.all? { |owner| native_type?(graph, owner, 'Array') }
           end
           return :iterable if input.iteration.receiver_kind == :unknown
 
@@ -108,16 +108,6 @@ module Necropsy
           return :iterable if results == ['nil']
 
           :unknown
-        end
-
-        def array_type?(owner)
-          parents = Set.new
-          while owner && parents.add?(owner)
-            return true if owner == 'Array'
-
-            owner = graph.class_info(owner)&.superclass
-          end
-          false
         end
 
         def iteration_availability(input, possible)

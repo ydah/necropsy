@@ -80,7 +80,7 @@ module Necropsy
         record_syntax_call(node.value, context, 'to_hash', 'keyword_splat')
         visit_children(node, context)
       when Prism::BlockArgumentNode
-        record_syntax_call(node.expression, context, 'to_proc', 'block_argument')
+        record_block_argument(node.expression, context)
         visit_children(node, context)
       when Prism::MultiWriteNode
         @collection_flow.possible_read(node.value, context)
@@ -146,6 +146,24 @@ module Necropsy
       end
       value_fact = receiver ? receiver[:value_fact] : fact.to_h.merge('values' => owners)
       emit_syntax_call(operand, context, message, operation, kind, owners, value_fact)
+    end
+
+    def record_block_argument(operand, context)
+      return unless operand
+
+      fact = context.flow_result&.fact_for(operand)
+      if operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
+        index = context.method_parameters&.requireds&.index do |parameter|
+          parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == operand.name
+        end
+        signature = method_signatures[context.current_caller_id]
+        if index && signature
+          positions = (signature['block_conversions'] ||= [])
+          positions << index unless positions.include?(index)
+          return
+        end
+      end
+      record_syntax_call(operand, context, 'to_proc', 'block_argument', fact)
     end
 
     def native_container?(owner, type)
@@ -251,6 +269,7 @@ module Necropsy
       method_context.owner = owner
       method_context.current_caller_id = definition.graph_id
       method_context.current_method_name = node.name.to_s
+      method_context.method_parameters = node.parameters
       method_context.current_kind = kind
       method_context.singleton_scope = false
       method_context.visibility = :public

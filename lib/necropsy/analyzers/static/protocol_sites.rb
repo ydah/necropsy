@@ -6,9 +6,19 @@ module Necropsy
   module Analyzers
     module Static
       module ProtocolSites
-        PROTOCOL_ARITIES = { 'to_s' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
+        PROTOCOL_ARITIES = { 'to_s' => 0, 'to_proc' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
 
         private
+
+        def native_type?(graph, owner, type)
+          parents = Set.new
+          while owner && parents.add?(owner)
+            return true if owner == type
+
+            owner = graph.class_info(owner)&.superclass
+          end
+          false
+        end
 
         def may_forward_iteration?(graph, lookup)
           lookup.targets.any? do |target|
