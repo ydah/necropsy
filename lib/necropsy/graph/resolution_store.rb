@@ -130,9 +130,7 @@ module Necropsy
     end
 
     def sorted_resolution_records
-      @sorted_resolution_records ||= @resolution_records_by_key.values.sort_by do |record|
-        resolution_record_key(record)
-      end.freeze
+      @sorted_resolution_records ||= @resolution_records_by_key.sort_by(&:first).map!(&:last).freeze
     end
 
     def resolution_records_by_call_site
@@ -155,21 +153,20 @@ module Necropsy
 
     def rebuild_resolution_derived_state
       remove_blockers_matching(validate_retained: false) { |blocker| resolution_store_blocker?(blocker) }
-      resolution_blockers.each { |blocker| add_blocker(blocker) }
-      observation['call_site_resolutions'] = resolution_diagnostic
+      blockers = sorted_resolution_records.filter_map { |record| residual_resolution_blocker(record) }
+      conflicts = resolution_conflicts
+      blockers.concat(conflicts.flat_map { |conflict| resolution_conflict_blockers(conflict) })
+      issues = resolution_issues
+      blockers.concat(issues.flat_map { |issue| invalid_resolution_blockers(issue) })
+      canonicalizer = BoundedCanonicalizer.new
+      blockers.sort_by { |blocker| canonicalizer.dump(blocker.to_h) }.each { |blocker| add_blocker(blocker) }
+      observation['call_site_resolutions'] = resolution_diagnostic(conflicts, issues)
     end
 
     def refresh_resolution_derived_state
       return if @resolution_records_by_key.empty? && @malformed_resolution_issues.empty?
 
       rebuild_resolution_derived_state
-    end
-
-    def resolution_blockers
-      blockers = sorted_resolution_records.filter_map { |record| residual_resolution_blocker(record) }
-      blockers.concat(resolution_conflicts.flat_map { |conflict| resolution_conflict_blockers(conflict) })
-      blockers.concat(resolution_issues.flat_map { |issue| invalid_resolution_blockers(issue) })
-      blockers.sort_by { |blocker| canonical_payload(blocker.to_h) }
     end
 
     def residual_resolution_blocker(record)
@@ -245,6 +242,7 @@ module Necropsy
 
     def same_producer_conflicts
       sorted_resolution_records.group_by(&:identity_key).filter_map do |identity_key, records|
+        next if records.one?
         next unless records.map { |record| record.resolution.to_h }.uniq.length > 1
 
         conflict_payload('same_producer_divergence', records, identity_key.first)
@@ -255,7 +253,11 @@ module Necropsy
       sorted_resolution_records.group_by do |record|
         [record.resolution.call_site_id, record.assumptions]
       end.flat_map do |(call_site_id, _assumptions), records|
+        next EMPTY_RESOLUTION_RECORDS if records.one?
+
         complete = records.select { |record| record.resolution.status == :complete }
+        next EMPTY_RESOLUTION_RECORDS if complete.empty?
+
         partial = records.select { |record| record.resolution.status == :partial }
         complete_conflicts(call_site_id, complete) + complete_partial_conflicts(call_site_id, complete, partial)
       end
@@ -306,7 +308,7 @@ module Necropsy
     def resolution_reference_issues(record)
       resolution = record.resolution
       issues = []
-      sites = @call_sites_by_id.fetch(resolution.call_site_id, [])
+      sites = @call_sites_by_id.fetch(resolution.call_site_id, EMPTY_RESOLUTION_RECORDS)
       if sites.length != 1
         issues << resolution_issue(
           sites.empty? ? 'unknown_call_site' : 'ambiguous_call_site', record,
@@ -482,15 +484,20 @@ module Necropsy
       sites.first if sites.one?
     end
 
-    def resolution_diagnostic
-      conflicts = resolution_conflicts
-      issues = resolution_issues
+    def resolution_diagnostic(conflicts, issues)
+      # Keep generated diagnostic samples independent of blocker metadata.
+      conflict_samples = conflicts.first(DIAGNOSTIC_SAMPLE_LIMIT).map do |conflict|
+        conflict.merge('producers' => conflict.fetch('producers').dup)
+      end
+      issue_samples = issues.first(DIAGNOSTIC_SAMPLE_LIMIT).map do |issue|
+        issue['kind'] == 'malformed_resolution' ? issue : issue.dup
+      end
       {
         'status_counts' => resolution_status_counts.transform_keys(&:to_s),
         'conflict_count' => conflicts.length,
-        'conflicts' => conflicts.first(DIAGNOSTIC_SAMPLE_LIMIT),
+        'conflicts' => conflict_samples,
         'issue_count' => issues.length,
-        'issues' => issues.first(DIAGNOSTIC_SAMPLE_LIMIT)
+        'issues' => issue_samples
       }
     end
 

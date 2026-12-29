@@ -55,6 +55,21 @@ RSpec.describe Necropsy::ResolutionStore do
     expect(graph.edges).to eq([])
   end
 
+  it 'retains the latest duplicate in canonical record order without introducing a conflict' do
+    caller = node('Caller#run')
+    site = call_site(caller_id: caller.graph_id, message: 'run', call_site_id: 'call:v1:deduplicated')
+    graph = graph_with(nodes: [caller], call_sites: [site])
+    first = resolution_record(site_id: site.call_site_id, targets: [], status: :complete, producer: 'a')
+    last = resolution_record(site_id: site.call_site_id, targets: [], status: :complete, producer: 'z')
+    replacement = Necropsy::ResolutionRecord.from_h(first.to_h)
+
+    graph.apply_result(analyzer_result(resolutions: [last, first, replacement]))
+
+    expect(graph.resolution_records(site.call_site_id)).to eq([first, last])
+    expect(graph.resolution_records.first).to equal(replacement)
+    expect(graph.resolution_conflicts).to be_empty
+  end
+
   it 'indexes call sites by message and accepted or rejected physical definition' do
     caller = node('Caller#run')
     accepted = node('Accepted#render', owner: 'Accepted', name: 'render')
@@ -184,6 +199,10 @@ RSpec.describe Necropsy::ResolutionStore do
     expect(graph.matching_blockers(second_target).map(&:kind)).to include(:resolution_conflict)
     expect(graph.matching_blockers(unrelated_target).map(&:kind)).not_to include(:resolution_conflict)
     expect(graph.edges.map(&:callee_id)).to contain_exactly(first_target.graph_id, second_target.graph_id)
+
+    blocker = graph.blockers.find { |item| item.kind == :resolution_conflict }
+    sample = graph.observation.fetch('call_site_resolutions').fetch('conflicts').first
+    expect(sample.fetch('producers')).not_to equal(blocker.metadata.fetch('producers'))
   end
 
   it 'keeps targetless conflicts diagnostic-only while residual scopes remain blocking' do
@@ -302,6 +321,12 @@ RSpec.describe Necropsy::ResolutionStore do
     )
     expect(graph.blockers.map(&:kind)).to include(:resolution_invalid)
     expect(graph.observation.fetch('call_site_resolutions')).to include('issue_count' => 2)
+
+    blocker = graph.blockers.find { |item| item.kind == :resolution_invalid }
+    issue = blocker.metadata.fetch('resolution_issue')
+    sample = graph.observation.fetch('call_site_resolutions').fetch('issues').find { |item| item == issue }
+    expect(sample).to eq(issue)
+    expect(sample).not_to equal(issue)
   end
 
   it 'refreshes resolution issues, blockers, and diagnostics as a target and its edge are added' do
