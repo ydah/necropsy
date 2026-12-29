@@ -4,6 +4,16 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Follow Ruby inheritance and mixin callbacks, including `Class.new(self)`.
+  Keep test-only mixins out of production method lookup.
+- Resolve `super` through namespace aliases and Ruby's core ancestors.
+  Use the implicit method's own arguments for comparisons, string conversion
+  and reflection hooks.
+- Track string-named module functions, `attr` declarations and qualified
+  `Struct` and `Data` assignments. Skip phantom readers for `attr_writer`
+  and treat the name and options of a `Struct` separately from its members.
+- Reduce repeated work when registering entry points, hashing grouped
+  declarations and copying module function calls.
 - Follow RuboCop callbacks, lifecycle hooks and predicates called from
   `def_node_matcher` and `def_node_search` patterns.
 - Resolve fixed paths relative to `__dir__` in `require`, `require_relative`

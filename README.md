@@ -39,6 +39,8 @@ and external references visible as blockers.
   `public_instance_method`, including `bind_call` and `bind(...).call`
 - Visibility-aware checks with `method_defined?`, `public_method_defined?`,
   `protected_method_defined?` and `private_method_defined?`
+- Ruby inheritance and mixin callbacks, including private hooks and calls
+  triggered by `Class.new`
 - Rails routes, callbacks, views, components, migrations, plain Ruby, and test
   entry points
 - RuboCop event handlers, lifecycle hooks and calls from NodePattern matchers
@@ -283,6 +285,24 @@ Important scope rules:
 
 The scan cache is enabled by default and is invalidated when analyzed files,
 reference files, or configuration values change.
+
+### Ruby hooks and mixins
+
+When Necropsy resolves the parent in `class Job < Parent` or
+`Class.new(Parent)`, it follows `Parent.inherited` and its helpers.
+It also follows the hooks on each known module passed to a mixin operation.
+
+| Operation | Hooks on `Feature` |
+| --- | --- |
+| `include Feature` | `append_features`, `included` |
+| `prepend Feature` | `prepend_features`, `prepended` |
+| `extend Feature` | `extend_object`, `extended` |
+
+These calls keep their original caller. For example, a hook reached only
+through a test can appear as `test_only_reachable`. A test that prepends a
+fake implementation leaves the production lookup order unchanged. Ruby can
+also compute ancestors at runtime. Check the reported blockers before
+removing code that depends on dynamic mixins.
 
 ### RuboCop extensions
 
