@@ -5,7 +5,7 @@ module Necropsy
     VISIBILITY_INDEPENDENT_BLOCKERS = %i[
       analyzer_failure duplicate_definition parse_incomplete rails_route_health reference_scan_incomplete
       reference_scope_incomplete source_discovery_incomplete uncertain_caller unparsed_external_reference
-      unsound_rta_pruning visibility_activation
+      dynamic_singleton_definition unsound_rta_pruning visibility_activation
     ].freeze
     private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
 

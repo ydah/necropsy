@@ -78,15 +78,15 @@ module Necropsy
       owner = definition_owner(node, context)
       unless owner
         visit(node.receiver, context) if node.receiver
+        details = unresolved_method_details(node, context, :dynamic_singleton_method, node.name.to_s)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
           context,
           'singleton method receiver is not statically bounded',
           suggested_action: :make_singleton_receiver_static,
-          force_global: true
+          scope_owner: nil, details: details
         )
-        visit_synthetic_body(node.body, context, :dynamic_singleton_method)
         return
       end
 
@@ -256,13 +256,14 @@ module Necropsy
       visit(node.block, context) if node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
     end
 
-    def visit_synthetic_body(body, context, purpose)
-      return unless body
+    def visit_synthetic_body(body, context, purpose, parameters: nil, method_name: nil)
+      source = body || parameters
+      return unless source
 
       synthetic = add_definition(
-        symbol_id: "synthetic:#{purpose}:#{context.relative_file}:#{body.location.start_line}",
+        symbol_id: "synthetic:#{purpose}:#{context.relative_file}:#{source.location.start_line}",
         kind: :block_entry,
-        source_node: body,
+        source_node: source,
         context: context,
         defined_via: purpose,
         owner: context.owner,
@@ -271,10 +272,11 @@ module Necropsy
       )
       body_context = context.dup
       body_context.current_caller_id = synthetic.graph_id
-      body_context.current_method_name = nil
+      body_context.current_method_name = method_name
       body_context.current_kind = :block_entry
       body_context.static_ancestry = false
       body_context.flow_result = nil
+      visit_default_parameters(parameters, body_context)
       visit(body, body_context)
       synthetic
     end

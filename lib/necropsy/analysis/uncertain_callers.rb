@@ -9,10 +9,12 @@ module Necropsy
       end
 
       def call
-        dispatches = graph.blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
+        blockers = graph.blockers
+        bodies = blockers.select { |blocker| blocker.metadata['method_body_definition_id'] && blocker.caller_domain == :runtime }
+        dispatches = blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
         constructors = graph.call_sites_for_message('new').select { |site| unknown_constructor_call?(site) }.group_by(&:caller_id)
         unrooted_loads = graph.observation.dig('unrooted_load_units', 'count') != 0
-        return unless unrooted_loads || dispatches.each_key.any? { |id| reachable?(id) } ||
+        return unless unrooted_loads || bodies.any? || dispatches.each_key.any? { |id| reachable?(id) } ||
                       constructors.each_key.any? { |id| reachable?(id) }
 
         production = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
@@ -29,6 +31,10 @@ module Necropsy
           queue << callee_id
         end
         activate_targets(seeds, pending, &enqueue_target)
+        bodies.each do |blocker|
+          body = graph.nodes.exact(blocker.metadata['method_body_definition_id'])
+          enqueue_target.call(body, blocker.metadata) if body
+        end
         constructors.each do |caller_id, sites|
           activate_initializers(sites, constructor_shapes, &enqueue_target) if production.key?(caller_id)
         end
@@ -169,6 +175,8 @@ module Necropsy
                    "May be called when #{target.file} is loaded to define #{target.symbol_id}"
                  elsif load_unit_id
                    "May be called when #{target.file} is loaded"
+                 elsif metadata['method_body_definition_id']
+                   "May be called by a dynamically defined method at #{target.file}:#{target.line}"
                  elsif callee_id == target.graph_id
                    'Class#new may invoke this initializer through an unresolved receiver'
                  else
