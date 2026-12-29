@@ -250,6 +250,14 @@ RSpec.describe 'Collection iteration arguments' do
 
   [
     'class Enumerator::Chain; def first = super; end; [].chain(Bag.new.map).first',
+    'class Enumerator::Chain; def size = to_a.size; end; [].chain(Bag.new.map).size',
+    'class Enumerator::Chain; def inspect = to_a.inspect; end; [].chain(Bag.new).inspect',
+    'class Enumerator::Chain; def first(*) = to_a.first; end; [].chain(Bag.new.map).first(0)',
+    'class Enumerator::Chain; def first = yield self; end; [].chain(Bag.new).first { |it| it.to_a }',
+    'class Enumerator::Chain; def first = @saved = self; end; [].chain(Bag.new.map).first.to_a',
+    'module M; def take(*) = to_a.first; end; Enumerator::Chain.prepend M; [].chain(Bag.new).take(0)',
+    'class Enumerator; def size = to_a.size; end; Bag.new.map.size',
+    'class Enumerator; def first(*) = to_a.first; end; Bag.new.map.first(0)',
     'class Enumerator; def first = to_a[0]; end; [].chain(Bag.new).first',
     'class Enumerator::Lazy; def first = force[0]; end; [].chain(Bag.new).lazy.first',
     'class Enumerator::Chain; alias read each; def each(&b) = read(&b); end; [].chain(Bag.new.map).first',

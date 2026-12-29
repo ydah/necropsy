@@ -55,6 +55,9 @@ module Necropsy
         visit_def(node, context)
       when Prism::CallNode
         visit_call(node, context)
+      when Prism::SelfNode
+        signature = method_signatures[context.current_caller_id]
+        signature['uses_self'] = true if signature
       when Prism::YieldNode
         @collection_flow.record_arguments(node, context)
         visit_children(node, context)

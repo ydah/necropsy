@@ -185,7 +185,8 @@ module Necropsy
         end
 
         def collection_iterations(graph)
-          return [{}, {}] unless graph.call_sites.any? { |site| site.metadata.key?('collection_argument_sizes') }
+          reopens = %w[Enumerator Enumerator::Lazy Enumerable].any? { |name| graph.class_info(name) }
+          return [{}, {}] unless reopens || graph.call_sites.any? { |site| site.metadata.key?('collection_argument_sizes') }
 
           expanded = Hash.new { |hash, id| hash[id] = [] }
           demands = {}
@@ -208,8 +209,6 @@ module Necropsy
           consumed = []
           escaped = []
           graph.call_sites.each do |site|
-            next if site.metadata['empty_iteration']
-
             deferred = RubyProtocols.deferred_enumerator?(site)
             if site.metadata.key?('collection_argument_sizes')
               consumed << [site, :consumed] unless deferred
@@ -226,6 +225,7 @@ module Necropsy
               escaped << [source, :escaped] if may_forward_iteration?(graph, graph.method_lookup(site))
               next
             end
+            next if site.metadata['empty_iteration']
 
             limit = site.metadata['collection_iteration_limit']
             limit ||= 1 if site.message == 'first' && site.metadata.dig('arguments', 'positional_count')&.zero?
@@ -299,7 +299,10 @@ module Necropsy
         end
 
         def may_forward_iteration?(graph, lookup)
-          lookup.targets.any? { |target| target.defined_via == :alias_method || graph.call_sites_for_caller(target.graph_id).any? }
+          lookup.targets.any? do |target|
+            target.defined_via == :alias_method || graph.method_signatures.dig(target.graph_id, 'uses_self') ||
+              graph.call_sites_for_caller(target.graph_id).any?
+          end
         end
 
         def collection_input_state(graph, expanded, site, native, parent, arity, state)

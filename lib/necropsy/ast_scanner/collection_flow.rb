@@ -144,9 +144,13 @@ module Necropsy
             site.metadata['collection_receiver_size'] = size unless size.nil?
           end
           record_enumerator(node, context, site, receiver_fact)
-        elsif (key = source_key(node.receiver, receiver_fact)) && !PASSIVE_READS.include?(site&.message)
-          @open[key] = true if TABLE_CHANGES.include?(site&.message)
-          (@possible_reads ||= []) << key
+        elsif (key = source_key(node.receiver, receiver_fact))
+          if PASSIVE_READS.include?(site&.message)
+            @reads << [key, site, captured_read?(node.receiver)]
+          else
+            @open[key] = true if TABLE_CHANGES.include?(site&.message)
+            (@possible_reads ||= []) << key
+          end
         end
       end
 
@@ -168,6 +172,7 @@ module Necropsy
 
           uncertain = !source || captured || @open[fact] || @escaped[fact]
           reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
+          reader.metadata['empty_iteration'] = true if PASSIVE_READS.include?(reader.message)
           next if reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
 
           mark_chain(fact, 'enumerator_consumed', uncertain: uncertain)
