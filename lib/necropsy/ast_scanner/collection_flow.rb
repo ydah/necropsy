@@ -65,6 +65,14 @@ module Necropsy
         values
       end
 
+      def possible_instances(fact)
+        inputs = alternatives(fact)
+        return unless inputs
+
+        owners = inputs.select(&:exact_instance_types?).flat_map(&:values)
+        ValueFact.instance_types(owners, origin: :possible_collection_input).to_h if owners.any?
+      end
+
       def record_syntax_read(node, fact, &emit)
         key = source_key(node, fact)
         (@syntax_reads ||= []) << [key, captured_read?(node), emit] if key
@@ -74,9 +82,13 @@ module Necropsy
         arguments = node.arguments&.arguments || []
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
         collection = site && %w[chain zip].include?(site.message) && !site.metadata['finite_dynamic_dispatch']
-        if collection && arguments.any?(Prism::SplatNode)
-          arguments = expand_splats(arguments, context.flow_result)
-          site.metadata['collection_argument_facts'] = arguments.map { |argument| yield context.flow_result&.fact_for(argument) }
+        if collection
+          arguments = expand_splats(arguments, context.flow_result) if arguments.any?(Prism::SplatNode)
+          facts = arguments.map do |argument|
+            fact = context.flow_result&.fact_for(argument)
+            possible_instances(fact) || yield(argument, fact)
+          end
+          site.metadata['collection_argument_facts'] = facts if facts.any? && facts != site.metadata['argument_value_facts']
         end
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
@@ -96,6 +108,8 @@ module Necropsy
 
       def record_call(node, context, site, receiver_fact)
         if site && ENUMERATOR_READS.include?(site.message)
+          possible = possible_instances(receiver_fact)
+          site.metadata['possible_collection_receiver'] = possible if possible
           if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
             size = literal_array_size(node.receiver)
             site.metadata['collection_receiver_size'] = size unless size.nil?

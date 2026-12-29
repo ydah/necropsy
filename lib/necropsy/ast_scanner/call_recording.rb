@@ -69,7 +69,14 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
-      @collection_flow.record_arguments(node, context, site) { |fact| compact_receiver_fact(fact) }
+      @collection_flow.record_arguments(node, context, site) do |argument, fact|
+        if !fact && argument.is_a?(Prism::CallNode) && argument.name == :new
+          target = classify_receiver(argument, context)
+          ValueFact.instance_types([target[:name]]).to_h if target[:kind] == :instance && target[:name]
+        else
+          compact_receiver_fact(fact)
+        end
+      end
       @collection_flow.record_call(node, context, site, receiver_fact)
       site
     end

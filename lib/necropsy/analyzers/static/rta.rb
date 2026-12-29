@@ -135,6 +135,10 @@ module Necropsy
 
           summaries = []
           if enumerable_protocol?(site)
+            if (possible = site.metadata['possible_collection_receiver'])
+              kind, name, facts = receiver_from_fact(possible)
+              site = site.with(receiver_kind: kind, receiver_name: name, metadata: site.metadata.merge(facts))
+            end
             owner = RubyProtocols.core_container_owner(site)
             return declared_protocol_sites(graph, site, 'Enumerable', 'each') unless owner
 
@@ -247,6 +251,13 @@ module Necropsy
           parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
           native = graph.core_collection_operation(site)
           unless native
+            if site.metadata['possible_collection_receiver']
+              if site.metadata.key?('collection_argument_sizes')
+                expanded[id].concat(implicit_sites(site, graph: graph))
+              else
+                demands[id] = :escaped
+              end
+            end
             # A custom operation can return, store or yield a deferred input without calling any methods.
             site.metadata['collection_argument_source_ids']&.each_value do |source_id|
               source = graph.unique_call_site(source_id)
@@ -387,7 +398,8 @@ module Necropsy
               'derived_from_call_site_id' => site.call_site_id,
               'derived_via' => 'rta_implicit'
             ).tap do |metadata|
-              if message == 'each' && site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']
+              uncertain = metadata.dig('receiver_value_fact', 'origin') == 'possible_collection_input'
+              if message == 'each' && (uncertain || (site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']))
                 metadata['possible_iteration'] = true
               end
               if (arity = PROTOCOL_ARITIES[message])

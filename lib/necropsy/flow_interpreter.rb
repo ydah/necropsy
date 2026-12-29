@@ -588,10 +588,10 @@ module Necropsy
         depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
         if LOCAL_WRITE.match?(node.type)
           writes[node.name] = true if node.depth >= depth
-          local_assignments = true if depth == 1 && node.depth.zero?
+          local_assignments = true if node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
-          captures[node.name] = @locals[node.name]
-          captured_results << node if captures[node.name]&.origin == 'call_result'
+          fact = captures[node.name] = @locals[node.name]
+          captured_results << node if fact && %i[unknown instance_types class_object container].include?(fact.kind)
         end
 
         if mutating_node?(node) && node.receiver
@@ -609,15 +609,20 @@ module Necropsy
         end
       end
 
-      # Local assignments are stable inside the block, but captured variables can change before it runs.
-      evaluate_callable(block, locals: {}) if local_assignments && block.is_a?(Prism::BlockNode)
+      # A captured variable can change before the block runs. Keep its current value as one possibility.
+      locals = {}
+      captured_results.each do |read|
+        fact = captures[read.name]
+        locals[read.name] ||= fact.origin == 'call_result' && !writes.key?(read.name) ? fact : uncertain_join(:block_capture, [fact])
+      end
+      evaluate_callable(block, locals: locals) if local_assignments && block.is_a?(Prism::BlockNode)
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
         invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
       else
         mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) }
       end
-      captured_results.each { |read| @value_facts[read] = captures[read.name] unless writes.key?(read.name) }
+      captured_results.each { |read| @value_facts[read] ||= locals.fetch(read.name) }
       writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
     end
 

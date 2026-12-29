@@ -27,6 +27,8 @@ RSpec.describe 'Collection iteration arguments' do
   [
     '[].chain(Bag.new).each { |value| value }',
     '[].chain(Bag.new).first',
+    '1.times { [].chain(Bag.new).first }',
+    '1.times { 1.times { [1].zip(Bag.new) } }',
     '[].chain([1], Bag.new).entries',
     '[].chain(Bag.new).chain([1]).lazy.force',
     '[1].zip(Bag.new)',
@@ -170,6 +172,35 @@ RSpec.describe 'Collection iteration arguments' do
     report = analyze('items = [].chain(Bag.new); items.first; items.tap(&:to_a)')
 
     expect(runtime_methods(report)).to include('Bag#each')
+  end
+
+  [
+    'bag = Bag.new; 1.times { [].chain(bag).first }',
+    'bag = Bag.new; 1.times { copy = bag; [1].zip(copy) }',
+    'bag = Bag.new; 1.times { bag.chain([1]).first }',
+    'bag = Bag.new; [1].each { |n| bag.map.first }',
+    'bag = Bag.new; 1.times { 1.times { for item in bag; item; end } }',
+    'bag = Bag.new; 1.times { [*bag] }',
+    'bag = ARGV.empty? ? Bag.new : []; [].chain(bag).first',
+    'bag = ARGV.empty? ? Bag.new : []; 1.times { [1].zip(bag) }',
+    'bag = ARGV.empty? ? Bag.new : []; bag.map.first',
+    'bag = ARGV.empty? ? Bag.new : []; [].chain(bag.map).first',
+    'bag = Bag.new; 1.times { [1].zip(bag.map) }',
+    'bag = ARGV.empty? ? Bag.new : []; bag.chain([]).first',
+    'bag = ARGV.empty? ? Bag.new : []; bag.zip([1])'
+  ].each do |expression|
+    it "retains only the possible input to #{expression}" do
+      report = analyze(expression)
+      candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+
+      expect(candidates).not_to include('Bag#each')
+      expect(candidates).to include('Unrelated#each')
+    end
+  end
+
+  it 'does not attach a captured collection to a shadowing block parameter' do
+    report = analyze('bag = Bag.new; [[]].each { |bag| [].chain(bag).first }')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag#each')
   end
 
   [
