@@ -55,6 +55,7 @@ module Necropsy
 
       unless message
         @collection_flow.record_arguments(node, context)
+        @collection_flow.record_call(node, context, nil, receiver_fact)
         return
       end
 

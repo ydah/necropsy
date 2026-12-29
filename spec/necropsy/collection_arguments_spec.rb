@@ -63,6 +63,8 @@ RSpec.describe 'Collection iteration arguments' do
   [
     '[].chain(Bag.new)',
     '[].chain(Bag.new.map)',
+    '[].chain(Bag.new).size',
+    '[].chain(Bag.new.map).inspect',
     '[].chain(*[Bag.new.map])',
     '[].chain(*[[1], Bag.new]).first',
     'items = [Bag.new]; [].zip(*items)',
@@ -111,6 +113,30 @@ RSpec.describe 'Collection iteration arguments' do
 
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Bag#each', 'Bag#work')
     expect(runtime_methods(report)).not_to include('Bag#each', 'Bag#work')
+  end
+
+  [
+    '[].chain(Bag.new).tap { |items| items.first }',
+    '[].chain(Bag.new.map).then(&:first)',
+    '[].chain(Bag.new.lazy).yield_self(&:to_a)',
+    '[].chain(Bag.new.map).public_method(:first).call',
+    'class Enumerator::Chain; def work = to_a; end; [].chain(Bag.new.map).work',
+    'name = ENV.fetch("READ"); [].chain(Bag.new).send(name)'
+  ].each do |expression|
+    it "protects only the iterator input when the reader is uncertain in #{expression}" do
+      report = analyze(expression)
+      candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+
+      expect(candidates).not_to include('Bag#each')
+      expect(candidates).to include('Unrelated#each')
+      expect(runtime_methods(report)).not_to include('Bag#each')
+    end
+  end
+
+  it 'keeps a proven read even when the same iterator also has an unknown consumer' do
+    report = analyze('items = [].chain(Bag.new); items.first; items.tap(&:to_a)')
+
+    expect(runtime_methods(report)).to include('Bag#each')
   end
 
   it 'uses the reopened chain table without traversing its inputs' do

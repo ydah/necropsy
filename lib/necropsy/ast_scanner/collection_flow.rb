@@ -12,6 +12,7 @@ module Necropsy
       ].to_set.freeze
       ITERATION_LIMITS = %w[cycle drop each_cons each_slice first max max_by min min_by take].to_set.freeze
       TABLE_CHANGES = %w[extend singleton_class define_singleton_method instance_eval instance_exec].freeze
+      PASSIVE_READS = %w[size inspect class object_id __id__ equal? frozen? nil? rewind feed respond_to?].to_set.freeze
 
       def initialize
         @sources = {}.compare_by_identity
@@ -94,14 +95,15 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
-        if ENUMERATOR_READS.include?(site.message)
+        if site && ENUMERATOR_READS.include?(site.message)
           if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
             size = literal_array_size(node.receiver)
             site.metadata['collection_receiver_size'] = size unless size.nil?
           end
           record_enumerator(node, context, site, receiver_fact)
-        elsif receiver_fact&.origin == 'call_result' && TABLE_CHANGES.include?(site.message)
-          @open[receiver_fact] = true
+        elsif (key = source_key(node.receiver, receiver_fact)) && !PASSIVE_READS.include?(site&.message)
+          @open[key] = true if TABLE_CHANGES.include?(site&.message)
+          (@possible_reads ||= []) << key
         end
       end
 
@@ -139,6 +141,7 @@ module Necropsy
           (site.metadata['collection_argument_source_ids'] ||= {})[index.to_s] = source.call_site_id unless @escaped[key]
         end
         @escaped.each_key { |key| mark_chain(key, 'enumerator_escaped') }
+        @possible_reads&.each { |key| mark_chain(key, 'enumerator_escaped') }
       end
 
       private
