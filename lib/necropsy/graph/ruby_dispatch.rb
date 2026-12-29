@@ -703,7 +703,7 @@ module Necropsy
       end
 
       def enumerator_receiver?(site)
-        return false if class_info('Enumerator') || class_info('Enumerable')
+        return false if class_info('Enumerator') || class_info('Enumerator::Lazy') || class_info('Enumerable')
 
         source_id = site.metadata['receiver_call_site_id']
         cache = (@enumerator_receivers[[site.caller_id, site.test]] ||= {})

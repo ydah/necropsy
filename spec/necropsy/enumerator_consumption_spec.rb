@@ -132,6 +132,58 @@ RSpec.describe 'Enumerable result consumption' do
     expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
   end
 
+  [
+    'Bag.new.lazy.map { |i| i }.force',
+    'Bag.new.map.lazy.select { |i| true }.first',
+    'e = Bag.new.lazy.grep(Integer); alias_e = e.drop(1); alias_e.to_a',
+    'Bag.new.lazy.eager.map { |i| i }',
+    'Bag.new.lazy.zip([1]) { |pair| pair }',
+    'Bag.new.lazy.each_with_index.map { |v, i| v }.first',
+    'Bag.new.lazy.to_enum.take(1).force',
+    'Bag.new.slice_when { |a, b| a < b }.first',
+    'Bag.new.chunk { |i| i }.to_a',
+    'Bag.new.chain([1]).first'
+  ].each do |expression|
+    it "starts the original iterator once for #{expression}" do
+      report = analyze(expression)
+
+      expect(iterations(report).size).to eq(1)
+      expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+    end
+  end
+
+  it 'keeps lazy transformations dormant until there is a nonempty read' do
+    report = analyze(<<~RUBY)
+      Bag.new.lazy.map { |i| i }
+      Bag.new.map.lazy.take(1)
+      Bag.new.lazy.take(0).force
+      Bag.new.lazy.zip([1])
+      Bag.new.lazy.with_index { |v, i| i }
+      Bag.new.chunk_while { |a, b| a < b }
+      Bag.new.slice_before(1)
+      Bag.new.chain([1])
+    RUBY
+
+    expect(iterations(report)).to be_empty
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+  end
+
+  it 'preserves an override that returns a different object from lazy' do
+    report = analyze(<<~RUBY)
+      class Other
+        def force = 1
+      end
+      class Bag
+        def lazy = Other.new
+      end
+      Bag.new.lazy.force
+    RUBY
+
+    runtime = report.reachability.runtime_paths
+    expect(runtime).to have_key(report.graph.nodes.fetch('Other#force').graph_id)
+    expect(runtime).not_to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+  end
+
   it 'resolves shared enumerator prefixes once even when the last reader is looked up first' do
     count = 40
     report = analyze("e = Bag.new;#{'e = e.map;' * count}e.first")
