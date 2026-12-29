@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../ruby_protocols'
+
 module Necropsy
   module Graph
     # Owns Ruby's receiver lookup and static dispatch candidate rules.
@@ -254,7 +256,15 @@ module Necropsy
         if %i[self implicit super].include?(site.receiver_kind)
           caller = nodes.exact(site.caller_id)
           owner = caller&.owner || site.receiver_name
-          return unless owner && uses_protocol?(owner, singleton_self?(caller), site, protocol)
+          return unless owner
+
+          singleton = singleton_self?(caller)
+          unless uses_protocol?(owner, singleton, site, protocol)
+            return if singleton
+
+            tables = other_method_tables(owner, :instance, 'instance_singleton_class')
+            return unless tables.any? { |host, kind| uses_protocol?(host, kind == :constant, site, protocol, after: owner) }
+          end
 
           return site.receiver_kind == :super ? site.with(receiver_kind: :implicit) : site
         end
@@ -573,11 +583,15 @@ module Necropsy
 
       def constructor_lookup_entries(owner, site)
         info = class_info(owner)
-        return unless info&.kind == :class && !info.dynamic
+        return unless info&.kind == :class
         return if dynamic_ancestry_uncertain?(site, owners: [owner])
 
         entries = singleton_dispatch_entries(owner, 'new')
-        entries unless dynamic_lookup_chain?(entries)
+        entries unless entries.any? do |name, separator|
+          next false unless class_info(name)&.dynamic
+
+          separator != '.' || (definitions_for("#{name}#method_missing").empty? && definitions_for("#{name}#respond_to_missing?").empty?)
+        end
       end
 
       def constructor_mutation_blocker?(owner, entries, site)
@@ -677,12 +691,12 @@ module Necropsy
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
       end
 
-      def uses_protocol?(owner, singleton, site, protocol)
+      def uses_protocol?(owner, singleton, site, protocol, after: nil)
         return false unless singleton || cached_lookup_chain(owner).include?(protocol)
 
         entries = singleton ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
         if site.receiver_kind == :super
-          index = entries.index([owner, singleton ? '.' : '#'])
+          index = entries.index([after || owner, singleton && !after ? '.' : '#'])
           return false unless index
 
           entries = entries.drop(index + 1)
@@ -823,8 +837,13 @@ module Necropsy
       def ordered_method_lookup(site, entries, reason:, completeness_entries: [], force_partial: false)
         entries = Array(entries)
         targets = nil
+        protocol = RubyProtocols.owner(site.message)
         target_index = entries.index do |owner, separator|
           targets = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
+          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site)
+            return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
+          end
+
           targets.any?
         end
         unless target_index

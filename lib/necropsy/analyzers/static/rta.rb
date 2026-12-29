@@ -1,24 +1,12 @@
 # frozen_string_literal: true
 
 require 'digest'
+require_relative '../../ruby_protocols'
 
 module Necropsy
   module Analyzers
     module Static
       class RTA < Analyzer
-        ENUMERABLE_MESSAGES = %w[
-          all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
-          each_slice each_with_index each_with_object entries filter filter_map find find_all find_index
-          first flat_map grep grep_v group_by include? inject map max max_by member? min min_by minmax
-          minmax_by none? one? partition reduce reject reverse_each select sort sort_by sum take
-          take_while tally to_a to_h to_set uniq zip
-        ].to_set.freeze
-        COMPARABLE_MESSAGES = %w[< <= == > >= between? clamp].freeze
-        BLOCK_DEPENDENT_ENUMERABLE_MESSAGES = %w[
-          collect collect_concat cycle detect drop_while each_cons each_entry each_slice
-          each_with_index each_with_object filter filter_map find find_all flat_map group_by
-          map max_by min_by minmax_by partition reject reverse_each select sort_by take_while
-        ].freeze
         COMPARISON_MESSAGES = %w[sort sort_by max min minmax].freeze
         CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
@@ -128,14 +116,18 @@ module Necropsy
 
           summaries = []
           if enumerable_protocol?(site)
-            if (owner = core_container_owner(site))
-              summaries << ['each', :same_receiver]
-              summaries.concat(comparison_summaries(site)) if owner == 'Array'
-            elsif (receiver = graph&.core_protocol_site(site, 'Enumerable'))
-              return [derived_protocol_site(receiver, 'each', :same_receiver)]
+            owner = core_container_owner(site)
+            return declared_protocol_sites(graph, site, 'Enumerable', 'each') unless owner
+
+            if graph&.class_info(owner)
+              lookup = graph.method_lookup(site)
+              return [derived_protocol_site(site, 'each', :same_receiver)] if lookup.reason == 'constructor_result_unproven'
+              return [] if lookup.targets.any? { |target| target.name == site.message }
             end
-          elsif COMPARABLE_MESSAGES.include?(site.message) && (receiver = graph&.core_protocol_site(site, 'Comparable'))
-            return [derived_protocol_site(receiver, '<=>', :same_receiver)]
+            summaries << ['each', :core_container]
+            summaries.concat(comparison_summaries(site)) if owner == 'Array'
+          elsif RubyProtocols::COMPARABLE_MESSAGES.include?(site.message)
+            return declared_protocol_sites(graph, site, 'Comparable', '<=>')
           end
           summaries.concat(output_summaries(site)) if kernel_output_call?(site, graph)
           summaries << ['respond_to_missing?', :same_receiver] if reflection_hook_call?(site, graph)
@@ -151,6 +143,14 @@ module Necropsy
         end
 
         private
+
+        def declared_protocol_sites(graph, site, protocol, message)
+          return [] unless graph
+
+          graph.core_protocol_sites(site, protocol).map.with_index do |receiver, index|
+            derived_protocol_site(receiver, message, :same_receiver, index: index)
+          end
+        end
 
         def derived_protocol_site(site, message, receiver, index: 0)
           receiver_kind, receiver_name, receiver_metadata = protocol_receiver(site, receiver)
@@ -186,11 +186,12 @@ module Necropsy
         end
 
         def protocol_receiver(site, receiver)
-          if receiver == :same_receiver
-            if (owner = core_container_owner(site))
-              return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]
-            end
+          if receiver == :core_container
+            owner = core_container_owner(site)
+            return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]
+          end
 
+          if receiver == :same_receiver
             metadata = site.metadata.slice('receiver_candidates', 'receiver_value_fact', 'flow_unknown_receiver', 'flow_unknown_origin')
             return [site.receiver_kind, site.receiver_name, metadata]
           end
@@ -215,11 +216,7 @@ module Necropsy
         end
 
         def enumerable_protocol?(site)
-          return false unless ENUMERABLE_MESSAGES.include?(site.message)
-          return true unless %w[none nil].include?(site.metadata['block_kind'])
-          return site.metadata.dig('arguments', 'positional_count') != 0 if site.message == 'find_index'
-
-          !BLOCK_DEPENDENT_ENUMERABLE_MESSAGES.include?(site.message)
+          RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message) && !RubyProtocols.deferred_enumerator?(site)
         end
 
         def comparison_protocol?(site)
@@ -246,6 +243,7 @@ module Necropsy
         end
 
         def protocol_receiver_label(receiver)
+          return 'same_receiver' if receiver == :core_container
           return 'first_argument' if receiver == [:argument, 0]
           return "argument_#{receiver[1]}" if receiver.is_a?(Array) && receiver.first == :argument
 

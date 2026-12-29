@@ -211,7 +211,105 @@ RSpec.describe 'Ruby protocol dispatch' do
         def method_missing(*) = nil
         def each = yield(1)
       end
+      class Other
+        def each = yield(2)
+        def to_a = []
+      end
+      Other.new
       Items.new.to_a
+    RUBY
+
+    expect(runtime_methods(report)).to include('Items#each')
+    expect(runtime_methods(report)).not_to include('Other#each')
+    expect(runtime_methods(report)).not_to include('Other#to_a')
+    expect(runtime_methods(report)).not_to include('Items#method_missing')
+  end
+
+  it 'preserves both receiver sets when only one type gains a protocol in tests' do
+    report = analyze(<<~RUBY, test: 'Jobs.include Enumerable; App.run(false)')
+      class Items
+        include Enumerable
+        def each = yield(1)
+      end
+      class Jobs
+        def each = yield(2)
+      end
+      class App
+        def self.run(flag)
+          list = flag ? Items.new : Jobs.new
+          list.to_a
+        end
+      end
+      App.run(true)
+    RUBY
+
+    expect(runtime_methods(report)).to include('Items#each')
+    expect(report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] })
+      .to include('Jobs#each' => :test_only_reachable)
+  end
+
+  it 'follows inherited protocols on the host of an included or prepended method' do
+    report = analyze(<<~RUBY)
+      module Summary
+        def total = sum
+      end
+      module Mapping
+        def map(&) = super
+      end
+      class Items
+        include Enumerable
+        include Summary
+        prepend Mapping
+        def each = yield(1)
+      end
+      Items.new.total
+      Items.new.map(&:to_s)
+    RUBY
+
+    expect(protocol_sites(report, 'each').map { |site| site.metadata['implicit_from'] }).to contain_exactly('sum', 'map')
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).not_to include('Items#each')
+  end
+
+  it 'respects a replacement for a core container operation' do
+    report = analyze(<<~RUBY)
+      class Set
+        include Enumerable
+        def each = yield(1)
+        def map = []
+      end
+      Set.new.map(&:to_s)
+    RUBY
+
+    expect(protocol_sites(report, 'each')).to be_empty
+    expect(runtime_methods(report)).not_to include('Set#each')
+  end
+
+  it 'stops lookup at a built-in operation ahead of a superclass implementation' do
+    report = analyze(<<~RUBY)
+      class Base
+        def sum = obsolete
+        def obsolete = 0
+      end
+      class Items < Base
+        include Enumerable
+        def each = yield(1)
+      end
+      Items.new.sum
+    RUBY
+
+    expect(runtime_methods(report)).to eq(['Items#each'])
+  end
+
+  it 'does not constrain the result of a replaced container constructor to its receiver class' do
+    report = analyze(<<~RUBY)
+      class Set
+        def self.new = Items.new
+      end
+      class Items
+        include Enumerable
+        def each = yield(1)
+      end
+      Set.new.map(&:to_s)
     RUBY
 
     expect(runtime_methods(report)).to include('Items#each')

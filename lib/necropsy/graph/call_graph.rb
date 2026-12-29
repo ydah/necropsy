@@ -454,11 +454,14 @@ module Necropsy
       dispatch_for(site).method_lookup(site)
     end
 
-    def core_protocol_site(site, protocol)
+    def core_protocol_sites(site, protocol)
       receiver = dispatch_for(site).core_protocol_site(site, protocol)
-      return receiver if receiver || site.test || !@test_dispatch
+      sites = receiver ? [receiver] : []
+      return sites if site.test || !@test_dispatch
 
-      @test_dispatch.core_protocol_site(site.with(test: true), protocol)
+      test_receiver = @test_dispatch.core_protocol_site(site, protocol)
+      sites << test_receiver.with(test: true) if test_receiver && test_receiver != receiver
+      sites
     end
 
     def test_mixin_sites(sites = call_sites)
