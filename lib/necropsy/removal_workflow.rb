@@ -14,11 +14,12 @@ module Necropsy
     OUTPUT_LIMIT = 4_096
     DEFAULT_TIMEOUT_SECONDS = 300
 
-    def initialize(report_path:, candidate:, root:, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
+    def initialize(report_path:, candidate:, root:, config_path: nil, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
       @report = ArtifactLoader.load_mapping(report_path, label: 'Removal report')
       validate_report!
       @candidate = find_candidate(candidate)
       @root = File.expand_path(root)
+      @config_path = config_path
       @timeout_seconds = normalize_timeout(timeout_seconds)
     end
 
@@ -202,7 +203,7 @@ module Necropsy
 
     def validate_current_definition!(root, path, parsed, report_node, first, last)
       root = File.realpath(root)
-      config = Configuration.new(root: root, path: nil, data: { 'paths' => { 'reference' => [] } })
+      config = Configuration.load(root: root, path: @config_path)
       project = Project.new(root: root, config: config)
       constant_files = project.scan_files if constant_receiver?(parsed, first)
       scan = AstScanner.new(project: project, files: [path]).scan(parsed_files: { path => parsed }, constant_files: constant_files)

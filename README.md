@@ -190,7 +190,10 @@ git apply --check tmp/removal.patch
 and parse the result of the proposed deletion. For `def Target.run` and
 `class << Target`, they also recheck the constants that identify `Target`.
 Changing an alias in another file can invalidate the report even when the
-method body is unchanged. The commands accept standalone
+method body is unchanged. If you ran `analyze` with `--config`, pass the same
+file to `patch` and `verify` so they check the same paths.
+
+The commands accept standalone
 `def` statements, including inline visibility modifiers, and literal
 `define_method` or `define_singleton_method` blocks. If multiple definitions
 share the source lines, review the edit manually. Rerun analysis if the

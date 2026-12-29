@@ -38,6 +38,23 @@ RSpec.describe Necropsy::RemovalWorkflow, '#patch_preview' do
     end
   end
 
+  [nil, 'config/analysis.yml'].each do |config_path|
+    it "rechecks constants in the same paths as #{config_path || 'the default project config'}" do
+      write_project_file(@root, config_path || '.necropsy.yml', "paths: { analyze: [lib], reference: [lib] }\n")
+      write_project_file(@root, 'lib/host.rb', "class Target; end\n")
+      write_project_file(@root, 'lib/run.rb', "require_relative 'host'\ndef Target.dead = :unused\n")
+      write_project_file(@root, 'spec/fake_spec.rb', "class Other; end\nTarget = Other\n")
+      report = Necropsy.analyze(root: @root, config_path: config_path)
+      candidate = report.graph.nodes.fetch('Target.dead')
+      path = File.join(@root, 'analysis.json')
+      File.write(path, JSON.generate('findings' => report.findings.map(&:to_h)))
+      command = ['patch', '--root', @root, '--report', path, '--candidate', candidate.graph_id]
+      command.push('--config', config_path) if config_path
+
+      expect { expect(Necropsy::CLI.run(command)).to eq(0) }.to output(/^-def Target.dead = :unused$/).to_stdout
+    end
+  end
+
   it 'prints and saves the same bytes as the preview' do
     File.binwrite(source_path, "class Sample; end\ndef Sample.dead; end")
     preview = workflow.patch_preview
