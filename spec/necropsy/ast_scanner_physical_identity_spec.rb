@@ -453,6 +453,35 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'protects removal targets on a method table passed as a parameter' do
+    source = <<~RUBY
+      class Store
+        def old; end
+        def self.build; end
+        def unused; end
+        def self.drop(table)
+          table.remove_method(:old)
+          table.singleton_class.undef_method("build")
+        end
+      end
+      Store.drop(Store)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }).to eq(
+        'Store#old' => :blocked, 'Store.build' => :blocked, 'Store#unused' => :unreachable
+      )
+    end
+  end
+
+  it 'records unresolved removal names even when the method table is unknown' do
+    with_project(files: { 'lib/drop.rb' => 'class Store; def drop(table, name) = table.remove_method(name); end' }) do |root|
+      result = scan_project(root)
+      expect(result.semantic_blockers).to include(have_attributes(kind: :dynamic_method_removal, scope_kind: :global))
+      expect(result.call_sites.map(&:message)).to eq(['remove_method'])
+    end
+  end
+
   it 'keeps definition ids stable across comments and line shifts' do
     original = "class Shifted\n  def call\n    helper\n  end\nend\n"
     shifted = "# leading comment\n\nclass Shifted\n  # method comment\n  def call\n    helper\n  end\nend\n"

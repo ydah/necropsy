@@ -404,9 +404,7 @@ module Necropsy
       return false unless %i[remove_method undef_method].include?(node.name)
 
       owners = method_table_receivers(node, context).filter_map { |receiver| receiver[:name] }.uniq
-      return false if owners.empty?
-
-      call_sites << build_call_site(node, context) if node.receiver
+      call_sites << build_call_site(node, context) if node.receiver || owners.empty?
       args = arguments(node)
       names = args.filter_map { |argument| literal_value(argument) if literal_name?(argument) }
       if names.empty? || names.size != args.size
@@ -420,23 +418,13 @@ module Necropsy
         )
       end
 
+      receiver = owners.empty? ? 'An unresolved receiver' : owners.join(', ')
       names.each do |name|
-        semantic_blockers << Blocker.new(
-          kind: node.name,
-          scope_kind: :message,
-          scope_value: name,
-          source: 'ast_scanner',
-          reason: "#{owners.join(', ')} calls #{node.name} for #{name} with uncertain activation order",
+        record_semantic_blocker(
+          node.name, node, context,
+          "#{receiver} calls #{node.name} for #{name} with uncertain activation order",
           suggested_action: :review_method_activation,
-          metadata: {
-            'caller_domain' => context.test ? 'test' : 'runtime',
-            'caller_id' => context.current_caller_id,
-            'owner_scope' => owners,
-            'file' => context.relative_file,
-            'line' => node.location.start_line,
-            'message' => name,
-            'reason_code' => node.name.to_s
-          }
+          scope_owner: nil, details: { 'message' => name, 'owner_scope' => owners }
         )
       end
       handled_call
