@@ -73,6 +73,10 @@ module Necropsy
         arguments = node.arguments&.arguments || []
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
         collection = site && %w[chain zip].include?(site.message) && !site.metadata['finite_dynamic_dispatch']
+        if collection && arguments.any?(Prism::SplatNode)
+          arguments = expand_splats(arguments, context.flow_result)
+          site.metadata['collection_argument_facts'] = arguments.map { |argument| yield context.flow_result&.fact_for(argument) }
+        end
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
           key = source_key(argument, fact)
@@ -153,6 +157,30 @@ module Necropsy
         return unless node.is_a?(Prism::ArrayNode) && !node.contains_splat?
 
         node.elements.size
+      end
+
+      def expand_splats(arguments, flow)
+        arguments.flat_map do |argument|
+          next argument unless argument.is_a?(Prism::SplatNode)
+
+          array = literal_array(argument.expression, flow)
+          next argument unless array
+
+          array.contains_splat? ? expand_splats(array.elements, flow) : array.elements
+        end
+      end
+
+      def literal_array(expression, flow)
+        return expression if expression.is_a?(Prism::ArrayNode)
+
+        fact = flow&.fact_for(expression)
+        return unless fact&.kind == :container && fact.exact && !@escaped[fact]
+
+        @literal_arrays ||= {}.compare_by_identity
+        arrays = @literal_arrays[flow] ||= flow.value_facts.each_with_object({}.compare_by_identity) do |(node, value), index|
+          index[value] = node if node.is_a?(Prism::ArrayNode)
+        end
+        arrays[fact]
       end
 
       def collection_argument_size(node)

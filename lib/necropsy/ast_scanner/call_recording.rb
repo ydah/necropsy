@@ -68,7 +68,7 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
-      @collection_flow.record_arguments(node, context, site)
+      @collection_flow.record_arguments(node, context, site) { |fact| compact_receiver_fact(fact) }
       @collection_flow.record_call(node, context, site, receiver_fact)
       site
     end
