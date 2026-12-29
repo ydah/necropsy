@@ -164,7 +164,14 @@ module Necropsy
         return implicit_superclass_candidates(namespace) unless node.superclass
 
         name = constant_name(node.superclass)
-        name ? constant_candidates(name, nesting) : []
+        name ? ancestry_candidates(name, nesting) : []
+      end
+
+      def ancestry_candidates(name, nesting)
+        candidates = constant_candidates(name, nesting)
+        key = candidates.find { |candidate| class_data.key?(candidate) || @state.constant_facts.key?(candidate) }
+        fact = @state.constant_facts[key]
+        fact&.exact_class_object? && fact.values.one? ? fact.values.dup : candidates
       end
 
       def implicit_superclass_candidates(namespace)

@@ -23,8 +23,8 @@ module Necropsy
 
       %i[
         add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
-        constant_candidates constant_fact_for constant_name
-        convention_ancestors custom_validator_names definition_macro_overridden? delegated_method_name handled_call
+        ancestry_candidates constant_candidates constant_fact_for constant_name
+        convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_overridden? delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
         literal_argument literal_name? literal_value method_kind_and_separator project record_delegate_target
         record_delegated_message
@@ -40,6 +40,7 @@ module Necropsy
       def handle_module_relation(node, context)
         return unless MODULE_RELATION_MACROS.include?(node.name)
         return unless context.owner
+        return if node.receiver.nil? && !context.singleton_scope && definition_macro_overridden?(context, node.name)
 
         unless static_module_relation?(node, context)
           constants = arguments(node).filter_map { |argument| constant_name(argument) }
@@ -56,9 +57,11 @@ module Necropsy
           return
         end
 
+        groups = []
         if node.name == :extend && arguments(node).any?(Prism::SelfNode)
           class_record(context.owner)[:extends] << [context.owner]
           class_record(context.owner)[:singleton_includes] << [context.owner]
+          groups << [context.owner]
         end
 
         dynamic_arguments = arguments(node).reject do |argument|
@@ -76,16 +79,16 @@ module Necropsy
         end
 
         constants = arguments(node).filter_map { |argument| constant_name(argument) }
-        return if constants.empty?
-
         data = class_record(context.owner)
         key = module_relation_key(node.name, context)
         constants.reverse_each do |constant|
-          candidates = constant_candidates(constant, context.lexical_nesting)
+          candidates = ancestry_candidates(constant, context.lexical_nesting)
+          groups << candidates
           data[key] << candidates
           (data[:test_module_relations] ||= {}.compare_by_identity)[candidates] = true if context.test
           data[:extends] << candidates if key == :singleton_includes && node.name == :extend
         end
+        defer_lifecycle_callbacks(node.name, node, context, groups)
       end
 
       def static_module_relation?(node, context)

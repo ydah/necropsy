@@ -1,0 +1,166 @@
+# frozen_string_literal: true
+
+RSpec.describe 'Ruby inheritance and mixin callbacks' do
+  def analyze(files, config = nil)
+    with_project(files: files, config: config) { |root| Necropsy.analyze(root: root) }
+  end
+
+  def findings(report)
+    report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
+  end
+
+  ['def self.inherited(child); super; end', 'def self.inherited; end'].each do |body|
+    it "keeps unrelated hook names out of the dispatch for #{body}" do
+      report = analyze('bin/main.rb' => <<~RUBY)
+        class Base
+          #{body}
+        end
+        class Child < Base; end
+        class Other
+          def self.inherited(child) = other_helper
+          def self.other_helper = :other
+        end
+      RUBY
+
+      expect(findings(report)).to include('Other.inherited' => :unreachable, 'Other.other_helper' => :unreachable)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'dispatches inherited on each superclass, including private hooks inherited from an ancestor' do
+    files = {
+      'exe/check.rb' => <<~SOURCE,
+        module RuboCop
+          module Cop
+            class Parent < Base; end
+            class Child < Parent; end
+            class Child; end
+          end
+        end
+      SOURCE
+      'lib/base.rb' => <<~SOURCE
+        module RuboCop
+          module Cop
+            class Base
+              class << self
+                private
+                def inherited(child) = register(child)
+                def register(child) = child
+                def unused; end
+              end
+              def inherited(child); end
+            end
+          end
+        end
+        class Base
+          def self.inherited(child); end
+        end
+      SOURCE
+    }
+    report = analyze(files, paths: { analyze: ['lib/**'], reference: ['**/*'] })
+    graph = report.graph
+    calls = graph.call_sites.select { |site| site.message == 'inherited' }
+    expect(calls.map(&:receiver_name)).to contain_exactly('RuboCop::Cop::Base', 'RuboCop::Cop::Parent')
+    expect(calls.map(&:caller_id).uniq).to eq([graph.nodes.fetch('file:exe/check.rb').graph_id])
+    expect(report.reachability.runtime_alive).to include(
+      graph.nodes.fetch('RuboCop::Cop::Base.inherited').graph_id, graph.nodes.fetch('RuboCop::Cop::Base.register').graph_id
+    )
+    expect(findings(report)).to eq(
+      'Base.inherited' => :unreachable, 'RuboCop::Cop::Base#inherited' => :unreachable, 'RuboCop::Cop::Base.unused' => :unreachable
+    )
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'dispatches both hooks for each static mixin argument, without activating unrelated hooks' do
+    report = analyze(
+      'bin/run.rb' => <<~SOURCE,
+        class Host
+          include First, Second
+          prepend Second
+          extend First
+        end
+      SOURCE
+      'lib/modules.rb' => <<~SOURCE
+        module First
+          def self.included(host); end
+          def self.append_features(host); super; end
+          def self.extended(host); end
+          def self.extend_object(host); super; end
+          def self.prepended(host); end
+          private_class_method :append_features, :extend_object
+        end
+        module Second
+          def self.included(host); end
+          def self.prepend_features(host); super; end
+          def self.prepended(host); end
+          def self.extended(host); end
+        end
+        module Other
+          def self.included(host); end
+        end
+      SOURCE
+    )
+    hooks = %w[First.included First.append_features First.extended First.extend_object Second.included Second.prepend_features Second.prepended]
+    expect(report.reachability.runtime_alive).to include(*hooks.map { |name| report.graph.nodes.fetch(name).graph_id })
+    expect(findings(report)).to eq('First.prepended' => :unreachable, 'Second.extended' => :unreachable, 'Other.included' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'keeps callbacks triggered only by tests out of runtime paths' do
+    report = analyze(
+      'spec/check_spec.rb' => 'class Check < Parent; include Support; end',
+      'lib/parent.rb' => 'class Parent; def self.inherited(child); end; end',
+      'lib/support.rb' => 'module Support; def self.included(host); end; end'
+    )
+    expect(findings(report)).to eq('Parent.inherited' => :test_only_reachable, 'Support.included' => :test_only_reachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'uses lexical constant aliases before unrelated top-level names' do
+    report = analyze(
+      'bin/run.rb' => 'module App; Parent = Actual; Feature = Support; class Job < Parent; include Feature; end; class Child < Job; end; end',
+      'lib/hooks.rb' => <<~SOURCE
+        class Actual; def self.inherited(child); end; end
+        class Parent; def self.inherited(child); end; end
+        module Support; def self.included(host); end; end
+        module Feature; def self.included(host); end; end
+      SOURCE
+    )
+    expect(findings(report)).to eq('Parent.inherited' => :unreachable, 'Feature.included' => :unreachable)
+  end
+
+  it 'recognizes singleton hooks provided by extend without invoking ordinary instance methods' do
+    report = analyze(
+      'bin/run.rb' => 'class Job < Parent; include Feature; end',
+      'lib/hooks.rb' => <<~SOURCE
+        module Hooks
+          private def inherited(child); end
+          private def included(host); end
+        end
+        module Feature; extend Hooks; end
+        class Parent; extend Hooks; end
+        module Unused; def included(host); end; end
+      SOURCE
+    )
+    expect(findings(report)).to eq('Unused#included' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'omits sites when the named receivers have no matching singleton hooks' do
+    report = analyze(
+      'bin/run.rb' => 'class Child < Parent; include Feature; extend Other; end',
+      'lib/parent.rb' => 'class Parent; def inherited(child); end; end',
+      'lib/modules.rb' => 'module Feature; def included(host); end; end; module Other; def self.included(host); end; end'
+    )
+    expect(report.graph.call_sites.map(&:message)).to contain_exactly('include', 'extend')
+    expect(findings(report)).to eq('Parent#inherited' => :unreachable, 'Feature#included' => :unreachable, 'Other.included' => :unreachable)
+  end
+
+  it 'does not invoke built-in mixin hooks through a locally overridden include' do
+    report = analyze(
+      'bin/run.rb' => 'class Host; def self.include(feature); end; include Feature; end',
+      'lib/modules.rb' => 'module Feature; def self.included(host); end; end'
+    )
+    expect(findings(report)).to eq('Feature.included' => :unreachable)
+  end
+end

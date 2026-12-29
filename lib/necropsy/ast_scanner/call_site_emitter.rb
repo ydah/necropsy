@@ -10,13 +10,22 @@ module Necropsy
 
       def emit(source_node:, context:, role:, message:, receiver_kind:, receiver_name: nil,
                caller_id: context.current_caller_id, dynamic: false, metadata: {}, append: false)
-        structural_digest = DefinitionIdentity.body_digest(source_node)
-        ordinal_key = [caller_id, context.relative_file, role.to_sym, message.to_s, structural_digest]
+        emit_at(
+          caller_id: caller_id, file: context.relative_file, test: context.test,
+          line: source_node.location.start_line, structural_digest: DefinitionIdentity.body_digest(source_node),
+          role: role, message: message, receiver_kind: receiver_kind, receiver_name: receiver_name,
+          dynamic: dynamic, metadata: metadata, append: append
+        )
+      end
+
+      def emit_at(caller_id:, file:, test:, line:, structural_digest:, role:, message:, receiver_kind:,
+                  receiver_name: nil, dynamic: false, metadata: {}, append: false)
+        ordinal_key = [caller_id, file, role.to_sym, message.to_s, structural_digest]
         ordinal = @state.call_site_ordinals[ordinal_key] += 1
         site = CallSite.new(
           call_site_id: CallSiteIdentity.source_id(
             caller_definition_id: caller_id,
-            relative_path: context.relative_file,
+            relative_path: file,
             role: role,
             message: message,
             structural_digest: structural_digest,
@@ -26,9 +35,9 @@ module Necropsy
           message: message.to_s,
           receiver_kind: receiver_kind,
           receiver_name: receiver_name,
-          file: context.relative_file,
-          line: source_node.location.start_line,
-          test: context.test,
+          file: file,
+          line: line,
+          test: test,
           dynamic: dynamic,
           metadata: metadata
         )

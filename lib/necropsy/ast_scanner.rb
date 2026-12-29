@@ -70,6 +70,12 @@ module Necropsy
     NODE_PATTERN_MACROS = %i[def_node_matcher def_node_search].freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
+    LIFECYCLE_HOOKS = {
+      class: %w[inherited],
+      include: %w[append_features included],
+      prepend: %w[prepend_features prepended],
+      extend: %w[extend_object extended]
+    }.freeze
     RAILS_CALLBACK_MACROS = %i[
       before_action after_action around_action
       before_validation after_validation before_save after_save around_save
@@ -128,6 +134,7 @@ module Necropsy
       @project = project
       @files = files
       @definition_macro_overrides = Set.new
+      @lifecycle_declarations = []
       @state = ScanState.new(
         nodes: [],
         call_sites: [],
@@ -162,6 +169,7 @@ module Necropsy
       ordered_files = files.sort_by { |file| project.relative_path(file) }
       collect_constant_facts(ordered_files, parsed_files)
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
+      record_lifecycle_callbacks
       record_convention_callbacks
       resolve_deferred_module_function_sources
       copy_module_function_call_sites
@@ -530,7 +538,7 @@ module Necropsy
       classify_receiver literal_argument literal_name?
       symbol_arguments arguments keyword_value keyword_keys literal_value method_signature call_arguments
       incomplete_arguments constant_name qualify_constant record_class_info implicit_superclass_candidates superclass_candidates
-      class_record class_infos resolve_candidate_groups resolve_candidate_group constant_candidates inherited_namespaces
+      class_record class_infos resolve_candidate_groups resolve_candidate_group ancestry_candidates constant_candidates inherited_namespaces
     ].each do |method_name|
       define_method(method_name) do |*args, **kwargs|
         ruby_semantics.public_send(method_name, *args, **kwargs)

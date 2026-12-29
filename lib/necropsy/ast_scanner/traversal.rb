@@ -62,7 +62,10 @@ module Necropsy
     def visit_namespace(node, context)
       namespace = qualify_constant(constant_name(node.constant_path), context.namespace)
       record_class_info(node, namespace, context)
-      visit(node.superclass, context) if node.respond_to?(:superclass) && node.superclass
+      if node.is_a?(Prism::ClassNode) && node.superclass
+        defer_lifecycle_callbacks(:class, node.superclass, context, [class_data.dig(namespace, :superclass_candidates)])
+        visit(node.superclass, context)
+      end
       child_context = context.dup
       child_context.namespace = namespace
       child_context.lexical_nesting = [namespace, *context.lexical_nesting].compact.uniq
@@ -104,7 +107,8 @@ module Necropsy
         name: node.name.to_s,
         visibility: node.receiver ? :public : context.visibility
       )
-      if kind == :singleton_method && (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name)) &&
+      if kind == :singleton_method &&
+         (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name) || MODULE_RELATION_MACROS.include?(node.name)) &&
          context.static_ancestry && context.current_caller_id == context.root_id
         @definition_macro_overrides << [context.relative_file, owner, node.name]
       end
@@ -138,6 +142,58 @@ module Necropsy
         parameter.value if parameter.respond_to?(:value)
       end
       defaults.each { |default| visit(default, context) }
+    end
+
+    def defer_lifecycle_callbacks(origin, source, context, groups)
+      receivers = groups.filter_map do |candidates|
+        next unless candidates
+
+        key = known_constant_key(candidates) || candidates.first
+        constant_facts.key?(key) ? constant_namespace(constant_facts[key]) : key
+      end
+      return if receivers.empty?
+
+      # A Prism node would keep its entire source file alive through the last scan.
+      location = {
+        caller_id: context.current_caller_id, file: context.relative_file, test: context.test,
+        line: source.location.start_line, structural_digest: DefinitionIdentity.body_digest(source)
+      }
+      receivers.each { |receiver| @lifecycle_declarations << [origin, receiver, location] }
+    end
+
+    def record_lifecycle_callbacks
+      return if @lifecycle_declarations.empty?
+
+      names = LIFECYCLE_HOOKS.values.flatten
+      hooks = nodes.select { |node| names.include?(node.name) }.group_by { |node| [node.owner, node.kind] }
+      return if hooks.empty?
+
+      available = {}
+      @lifecycle_declarations.each do |origin, receiver, location|
+        test = location.fetch(:test)
+        messages = available[[receiver, test]] ||= lifecycle_hook_names(receiver, hooks, test)
+        (LIFECYCLE_HOOKS.fetch(origin) & messages).each do |message|
+          call_site_emitter.emit_at(
+            **location,
+            role: :call, message: message, append: true, receiver_kind: :constant, receiver_name: receiver,
+            metadata: {
+              'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
+              'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
+            }
+          )
+        end
+      end
+    end
+
+    def lifecycle_hook_names(receiver, hooks, test)
+      methods = []
+      [receiver, *convention_ancestors(receiver, [])].each do |owner|
+        methods.concat(hooks.fetch([owner, :singleton_method], []))
+        each_mixin(owner, %i[singleton_includes singleton_prepends], production: !test) do |mixin|
+          methods.concat(hooks.fetch([mixin, :instance_method], []))
+        end
+      end
+      methods.filter_map { |hook| hook.name if test || !hook.test }
     end
 
     def record_convention_callbacks
@@ -187,12 +243,21 @@ module Necropsy
     def rubocop_mixin_hosts(cops)
       { instance_method: %i[includes prepends], singleton_method: %i[singleton_includes singleton_prepends] }.transform_values do |relations|
         cops.each_with_object({}) do |owner, hosts|
-          convention_relation_groups(class_data[owner], relations, production: true).each do |group|
-            name = resolve_candidate_group(group)
-            chain = [name, *convention_ancestors(name, %i[includes prepends], production: true)]
-            chain.each { |ancestor| hosts[ancestor] ||= owner if class_data.dig(ancestor, :kind) == :module }
+          each_mixin(owner, relations, production: true) do |ancestor|
+            hosts[ancestor] ||= owner if class_data.dig(ancestor, :kind) == :module
           end
         end
+      end
+    end
+
+    def each_mixin(owner, relations, production:, &)
+      data = class_data[owner]
+      return unless data
+
+      convention_relation_groups(data, relations, production: production).each do |group|
+        name = resolve_candidate_group(group)
+        yield name
+        convention_ancestors(name, %i[includes prepends], production: production).each(&)
       end
     end
 
