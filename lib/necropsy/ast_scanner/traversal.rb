@@ -116,7 +116,7 @@ module Necropsy
         visibility: node.receiver ? :public : context.visibility
       )
       if kind == :singleton_method && context.static_ancestry && context.current_caller_id == context.root_id &&
-         (LITERAL_DEFINITION_MACROS.include?(node.name) || NODE_PATTERN_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
+         (DEFINITION_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
         @definition_macro_overrides << [context.relative_file, owner, node.name]
       end
       method_signatures[definition.graph_id] = method_signature(node.parameters)
@@ -408,16 +408,22 @@ module Necropsy
       synthetic
     end
 
+    def record_macro_super(node, context, origin)
+      lifecycle = lifecycle_macro?(context.owner, origin)
+      return unless lifecycle || ATTR_MACROS.include?(origin)
+
+      if node.is_a?(Prism::SuperNode)
+        args = arguments(node)
+        defer_lifecycle_callbacks(origin, node, context, args) if lifecycle
+        return if args.all? { |arg| constant_name(arg) || arg.is_a?(Prism::SelfNode) || literal_name?(arg) }
+      end
+      @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
+    end
+
     def visit_super(node, context)
       method_name = context.current_method_name
       if method_name
-        if context.current_kind == :singleton_method && lifecycle_macro?(context.owner, method_name.to_sym)
-          origin = method_name.to_sym
-          defer_lifecycle_callbacks(origin, node, context, arguments(node)) if node.is_a?(Prism::SuperNode)
-          if node.is_a?(Prism::ForwardingSuperNode) || arguments(node).any? { |arg| !constant_name(arg) && !arg.is_a?(Prism::SelfNode) }
-            @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
-          end
-        end
+        record_macro_super(node, context, method_name.to_sym) if context.current_kind == :singleton_method
         add_scanned_call_site(
           source_node: node,
           context: context,

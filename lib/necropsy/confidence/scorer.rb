@@ -158,7 +158,7 @@ module Necropsy
       end
 
       def generated_accessor?(node)
-        %i[attr_reader attr_writer attr_accessor struct_new data_define].include?(node.defined_via)
+        %i[attr attr_reader attr_writer attr_accessor struct_new data_define].include?(node.defined_via)
       end
 
       def rails_generated?(node)

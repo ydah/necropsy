@@ -22,7 +22,7 @@ module Necropsy
       end
 
       %i[
-        add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
+        accessor_names add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
         ancestry_candidates constant_candidates constant_fact_for constant_name
         convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_overridden? delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
@@ -41,7 +41,7 @@ module Necropsy
         return unless MODULE_RELATION_MACROS.include?(node.name)
 
         local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
-        owner = local ? context.owner : module_relation_receiver(node.receiver, context)
+        owner = local ? context.owner : class_object_owner(node.receiver, context)
         singleton_scope = local && context.singleton_scope
         class_receiver = !local || (!singleton_scope && context.current_kind != :instance_method)
         return if owner && class_receiver && definition_macro_overridden?(context, node.name, owner)
@@ -99,7 +99,7 @@ module Necropsy
         end
       end
 
-      def module_relation_receiver(receiver, context)
+      def class_object_owner(receiver, context)
         fact = context.flow_result&.fact_for(receiver)
         fact.values.first if fact&.exact_class_object? && fact.values.one?
       end
@@ -527,42 +527,37 @@ module Necropsy
 
       def handle_attr_macro(node, context)
         return false unless ATTR_MACROS.include?(node.name)
-        return false unless context.owner
 
-        names = arguments(node).filter_map { |argument| literal_value(argument) if literal_name?(argument) }
-        if names.length != arguments(node).length
+        local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
+        return false if local && node.name == :attr && context.current_kind == :instance_method
+
+        owner = local ? context.owner : class_object_owner(node.receiver, context)
+        return false unless owner
+        return false if !(local && context.singleton_scope) && definition_macro_overridden?(context, node.name, owner)
+
+        names, complete = accessor_names(node)
+        unless complete
           record_semantic_blocker(
             :dynamic_generated_methods,
             node,
             context,
             "#{node.name} has a runtime-computed method name",
+            scope_owner: owner,
             suggested_action: :make_method_name_literal
           )
         end
 
+        kind, separator = local ? method_kind_and_separator(context) : [:instance_method, '#']
         names.each do |name|
-          kind, separator = method_kind_and_separator(context)
           add_definition(
-            symbol_id: "#{context.owner}#{separator}#{name}",
+            symbol_id: "#{owner}#{separator}#{name}",
             kind: kind,
             source_node: node,
             context: context,
             defined_via: node.name,
-            owner: context.owner,
+            owner: owner,
             name: name,
-            visibility: context.visibility
-          )
-          next unless %i[attr_writer attr_accessor].include?(node.name)
-
-          add_definition(
-            symbol_id: "#{context.owner}#{separator}#{name}=",
-            kind: kind,
-            source_node: node,
-            context: context,
-            defined_via: node.name,
-            owner: context.owner,
-            name: "#{name}=",
-            visibility: context.visibility
+            visibility: local ? context.visibility : :public
           )
         end
         handled_call

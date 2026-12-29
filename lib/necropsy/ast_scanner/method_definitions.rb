@@ -304,7 +304,7 @@ module Necropsy
         next [argument.unescaped.to_s] if literal_name?(argument)
 
         visit(argument, context)
-        result = argument.is_a?(Prism::CallNode) ? visibility_result_names(argument) : []
+        result = argument.is_a?(Prism::CallNode) && ATTR_MACROS.include?(argument.name) ? accessor_names(argument).first : []
         unknown << argument if result.empty?
         result
       end
@@ -313,18 +313,18 @@ module Necropsy
       handled_call(arguments: false)
     end
 
-    def visibility_result_names(call)
-      names = symbol_arguments(call)
-      case call.name
-      when :attr_reader
-        names
-      when :attr_writer
-        names.map { |name| "#{name}=" }
-      when :attr_accessor
-        names.flat_map { |name| [name, "#{name}="] }
-      else
-        []
+    def accessor_names(call)
+      macro = call.name
+      args = arguments(call)
+      if macro == :attr && args.size == 2 && (args.last.is_a?(Prism::TrueNode) || args.last.is_a?(Prism::FalseNode))
+        macro = args.last.is_a?(Prism::TrueNode) ? :attr_accessor : :attr_reader
+        args = args.take(1)
       end
+      names = args.filter_map { |arg| literal_value(arg) if literal_name?(arg) }
+      complete = names.length == args.length
+      names = names.map { |name| "#{name}=" } if macro == :attr_writer
+      names = names.flat_map { |name| [name, "#{name}="] } if macro == :attr_accessor
+      [names, complete]
     end
 
     def record_unknown_visibility_result(node, context, arguments, visibility)
