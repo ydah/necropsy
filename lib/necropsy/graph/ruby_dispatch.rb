@@ -35,6 +35,7 @@ module Necropsy
         @core_tables = {}
         @owner_ancestor_cache = {}
         @flow_lookup_cache = {}
+        @enumerator_receivers = {}
         @rta_instantiated_owner_cache = {}
         @other_method_tables = {}
         @virtual_self_scopes = {}
@@ -702,23 +703,34 @@ module Necropsy
         return false if class_info('Enumerator')
 
         source_id = site.metadata['receiver_call_site_id']
-        seen = Set.new
-        while source_id && seen.add?(source_id)
+        cache = (@enumerator_receivers[[site.caller_id, site.test]] ||= {})
+        return cache[source_id] if cache.key?(source_id)
+
+        path = []
+        result = loop do
+          break cache[source_id] if cache.key?(source_id)
+
+          cache[source_id] = false
+          path << source_id
           source = graph.unique_call_site(source_id)
-          return false unless source && source.caller_id == site.caller_id && RubyProtocols.deferred_enumerator?(source)
+          break false unless source && source.caller_id == site.caller_id && RubyProtocols.deferred_enumerator?(source)
 
           source_id = source.metadata['receiver_call_site_id']
-          next if source_id
-          return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(source.message)
-
-          container = RubyProtocols.core_container_owner(source)
-          return true if container && !class_info(container)
-
-          source = source.with(test: true) if site.test && !source.test
-          lookup = method_lookup(source)
-          return lookup.complete? && lookup.targets.empty? && core_protocol_site(source, 'Enumerable') == source
+          break core_enumerator_source?(source, site.test) unless source_id
         end
-        false
+        path.each { |id| cache[id] = result }
+        result
+      end
+
+      def core_enumerator_source?(source, test)
+        return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(source.message)
+
+        container = RubyProtocols.core_container_owner(source)
+        return true if container && !class_info(container)
+
+        source = source.with(test: true) if test && !source.test
+        lookup = method_lookup(source)
+        lookup.complete? && lookup.targets.empty? && core_protocol_site(source, 'Enumerable') == source
       end
 
       def uses_protocol?(owner, singleton, site, protocol, after: nil)

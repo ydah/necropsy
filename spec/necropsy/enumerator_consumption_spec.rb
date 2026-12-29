@@ -132,6 +132,19 @@ RSpec.describe 'Enumerable result consumption' do
     expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
   end
 
+  it 'resolves shared enumerator prefixes once even when the last reader is looked up first' do
+    count = 40
+    report = analyze("e = Bag.new;#{'e = e.map;' * count}e.first")
+    graph = report.graph
+    readers = graph.call_sites.select { |site| site.metadata['receiver_call_site_id'] }
+    dispatch = Necropsy::Graph::RubyDispatch.new(graph)
+
+    expect(readers.size).to eq(count)
+    expect(graph).to receive(:unique_call_site).at_most(count).times.and_call_original
+    expect(readers.reverse.map { |site| dispatch.method_lookup(site).reason }.uniq).to eq(['core_enumerator'])
+    expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch('Bag#each').graph_id)
+  end
+
   it 'does not conflate separate producer calls or activate an overridden map' do
     report = analyze(<<~RUBY)
       class Other
