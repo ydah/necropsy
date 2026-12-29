@@ -52,7 +52,19 @@ module Necropsy
         )
       end
 
-      return unless node.value.block
+      block = node.value.block
+      if block.is_a?(Prism::BlockArgumentNode)
+        record_semantic_blocker(
+          :dynamic_generated_methods,
+          node.value,
+          context,
+          "#{node.value.name} class body is supplied at runtime",
+          suggested_action: :review_generated_methods,
+          scope_owner: owner
+        )
+        return visit(block, context)
+      end
+      return unless block.is_a?(Prism::BlockNode)
 
       block_context = context.dup
       block_context.namespace = owner
@@ -61,7 +73,7 @@ module Necropsy
       block_context.visibility = :public
       block_context.module_function = false
       block_context.static_ancestry = false
-      visit(node.value.block.body, block_context)
+      visit(block.body, block_context)
     end
 
     def struct_or_data_definition?(value)

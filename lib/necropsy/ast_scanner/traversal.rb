@@ -214,7 +214,7 @@ module Necropsy
     def visit_call_children(node, context, visit_receiver: true, visit_arguments: true, visit_block: true)
       visit(node.receiver, context) if visit_receiver && node.receiver
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
-      visit(node.block, context) if visit_block && node.block
+      visit(node.block, context) if node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
     end
 
     def visit_synthetic_body(body, context, purpose)

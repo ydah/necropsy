@@ -106,16 +106,7 @@ module Necropsy
               suggested_action: :review_callback
             )
           end
-          if node.block
-            synthetic = visit_synthetic_body(node.block.body, context, :runtime_callback_block)
-            entrypoint_hints << EntryPoint.new(
-              node_id: synthetic.graph_id,
-              reason: :callback_registered,
-              evidence: { 'type' => 'runtime_callback_block', 'macro' => node.name.to_s }
-            )
-            return true
-          end
-          return false
+          return register_callback_block(node, context, :runtime_callback_block)
         end
 
         if RAILS_CALLBACK_MACROS.include?(node.name)
@@ -132,15 +123,7 @@ module Necropsy
               evidence: { 'type' => 'callback_condition', 'macro' => node.name.to_s }
             )
           end
-          if node.block
-            synthetic = visit_synthetic_body(node.block.body, context, :callback_block)
-            entrypoint_hints << EntryPoint.new(
-              node_id: synthetic.graph_id,
-              reason: :callback_registered,
-              evidence: { 'type' => 'callback_block', 'macro' => node.name.to_s }
-            )
-            return true
-          end
+          return register_callback_block(node, context, :callback_block)
         elsif node.name == :validates
           custom_validator_names(node).each do |validator|
             constant_candidates("#{validator}Validator", context.lexical_nesting).each do |owner|
@@ -155,6 +138,31 @@ module Necropsy
           end
         end
         false
+      end
+
+      def register_callback_block(node, context, purpose)
+        block = node.block
+        if block.is_a?(Prism::BlockArgumentNode)
+          record_semantic_blocker(
+            :framework_runtime_callback,
+            node,
+            context,
+            "#{node.name} block is supplied at runtime",
+            suggested_action: :review_callback
+          )
+          return false
+        end
+        return false unless block.is_a?(Prism::BlockNode)
+
+        synthetic = visit_synthetic_body(block.body, context, purpose)
+        return true unless synthetic
+
+        entrypoint_hints << EntryPoint.new(
+          node_id: synthetic.graph_id,
+          reason: :callback_registered,
+          evidence: { 'type' => purpose.to_s, 'macro' => node.name.to_s }
+        )
+        true
       end
 
       def runtime_block_macro_enabled?(node)
@@ -349,7 +357,7 @@ module Necropsy
         definition = add_generated_methods(context, [name], node, kind: :singleton_method).first
         callable = arguments(node)[1]
         body = callable.body if callable.is_a?(Prism::LambdaNode)
-        body ||= node.block&.body
+        body ||= node.block.body if node.block.is_a?(Prism::BlockNode)
         if body
           scope_context = context.dup
           scope_context.current_caller_id = definition.graph_id

@@ -8,6 +8,7 @@ module Necropsy
       return false unless node.name == :define_method
       return false unless context.owner
 
+      block = node.block
       method_name = literal_argument(node, index: 0)
       unless method_name
         record_semantic_blocker(
@@ -17,7 +18,7 @@ module Necropsy
           'define_method name is not statically bounded',
           suggested_action: :make_method_name_literal
         )
-        visit_synthetic_body(node.block&.body, context, :dynamic_define_method)
+        visit_synthetic_body(block.body, context, :dynamic_define_method) if block.is_a?(Prism::BlockNode)
         return handled_call
       end
 
@@ -35,7 +36,7 @@ module Necropsy
       )
       record_module_function_copy(node, context, definition) if context.module_function
 
-      if node.block
+      if block.is_a?(Prism::BlockNode)
         block_context = context.dup
         block_context.current_caller_id = definition.graph_id
         block_context.current_method_name = method_name
@@ -44,7 +45,7 @@ module Necropsy
         block_context.visibility = :public
         block_context.module_function = false
         block_context.static_ancestry = false
-        visit(node.block.body, block_context)
+        visit(block.body, block_context)
       end
       handled_call
     end
@@ -52,6 +53,7 @@ module Necropsy
     def handle_define_singleton_method(node, context)
       return false unless node.name == :define_singleton_method
 
+      block = node.block
       owner = definition_owner_for_call(node, context)
       method_name = literal_argument(node, index: 0)
       unless owner && method_name
@@ -64,7 +66,7 @@ module Necropsy
           scope_owner: owner,
           force_global: !owner
         )
-        visit_synthetic_body(node.block&.body, context, :dynamic_define_singleton_method)
+        visit_synthetic_body(block.body, context, :dynamic_define_singleton_method) if block.is_a?(Prism::BlockNode)
         return handled_call
       end
 
@@ -79,7 +81,7 @@ module Necropsy
         name: method_name,
         visibility: :public
       )
-      if node.block
+      if block.is_a?(Prism::BlockNode)
         block_context = context.dup
         block_context.owner = owner
         block_context.current_caller_id = definition.graph_id
@@ -89,7 +91,7 @@ module Necropsy
         block_context.visibility = :public
         block_context.module_function = false
         block_context.static_ancestry = false
-        visit(node.block.body, block_context)
+        visit(block.body, block_context)
       end
       handled_call
     end
@@ -97,8 +99,9 @@ module Necropsy
     def handle_eval(node, context)
       return false unless %i[class_eval class_exec module_eval module_exec instance_eval instance_exec eval].include?(node.name)
 
+      block = node.block
       owner = eval_owner(node, context)
-      unless node.block && owner && node.name != :eval
+      unless block.is_a?(Prism::BlockNode) && owner && node.name != :eval
         record_semantic_blocker(
           :variable_eval,
           node,
@@ -109,7 +112,7 @@ module Necropsy
           receiver_kind: %i[instance_eval instance_exec].include?(node.name) ? :constant : nil,
           force_global: node.name == :eval
         )
-        visit_synthetic_body(node.block&.body, context, :dynamic_eval)
+        visit_synthetic_body(block.body, context, :dynamic_eval) if block.is_a?(Prism::BlockNode)
         return handled_call
       end
 
@@ -120,7 +123,7 @@ module Necropsy
       block_context.visibility = :public
       block_context.module_function = false
       block_context.static_ancestry = false
-      visit(node.block.body, block_context)
+      visit(block.body, block_context)
       handled_call
     end
 

@@ -132,6 +132,8 @@ module Necropsy
       end
 
       def required_block_parameter(block)
+        return unless block.is_a?(Prism::BlockNode)
+
         block_parameters = block.parameters
         parameters = block_parameters.parameters if block_parameters
         Array(parameters&.requireds).first
@@ -225,22 +227,23 @@ module Necropsy
         return [] unless ROUTE_DSL_CALLS.include?(statement.name)
 
         call_source = route_call_source(statement, source)
-        record_dynamic_route(statement, context) if dynamic_route_statement?(statement)
-        if statement.name == :concern && statement.block
+        block = statement.block
+        record_dynamic_route(statement, context) if block.is_a?(Prism::BlockArgumentNode) || dynamic_route_statement?(statement)
+        if statement.name == :concern && block.is_a?(Prism::BlockNode)
           name = literal_route_argument(statement.arguments&.arguments&.first)
-          concerns[name] = [statement.block.body, source] if name
+          concerns[name] = [block.body, source] if name
           return []
         end
 
         targets = route_targets(call_source, context)
         targets.concat(route_file_targets(call_source, project, seen, concerns))
         targets.concat(concern_targets(call_source, context, project, seen, concerns))
-        return targets unless statement.block
+        return targets unless block.is_a?(Prism::BlockNode)
 
         child_context = nested_route_context(call_source, context)
         targets.concat(
           parse_route_statements(
-            statement.block.body,
+            block.body,
             source: source,
             project: project,
             seen: seen,
@@ -251,7 +254,7 @@ module Necropsy
       end
 
       def route_call_source(node, source)
-        finish = node.block ? node.block.opening_loc.start_offset : node.location.end_offset
+        finish = node.block&.location&.start_offset || node.location.end_offset
         source.byteslice(node.location.start_offset...finish).gsub(/\s+/, ' ').strip
       end
 
@@ -301,15 +304,18 @@ module Necropsy
       end
 
       def record_dynamic_route(statement, context)
-        arguments = Array(statement.arguments&.arguments)
-        dynamic = arguments.find { |argument| !literal_route_value?(argument) }
-        return unless dynamic
-
-        scope_kind, scope_value = dynamic_route_scope(statement, context)
+        if statement.block.is_a?(Prism::BlockArgumentNode)
+          scope_kind = :global
+          scope_value = '*'
+          reason = "dynamic route block for #{statement.name}"
+        else
+          scope_kind, scope_value = dynamic_route_scope(statement, context)
+          reason = "dynamic route argument for #{statement.name}"
+        end
         @route_blockers << route_blocker(
           @current_route_path,
           statement.location.start_line,
-          "dynamic route argument for #{statement.name}",
+          reason,
           scope_kind: scope_kind,
           scope_value: scope_value
         )

@@ -82,13 +82,13 @@ module Necropsy
         result = Prism.parse(source)
         return if result.failure?
 
-        specification = find_specification_call(result.value)
-        return unless specification&.block
+        block = find_specification_call(result.value)&.block
+        return unless block.is_a?(Prism::BlockNode)
 
-        parameter = required_block_parameter(specification.block)
+        parameter = required_block_parameter(block)
         return unless parameter.respond_to?(:name)
 
-        assignments = specification_assignments(specification.block.body, parameter.name)
+        assignments = specification_assignments(block.body, parameter.name)
         name_node = first_argument(assignments[:name])
         name = name_node.unescaped.to_s if name_node.is_a?(Prism::StringNode)
         return if name.to_s.empty?
