@@ -319,6 +319,34 @@ RSpec.describe 'Ruby accessor declarations' do
     end
   end
 
+  it 'resolves extensions of core factories from nested namespaces without capturing shadows' do
+    source = <<~RUBY
+      module Wrapper
+        class << Data
+          alias original define
+          def define(*args) = original(*args)
+        end
+        module Decorator
+          def new(*args) = super
+        end
+        Struct.singleton_class.prepend Decorator
+      end
+      module App
+        class Data; def self.define(*) = :unused; end
+      end
+      Point = ::Data.define(:x)
+      Pair = ::Struct.new(:x, :y)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.graph.class_info('Struct')&.singleton_prepends).to eq(['Wrapper::Decorator'])
+      expect(report.graph.nodes.values.map(&:symbol_id)).to include('Data.define', 'Data.original', 'App::Data.define')
+      ids = report.findings.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('App::Data.define')
+      expect(ids).not_to include('Data.define', 'Data.original', 'Wrapper::Decorator#new')
+    end
+  end
+
   it 'dispatches the factory once even when also generating the members' do
     source = <<~RUBY
       class Data

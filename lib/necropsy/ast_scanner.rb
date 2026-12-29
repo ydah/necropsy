@@ -482,7 +482,7 @@ module Necropsy
 
       owner = nesting.first
       ancestral_constant_fact(owner, name, qualified: false) ||
-        fact_for_constant_key(name == 'Object' || known_constant_key([name]) ? name : "#{owner}::#{name}")
+        fact_for_constant_key(%w[Object Struct Data].include?(name) || known_constant_key([name]) ? name : "#{owner}::#{name}")
     end
 
     def known_constant_key(candidates)
