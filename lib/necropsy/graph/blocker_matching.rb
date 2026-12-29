@@ -4,7 +4,7 @@ module Necropsy
   module BlockerMatching
     VISIBILITY_INDEPENDENT_BLOCKERS = %i[
       analyzer_failure duplicate_definition parse_incomplete rails_route_health reference_scan_incomplete
-      reference_scope_incomplete source_discovery_incomplete unparsed_external_reference unsound_rta_pruning
+      reference_scope_incomplete source_discovery_incomplete unparsed_external_reference unsound_rta_pruning visibility_activation
     ].freeze
     private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
 
@@ -236,7 +236,13 @@ module Necropsy
         values.include?(node.file)
       when :symbol
         values.include?(node.symbol_id)
-      when :message, :global
+      when :message
+        return true unless blocker.kind == :visibility_activation && blocker.metadata['receiver_kind']
+
+        Array(blocker.metadata['owner_scope']).any? do |owner|
+          class_info(owner)&.dynamic || blocker_owner_matches?(blocker, node, owner)
+        end
+      when :global
         true
       else
         false
@@ -293,6 +299,12 @@ module Necropsy
       metadata = blocker.metadata
       receiver_kind = (metadata['receiver_kind'] || metadata[:receiver_kind])&.to_sym
       original_message = (metadata['original_message'] || metadata[:original_message])&.to_s
+      if metadata['unbound_reference'] || blocker.kind == :dynamic_unbound_method
+        return false if metadata['unbound_reference'] == 'instance' && receiver_kind == :unknown && node.kind != :instance_method
+
+        operation = original_message || metadata['semantic_operation']
+        return operation != 'public_instance_method' || node.visibility == :public
+      end
       return node.visibility == :public if original_message == 'public_send'
       return node.visibility == :public if original_message == 'public_method' && blocker.message != 'public_method'
       return true if %w[send __send__ method].include?(original_message)
@@ -313,6 +325,15 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
+      if blocker.kind == :dynamic_unbound_method || (blocker.kind == :visibility_activation && receiver_kind)
+        if receiver_kind == :constant
+          separator = node.kind == :singleton_method ? '.' : '#'
+          return singleton_lookup_entries(owner).include?([node.owner, separator])
+        end
+
+        return node.kind == :instance_method && cached_lookup_chain(owner).include?(node.owner)
+      end
+
       caller_kind = (blocker.metadata['caller_kind'] || blocker.metadata[:caller_kind])&.to_sym
       if receiver_kind == :constant || (%i[implicit self].include?(receiver_kind) && caller_kind == :singleton_method)
         return constant_owner_matches?(node, owner)

@@ -4,6 +4,10 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Resolve `instance_method` and `public_instance_method` against instance
+  methods, including inherited methods and callbacks invoked through
+  `bind_call` or `bind(...).call`. Keep eligible methods on known receivers
+  out of removal candidates when the name is dynamic.
 - Report a null exit status when `verify` times out and keep truncated
   command output valid UTF-8 in JSON.
 - Count graph edges directly when building report summaries.

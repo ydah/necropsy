@@ -18,9 +18,14 @@ module Necropsy
       dynamic = false
       receiver = classify_receiver(node.receiver, context)
       metadata = { 'original_message' => message, 'receiver_candidates' => receiver[:candidates] }
+      receiver_fact = context.flow_result&.fact_for(node.receiver)
+      if receiver_fact&.from_unbound_method?
+        receiver = { kind: :instance, name: receiver_fact.summary['bound'] ? 'Method' : 'UnboundMethod' }
+        metadata['receiver_candidates'] = [receiver[:name]]
+        metadata['unbound_receiver'] = true
+      end
       metadata['arguments'] = call_arguments(node, offset: DYNAMIC_SENDS.include?(node.name) ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node)
-      receiver_fact = context.flow_result&.fact_for(node.receiver)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
         metadata['flow_unknown_origin'] = receiver_fact.origin
@@ -111,22 +116,18 @@ module Necropsy
     def record_instantiation(node, context)
       return record_factory_instantiation(node, context) unless %i[new []].include?(node.name)
 
-      receiver = classify_receiver(node.receiver, context)
-      receiver = implicit_self_constructor(context) if implicit_constructor?(receiver, context)
-      return unless receiver && receiver[:kind] == :constant
+      receiver = class_receiver(node.receiver, context)
+      return unless receiver[:kind] == :constant
 
       Array(receiver[:candidates] || receiver[:name]).each { |name| instantiated_classes << name }
       record_initialize_call(node, context, receiver)
     end
 
-    def implicit_constructor?(receiver, context)
-      return false unless %i[implicit self].include?(receiver[:kind])
-      return false unless context.owner
+    def class_receiver(expression, context)
+      receiver = classify_receiver(expression, context)
+      return receiver unless context.owner && %i[implicit self].include?(receiver[:kind])
+      return receiver unless context.current_kind == :singleton_method || context.current_caller_id == context.root_id
 
-      context.current_kind == :singleton_method || context.current_caller_id == context.root_id
-    end
-
-    def implicit_self_constructor(context)
       { kind: :constant, name: context.owner, candidates: [context.owner] }
     end
 
@@ -240,6 +241,7 @@ module Necropsy
           'caller_domain' => context.test ? 'test' : 'runtime',
           'caller_id' => context.current_caller_id,
           'owner_scope' => [context.owner],
+          'receiver_kind' => separator == '.' ? 'constant' : 'instance',
           'file' => context.relative_file,
           'line' => source_node.location.start_line,
           'message' => name,

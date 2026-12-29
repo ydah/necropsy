@@ -32,6 +32,8 @@ and external references visible as blockers.
   independently reviewable
 - Static name resolution, CHA, rank-only RTA hints, and conservative Ruby value
   flow
+- Reflective calls through `method`, `public_method`, `instance_method` and
+  `public_instance_method`, including `bind_call` and `bind(...).call`
 - Rails routes, callbacks, views, components, migrations, plain Ruby, and test
   entry points
 - Optional positive runtime evidence from TracePoint, Ruby Coverage, and

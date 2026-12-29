@@ -157,6 +157,7 @@ module Necropsy
             'reason_code' => reason_code.to_s,
             'original_message' => site.metadata['original_message'] || site.metadata[:original_message]
           }
+          metadata['unbound_reference'] = site.metadata['unbound_reference'] if site.unbound_reference?
           return metadata unless site.metadata.key?('include_private') || site.metadata.key?(:include_private)
 
           metadata.merge('include_private' => site.metadata.fetch('include_private') { site.metadata[:include_private] })

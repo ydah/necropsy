@@ -318,10 +318,18 @@ module Necropsy
 
     alias_method :caller_definition_id, :caller_id
 
+    def unbound_reference?
+      metadata.key?('unbound_reference')
+    end
+
+    def unbound_lookup?
+      metadata['unbound_receiver'] || unbound_reference?
+    end
+
     def public_only_reference?
       return false unless metadata['symbol_reference']
 
-      metadata['original_message'] == 'public_method' ||
+      %w[public_method public_instance_method].include?(metadata['original_message']) ||
         (metadata['original_message'] == 'respond_to?' && metadata['include_private'] == false)
     end
 

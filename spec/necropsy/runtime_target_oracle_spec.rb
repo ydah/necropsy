@@ -2,7 +2,7 @@
 
 RSpec.describe 'generated runtime target oracle' do
   def oracle_cases
-    %i[inherited included prepended overridden extended]
+    %i[inherited included prepended overridden extended unbound_private unbound_public]
   end
 
   def oracle_source
@@ -12,13 +12,19 @@ RSpec.describe 'generated runtime target oracle' do
       child = "OracleChild#{index}"
       runner = "OracleRunner#{index}"
       relation = case kind
-                 when :included then "include #{mix}"
+                 when :included, :unbound_public then "include #{mix}"
                  when :prepended then "prepend #{mix}"
                  when :extended then "extend #{mix}"
                  when :overridden then 'def work = :child'
+                 when :unbound_private then 'private def work = :child'
                  else ''
                  end
-      receiver = kind == :extended ? child : "#{child}.new"
+      invocation = case kind
+                   when :extended then "#{child}.work"
+                   when :unbound_private then "#{child}.instance_method(:work).bind_call(#{child}.new)"
+                   when :unbound_public then "#{child}.public_instance_method(:work).bind(#{child}.new).call"
+                   else "#{child}.new.work"
+                   end
       <<~RUBY
         module #{mix}
           def work = :module
@@ -30,7 +36,7 @@ RSpec.describe 'generated runtime target oracle' do
           #{relation}
         end
         class #{runner}
-          def self.call = #{receiver}.work
+          def self.call = #{invocation}
         end
         #{runner}.call
       RUBY

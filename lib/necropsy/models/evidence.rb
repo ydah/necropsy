@@ -101,7 +101,7 @@ module Necropsy
   end
 
   VALUE_FACT_KINDS = %i[
-    class_object instance_types symbol_set string_set integer_set callable_set container nil boolean unknown
+    class_object singleton_class instance_types symbol_set string_set integer_set callable_set container nil boolean unknown
   ].freeze
 
   ValueFact = Data.define(:kind, :values, :exact, :nilable, :origin, :summary) do
@@ -138,6 +138,10 @@ module Necropsy
 
     def exact_instance_types?
       kind == :instance_types && exact && !values.empty?
+    end
+
+    def from_unbound_method?
+      kind == :callable_set && exact && %w[instance_method public_instance_method].include?(summary&.fetch('reflection_kind', nil))
     end
 
     def to_h

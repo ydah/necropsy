@@ -124,14 +124,14 @@ module Necropsy
       end
 
       def resolve_call_site(site, rta: false)
-        candidates = rta ? rta_candidates_for_receiver(site) : method_lookup(site).targets
-        candidates = candidates.select { |node| rta_candidate?(node, site) } if rta
-        candidates
+        return method_lookup(site).targets if !rta || site.unbound_lookup?
+
+        rta_candidates_for_receiver(site).select { |node| rta_candidate?(node, site) }
       end
 
       def cha_method_lookup(site)
         primary = method_lookup(site)
-        return primary if primary.complete?
+        return primary if primary.complete? || site.unbound_lookup?
 
         lookups = case site.receiver_kind
                   when :constant
@@ -149,7 +149,9 @@ module Necropsy
       end
 
       def residual_scope_for(site)
-        return UnknownScope.new(scope_kind: :message, scope_value: site.message, match: :exact) if site.receiver_kind == :unknown
+        if site.receiver_kind == :unknown || overridden_unbound_lookup?(site)
+          return UnknownScope.new(scope_kind: :message, scope_value: site.message, match: :exact)
+        end
 
         owners = receiver_candidates(site)
         owners = [nodes.exact(site.caller_id)&.owner].compact if owners.empty?
@@ -352,20 +354,28 @@ module Necropsy
         return incomplete_method_lookup([], [], 'callable_invocation_unknown') unless fact.is_a?(Hash)
 
         summary = hash_value(fact, 'summary') || {}
-        return literal_callable_lookup unless hash_value(summary, 'reflection_kind')
+        reflection = hash_value(summary, 'reflection_kind')
+        return literal_callable_lookup unless reflection
 
         names = Array(hash_value(fact, 'values')).map(&:to_s).reject(&:empty?).uniq
         return incomplete_method_lookup([], [], 'callable_invocation_dynamic_name') if names.empty?
 
         caller = nodes.exact(site.caller_id)
         receiver_kind = hash_value(summary, 'receiver_kind').to_s
-        receiver_values = Array(hash_value(summary, 'receiver_values')).map(&:to_s)
+        owners = Array(hash_value(summary, 'receiver_values')).map(&:to_s)
+        owners = [caller&.owner].compact if owners.empty? && receiver_kind != 'unknown'
+        if site.metadata['unbound_receiver']
+          return fallback_method_lookup(site, reason: 'unknown_receiver') if overridden_unbound_lookup?(site)
+
+          kind = receiver_kind == 'singleton_class' ? :constant : :instance
+          return unbound_callable_lookup(site, names, owners, reflection, kind)
+        end
+
         separators = callable_separators(caller, receiver_kind)
         targets = names.flat_map do |name|
-          owners = receiver_values.empty? ? [caller&.owner].compact : receiver_values
           owners.flat_map { |owner| separators.flat_map { |separator| definitions_for("#{owner}#{separator}#{name}") } }
         end.uniq(&:graph_id)
-        targets.select! { |target| target.visibility == :public } if hash_value(summary, 'reflection_kind') == 'public_method'
+        targets.select! { |target| target.visibility == :public } if reflection == 'public_method'
         return incomplete_method_lookup([], [], 'callable_invocation_missing') if targets.empty?
 
         MethodLookup.new(
@@ -374,6 +384,39 @@ module Necropsy
           lookup_chain: targets.map(&:owner).uniq,
           reason: 'callable_invocation'
         )
+      end
+
+      def overridden_unbound_lookup?(site)
+        return false unless site.metadata['unbound_receiver']
+
+        summary = site.metadata.dig('receiver_value_fact', 'summary')
+        return false unless summary.is_a?(Hash)
+
+        reflection = summary['reflection_kind']
+        return false if candidate_nodes(reflection).empty? || summary['receiver_kind'] == 'singleton_class'
+        return true if %w[unknown instance].include?(summary['receiver_kind'])
+
+        owners = Array(summary['receiver_values'])
+        owners = [nodes.exact(site.caller_id)&.owner].compact if owners.empty?
+        owners.any? do |owner|
+          singleton_lookup_entries(owner).any? { |candidate, separator| definitions_for("#{candidate}#{separator}#{reflection}").any? }
+        end
+      end
+
+      def unbound_callable_lookup(site, names, owners, reflection, kind)
+        return literal_callable_lookup unless owners.any? && %w[bind_call call].include?(site.message)
+
+        lookups = owners.product(names).map do |owner, name|
+          reference = site.with(
+            message: name, receiver_kind: kind, receiver_name: owner,
+            metadata: {
+              'symbol_reference' => true, 'original_message' => reflection,
+              'unbound_reference' => kind == :constant ? 'singleton_class' : 'instance'
+            }
+          )
+          method_lookup(reference)
+        end
+        merge_flow_method_lookups(lookups)
       end
 
       def literal_callable_lookup
@@ -462,7 +505,7 @@ module Necropsy
           return missing if missing
 
           targets = dynamic_ancestry_candidates(site, [])
-          return incomplete_method_lookup(targets, entries, "#{reason}_missing")
+          return incomplete_method_lookup(eligible_targets(site, targets), entries, "#{reason}_missing")
         end
 
         target_entry = entries.fetch(target_index)
@@ -471,7 +514,7 @@ module Necropsy
         complete = !force_partial && complete_lookup_prefix?(prefix) && !dynamic_lookup_chain?(entries) &&
                    !dynamic_ancestry_uncertain?(site)
         targets = dynamic_ancestry_candidates(site, targets) if dynamic_ancestry_uncertain?(site)
-        return incomplete_method_lookup(targets, entries, "#{reason}_incomplete") unless complete
+        return incomplete_method_lookup(eligible_targets(site, targets), entries, "#{reason}_incomplete") unless complete
 
         if targets.any? { |target| protected_visibility_outcome(site, target) == :unknown }
           return incomplete_method_lookup(targets, entries, "#{reason}_protected_context_unknown")
@@ -489,6 +532,8 @@ module Necropsy
       end
 
       def method_missing_lookup(site, entries, reason, completeness_entries, force_partial)
+        return if site.unbound_reference?
+
         missing_index = entries.index do |owner, separator|
           definitions_for("#{owner}#{separator}method_missing").any?
         end
@@ -522,8 +567,12 @@ module Necropsy
       def fallback_method_lookup(site, reason:)
         domain = site.test ? :test : :runtime
         targets = ambiguous_fallback_candidates(site.message, domain: domain)
-        targets = targets.select { |target| target.visibility == :public } if site.public_only_reference?
-        incomplete_method_lookup(targets, [], reason)
+        incomplete_method_lookup(eligible_targets(site, targets), [], reason)
+      end
+
+      def eligible_targets(site, targets)
+        targets = targets.select { |target| target.kind == :instance_method } if site.metadata['unbound_reference'] == 'instance'
+        site.public_only_reference? ? targets.select { |target| target.visibility == :public } : targets
       end
 
       def apply_complete_target_constraints(site, targets)
@@ -553,6 +602,7 @@ module Necropsy
 
         original = site.metadata['original_message'] || site.metadata[:original_message]
         return :reject if original.to_s == 'public_send' || site.public_only_reference?
+        return :allow if site.unbound_reference?
         return :allow if original.to_s == 'respond_to?' && site.metadata['include_private']
         return :allow if %w[send __send__ method].include?(original.to_s)
         return :allow if %i[implicit self super].include?(site.receiver_kind)
@@ -576,6 +626,7 @@ module Necropsy
       def private_target_rejected?(site, target)
         return false unless target.visibility == :private
         return true if site.public_only_reference?
+        return false if site.unbound_reference?
         return false if site.metadata['implicit_private_dispatch'] == true
         return false if %i[implicit self super].include?(site.receiver_kind)
 

@@ -70,11 +70,7 @@ module Necropsy
       child_context.singleton_scope = false
       child_context.visibility = :public
       child_context.module_function = false
-      child_context.flow_result = FlowInterpreter.new(
-        constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, child_context.lexical_nesting)) },
-        constant_facts: constant_facts_for(child_context.lexical_nesting),
-        allow_constant_writes: false
-      ).analyze(node.body)
+      child_context.flow_result = flow_result_for(node.body, child_context.lexical_nesting)
       visit(node.body, child_context)
     end
 
@@ -136,13 +132,7 @@ module Necropsy
       method_context.visibility = :public
       method_context.module_function = false
       method_context.static_ancestry = false
-      method_context.flow_result = FlowInterpreter.new(
-        constant_resolver: lambda do |constant|
-          resolve_candidate_group(constant_candidates(constant, method_context.lexical_nesting))
-        end,
-        constant_facts: constant_facts_for(method_context.lexical_nesting),
-        allow_constant_writes: false
-      ).analyze(node.body)
+      method_context.flow_result = flow_result_for(node.body, method_context.lexical_nesting)
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
       end

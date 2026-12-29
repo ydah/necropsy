@@ -229,6 +229,7 @@ module Necropsy
       result = {}
       original_message = metadata['original_message'] || metadata[:original_message]
       result['original_message'] = original_message.to_s if original_message
+      result['unbound_reference'] = metadata['unbound_reference'] if site&.unbound_reference?
       if metadata.key?('include_private') || metadata.key?(:include_private)
         result['include_private'] = metadata.fetch('include_private') { metadata[:include_private] }
       end
@@ -432,6 +433,7 @@ module Necropsy
       original_message = (metadata['original_message'] || metadata[:original_message])&.to_s
       include_private = metadata.fetch('include_private') { metadata[:include_private] }
       return :unrestricted if %w[send __send__ method].include?(original_message)
+      return :unrestricted if site.unbound_reference? && !site.public_only_reference?
       return :unrestricted if original_message == 'respond_to?' && include_private
       return :public_only if site.public_only_reference?
       return :unrestricted if %i[implicit self super].include?(site.receiver_kind.to_sym)
@@ -459,6 +461,7 @@ module Necropsy
 
     def apply_context_visibility!(metadata, visibility_mode)
       metadata.delete('original_message')
+      metadata.delete('unbound_reference')
       metadata.delete('include_private')
       case visibility_mode
       when :unrestricted

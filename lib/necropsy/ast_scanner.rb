@@ -84,7 +84,7 @@ module Necropsy
     RAILS_RUNTIME_BLOCK_MACROS = %i[discard_on retry_on stream_for stream_from].freeze
     SIDEKIQ_RUNTIME_BLOCK_MACROS = %i[sidekiq_retries_exhausted sidekiq_retry_in].freeze
     VISIBILITY_MACROS = %i[public protected private public_class_method private_class_method].freeze
-    SYMBOL_REFERENCE_CALLS = %i[method public_method respond_to? try try!].freeze
+    SYMBOL_REFERENCE_CALLS = %i[method public_method instance_method public_instance_method respond_to? try try!].freeze
     ANCESTRY_CONTROL_FLOW_TYPES = %i[
       and_node block_node case_match_node case_node else_node for_node if_node in_node lambda_node
       or_node rescue_modifier_node rescue_node until_node when_node while_node
@@ -172,28 +172,23 @@ module Necropsy
     private
 
     def collect_constant_facts(files)
-      files.each do |file|
-        result = Prism.parse(File.read(file))
-        static_constant_writes(result.value).each do |node, namespace|
-          flow = FlowInterpreter.new(
-            constant_resolver: ->(name) { name },
-            constant_facts: constant_facts_for(Array(namespace).compact),
-            allow_constant_writes: false
-          ).analyze(node.value)
-          fact = flow.return_fact
-          next unless fact.exact
-
-          register_constant_fact(qualify_constant(node.name.to_s, namespace), fact)
-        end
-      rescue SystemCallError, EncodingError
+      writes = files.flat_map do |file|
+        index_constants(Prism.parse(File.read(file)).value)
+      rescue SystemCallError, EncodingError, SystemStackError
+        []
+      end
+      writes.each do |node, nesting|
+        fact = flow_result_for(node.value, nesting).return_fact
+        register_constant_fact(qualify_constant(node.name.to_s, nesting.first), fact) if fact.exact
+      rescue EncodingError, SystemStackError
         next
       end
     end
 
-    def flow_result_for(node, context)
+    def flow_result_for(node, nesting)
       FlowInterpreter.new(
-        constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, context.lexical_nesting)) },
-        constant_facts: constant_facts_for(context.lexical_nesting),
+        constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
+        constant_facts: constant_facts_for(nesting),
         allow_constant_writes: false
       ).analyze(node)
     end
@@ -204,24 +199,25 @@ module Necropsy
         file: file,
         state: state,
         definition_emitter: definition_emitter,
-        flow_result: method(:flow_result_for),
+        flow_result: ->(node, context) { flow_result_for(node, context.lexical_nesting) },
         visit: method(:visit),
         record_parse_errors: method(:record_parse_errors),
         record_source_failure: method(:record_source_failure)
       ).scan
     end
 
-    def static_constant_writes(node, namespace = nil)
+    def index_constants(node, nesting = [])
       case node
       when Prism::ProgramNode
-        static_constant_writes(node.statements, namespace)
+        index_constants(node.statements, nesting)
       when Prism::StatementsNode
-        node.body.flat_map { |child| static_constant_writes(child, namespace) }
+        node.body.flat_map { |child| index_constants(child, nesting) }
       when Prism::ClassNode, Prism::ModuleNode
-        child_namespace = qualify_constant(constant_name(node.constant_path), namespace)
-        static_constant_writes(node.body, child_namespace)
+        child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
+        class_record(child_namespace) if child_namespace
+        index_constants(node.body, [child_namespace, *nesting].compact.uniq)
       when Prism::ConstantWriteNode
-        [[node, namespace]]
+        [[node, nesting]]
       else
         []
       end

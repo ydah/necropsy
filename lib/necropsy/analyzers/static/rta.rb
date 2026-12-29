@@ -269,6 +269,8 @@ module Necropsy
 
         def rta_candidates(graph, site)
           candidates = graph.cha_method_lookup(site).targets
+          return candidates if site.unbound_lookup?
+
           candidates = fallback_candidates(graph, site) if candidates.empty?
           graph.retain_rta_candidates(candidates, site)
         end

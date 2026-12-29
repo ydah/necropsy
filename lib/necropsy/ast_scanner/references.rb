@@ -49,19 +49,60 @@ module Necropsy
 
       literal = literal_argument(node, index: 0)
       messages = literal ? [literal] : finite_message_names(node, context)
-      return if messages.empty?
+      unbound = %i[instance_method public_instance_method].include?(node.name)
+      return if messages.empty? && (!unbound || arguments(node).empty?)
 
-      receiver = classify_receiver(node.receiver, context)
-      messages.each do |message|
+      receivers = unbound ? unbound_receivers(node, context) : [classify_receiver(node.receiver, context)]
+      return record_dynamic_unbound_reference(node, context, receivers) if messages.empty?
+
+      messages.product(receivers) do |message, receiver|
+        metadata = symbol_reference_metadata(node)
+        if unbound
+          singleton = receiver[:kind] == :constant || receiver[:singleton_class]
+          metadata['unbound_reference'] = singleton ? 'singleton_class' : 'instance'
+        end
         record_reference_call(
           context.current_caller_id, message, node, context,
           role: :symbol_reference,
           receiver_kind: receiver[:kind],
           receiver_name: receiver[:name],
           candidates: receiver[:candidates],
-          metadata: symbol_reference_metadata(node)
+          metadata: metadata
         )
       end
+    end
+
+    def unbound_receivers(node, context)
+      fact = context.flow_result&.fact_for(node.receiver)
+      if fact&.exact && %i[class_object singleton_class].include?(fact.kind) && fact.values.any?
+        kind = fact.kind == :singleton_class ? :constant : :instance
+        return fact.values.map { |owner| { kind: kind, name: owner, candidates: [owner] } }
+      end
+
+      if node.receiver.is_a?(Prism::CallNode) && node.receiver.name == :singleton_class
+        return [class_receiver(node.receiver.receiver, context).merge(singleton_class: true)]
+      end
+
+      receiver = classify_receiver(node.receiver, context)
+      case receiver[:kind]
+      when :constant
+        [receiver.merge(kind: :instance)]
+      when :implicit, :self
+        [receiver.merge(kind: context.singleton_scope ? :constant : :instance)]
+      else
+        [receiver]
+      end
+    end
+
+    def record_dynamic_unbound_reference(node, context, receivers)
+      owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
+      return record_uncertainty_at(node, context) if owners.empty?
+
+      record_semantic_blocker(
+        :dynamic_unbound_method, node, context, 'Unbound method name is computed at runtime',
+        scope_owner: owners, receiver_kind: receivers.first.fetch(:kind),
+        suggested_action: :review_receiver_flow
+      )
     end
 
     def record_symbol_to_proc(node, context)

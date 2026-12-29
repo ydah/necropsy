@@ -6,7 +6,7 @@ module Necropsy
   class FlowInterpreter
     DEFAULT_MAX_STEPS = 512
     MAX_ATOMS = 8
-    REFLECTIVE_CALLS = %i[method public_method instance_method].freeze
+    REFLECTIVE_CALLS = %i[method public_method instance_method public_instance_method].freeze
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
 
@@ -208,6 +208,8 @@ module Necropsy
       return transparent_wrapper(node) if transparent_wrapper?(node)
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
+      return receiver_fact.with(kind: :singleton_class) if node.name == :singleton_class && receiver_fact&.kind == :class_object
+      return receiver_fact.with(summary: receiver_fact.summary.merge('bound' => true)) if node.name == :bind && receiver_fact&.from_unbound_method?
       return reflective_callable(node, receiver_fact) if REFLECTIVE_CALLS.include?(node.name)
       return direct_constructor(node) if node.name == :new && receiver_fact&.kind == :class_object
       return concatenate_strings(receiver_fact, arguments.first) if node.name == :+ && receiver_fact
@@ -391,8 +393,12 @@ module Necropsy
 
       receiver_kind = if receiver_fact&.kind == :class_object
                         :constant
+                      elsif receiver_fact&.kind == :singleton_class
+                        :singleton_class
                       elsif receiver_fact&.kind == :instance_types
                         :instance
+                      elsif node.receiver && !node.receiver.is_a?(Prism::SelfNode) && %i[instance_method public_instance_method].include?(node.name)
+                        :unknown
                       else
                         :implicit
                       end
