@@ -82,14 +82,16 @@ module Necropsy
       block = node.block
       method_name ||= literal_argument(node, index: 0)
       unless method_name
+        purpose = context.singleton_scope ? :dynamic_define_singleton_method : :dynamic_define_method
+        details = unresolved_body_details(block, context, purpose, nil, context.owner)
         record_semantic_blocker(
           :dynamic_definition,
           node,
           context,
           'define_method name is not statically bounded',
-          suggested_action: :make_method_name_literal
+          suggested_action: :make_method_name_literal,
+          receiver_kind: context.singleton_scope ? :constant : :instance, details: details
         )
-        visit_synthetic_body(block.body, context, :dynamic_define_method) if block.is_a?(Prism::BlockNode)
         return handled_call
       end
 
@@ -119,7 +121,7 @@ module Necropsy
       method_name ||= literal_argument(node, index: 0)
       unless owner && method_name && receiver_kind == :constant
         body_owner = owner if receiver_kind == :constant
-        details = unresolved_method_details(block, context, :dynamic_define_singleton_method, method_name, body_owner)
+        details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
@@ -146,7 +148,7 @@ module Necropsy
       handled_call
     end
 
-    def unresolved_method_details(node, context, purpose, name, owner = nil)
+    def unresolved_body_details(node, context, purpose, name, owner = nil)
       return {} unless node.is_a?(Prism::DefNode) || node.is_a?(Prism::BlockNode)
 
       details = {}
@@ -157,7 +159,7 @@ module Necropsy
       parameters = node.parameters if node.is_a?(Prism::DefNode)
       parameters = node.parameters.parameters if node.parameters.is_a?(Prism::BlockParametersNode)
       body = visit_synthetic_body(node.body, body_context, purpose, parameters: parameters, method_name: name)
-      details['method_body_definition_id'] = body.graph_id if body
+      details['synthetic_body_definition_id'] = body.graph_id if body
       details
     end
 
@@ -183,6 +185,7 @@ module Necropsy
       block = node.block
       owner = eval_owner(node, context)
       unless block.is_a?(Prism::BlockNode) && owner && node.name != :eval
+        details = unresolved_body_details(block, context, :dynamic_eval, nil)
         record_semantic_blocker(
           :variable_eval,
           node,
@@ -191,9 +194,8 @@ module Necropsy
           suggested_action: :replace_variable_eval,
           scope_owner: node.name == :eval ? nil : owner,
           receiver_kind: %i[instance_eval instance_exec].include?(node.name) ? :constant : nil,
-          force_global: node.name == :eval
+          force_global: node.name == :eval, details: details
         )
-        visit_synthetic_body(block.body, context, :dynamic_eval) if block.is_a?(Prism::BlockNode)
         return handled_call
       end
 

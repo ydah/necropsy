@@ -10,7 +10,7 @@ module Necropsy
       reached = (reachability.runtime_alive + reachability.external_alive).to_set
       root_calls = graph.call_sites.group_by(&:caller_id)
       units = graph.nodes.values.filter_map do |node|
-        next unless node.kind == :block_entry && !node.test
+        next unless node.file_root? && !node.test
         next if reached.include?(node.graph_id)
 
         calls = root_calls.fetch(node.graph_id, [])
@@ -126,7 +126,7 @@ module Necropsy
     end
 
     def file_roots
-      @file_roots ||= graph.nodes.values.select { |node| node.kind == :block_entry }.sort_by(&:graph_id)
+      @file_roots ||= graph.nodes.values.select(&:file_root?).sort_by(&:graph_id)
     end
 
     def file_roots_by_path

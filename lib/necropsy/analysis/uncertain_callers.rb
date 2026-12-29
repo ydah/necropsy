@@ -10,7 +10,8 @@ module Necropsy
 
       def call
         blockers = graph.blockers
-        bodies = blockers.select { |blocker| blocker.metadata['method_body_definition_id'] && blocker.caller_domain == :runtime }
+        bodies = blockers.select { |blocker| blocker.metadata['synthetic_body_definition_id'] && blocker.caller_domain == :runtime }
+                         .group_by { |blocker| dispatch_caller(blocker) }
         dispatches = blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
         constructors = graph.call_sites_for_message('new').select { |site| unknown_constructor_call?(site) }.group_by(&:caller_id)
         unrooted_loads = graph.observation.dig('unrooted_load_units', 'count') != 0
@@ -31,22 +32,23 @@ module Necropsy
           queue << callee_id
         end
         activate_targets(seeds, pending, &enqueue_target)
-        activate_targets(bodies.select { |blocker| blocker.metadata['forwards_super'] }, pending, &enqueue_target)
-        bodies.each do |blocker|
-          body = graph.nodes.exact(blocker.metadata['method_body_definition_id'])
-          enqueue_target.call(body, blocker.metadata) if body
+        bodies.each do |caller_id, definitions|
+          next unless production.key?(caller_id) || (production.empty? && file_unit?(graph.nodes.exact(caller_id)))
+
+          activate_bodies(definitions, pending, &enqueue_target)
         end
         constructors.each do |caller_id, sites|
           activate_initializers(sites, constructor_shapes, &enqueue_target) if production.key?(caller_id)
         end
 
-        activate_load_units(production, &enqueue_target) if unrooted_loads
+        activate_load_units(production, &enqueue_target) if unrooted_loads || bodies.any?
 
         head = 0
         while head < queue.length
           caller_id = queue.fetch(head)
           head += 1
           activate_targets(dispatches[caller_id], pending, &enqueue_target) if dispatches.key?(caller_id)
+          activate_bodies(bodies[caller_id], pending, &enqueue_target) if bodies.key?(caller_id)
           activate_initializers(constructors[caller_id], constructor_shapes, &enqueue_target) if constructors.key?(caller_id)
 
           origin = origins.fetch(caller_id)
@@ -64,6 +66,14 @@ module Necropsy
       private
 
       attr_reader :graph, :reachability
+
+      def activate_bodies(definitions, pending, &)
+        activate_targets(definitions.select { |blocker| blocker.metadata['forwards_super'] }, pending, &)
+        definitions.each do |blocker|
+          body = graph.nodes.exact(blocker.metadata['synthetic_body_definition_id'])
+          yield body, blocker.metadata if body
+        end
+      end
 
       def activate_load_units(production, &enqueue_target)
         return activate_rootless_units(&enqueue_target) if production.empty?
@@ -93,7 +103,7 @@ module Necropsy
       end
 
       def file_unit?(node)
-        node&.kind == :block_entry && node.defined_via == :file && !node.test
+        node&.file_root? && !node.test
       end
 
       def load_origin(unit, target)
@@ -176,8 +186,8 @@ module Necropsy
                    "May be called when #{target.file} is loaded to define #{target.symbol_id}"
                  elsif load_unit_id
                    "May be called when #{target.file} is loaded"
-                 elsif metadata['method_body_definition_id']
-                   "May be called by a dynamically defined method at #{target.file}:#{target.line}"
+                 elsif metadata['synthetic_body_definition_id']
+                   "May be called by a dynamic block or method at #{target.file}:#{target.line}"
                  elsif callee_id == target.graph_id
                    'Class#new may invoke this initializer through an unresolved receiver'
                  else

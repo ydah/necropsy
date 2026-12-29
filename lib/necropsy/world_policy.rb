@@ -59,7 +59,7 @@ module Necropsy
     end
 
     def add_conservative_load_roots
-      graph.nodes.values.select { |node| node.kind == :block_entry && !node.test }.each do |node|
+      graph.nodes.values.select { |node| node.file_root? && !node.test }.each do |node|
         graph.add_entry_point(
           node.graph_id,
           :production_load_unit,

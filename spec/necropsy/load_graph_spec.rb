@@ -2,7 +2,79 @@
 
 RSpec.describe Necropsy::LoadGraph do
   def root_for(graph, file)
-    graph.nodes.values.find { |node| node.kind == :block_entry && node.file == file }
+    graph.nodes.fetch("file:#{file}")
+  end
+
+  it 'loads file bodies without turning dynamic method bodies into script entry points' do
+    files = {
+      'bin/tool' => <<~RUBY,
+        #!/usr/bin/env ruby
+        require_relative '../lib/helpers'
+        require dynamic_path
+        def receiver.hook = Helpers.from_hook
+      RUBY
+      'lib/helpers.rb' => <<~RUBY
+        class Helpers
+          def self.from_hook = support
+          def self.from_block = support
+          private_class_method def self.support = true
+          define_method(action) { Helpers.from_block }
+        end
+      RUBY
+    }
+    with_project(files: files, config: { analysis: { load_roots: :all } }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      units = files.keys.map { |file| root_for(graph, file).graph_id }
+      expect(graph.entry_points.select(&:runtime?).map(&:node_id).uniq).to match_array(units)
+      expect(graph.observation.dig('load_graph', 'dynamic', 0, 'candidate_load_units')).to eq(2)
+      expect(report.reachability.runtime_alive).to match_array(units)
+      expect(graph.observation.dig('unrooted_load_units', 'count')).to eq(0)
+      %w[Helpers.from_hook Helpers.from_block Helpers.support].each do |id|
+        expect(graph.matching_blockers(id)).to include(have_attributes(kind: :uncertain_caller))
+      end
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'does not report a method body as an unrooted top-level call' do
+    with_project(files: { 'lib/setup.rb' => "def hook = Work.perform\n" }) do |root|
+      graph = Necropsy.analyze(root: root).graph
+      expect(graph.observation.dig('unrooted_load_units', 'count')).to eq(0)
+    end
+  end
+
+  it 'retains possible calls inside a dynamic eval block without treating it as a separate file' do
+    source = <<~RUBY
+      #!/usr/bin/env ruby
+      class Helpers
+        def self.register = install
+        private_class_method def self.install = true
+      end
+      provider.class_eval { Helpers.register }
+    RUBY
+    with_project(files: { 'bin/setup' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      expect(report.reachability.runtime_alive).to eq([root_for(graph, 'bin/setup').graph_id])
+      expect(graph.matching_blockers('Helpers.install')).to include(have_attributes(kind: :uncertain_caller))
+    end
+  end
+
+  it 'resolves implicit calls inside dynamic definitions against the receiver of the eventual method' do
+    source = <<~RUBY
+      class Helpers
+        def self.prepare = :unused
+        private def prepare = run
+        private def run = :active
+        define_method(name) { prepare }
+      end
+    RUBY
+    with_project(files: { 'lib/helpers.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(report.graph.matching_blockers('Helpers#run')).to include(have_attributes(kind: :uncertain_caller))
+      expect(report.graph.matching_blockers('Helpers.prepare')).to be_empty
+    end
   end
 
   it 'links literal relative, lib-path, and autoload references to stable file roots' do

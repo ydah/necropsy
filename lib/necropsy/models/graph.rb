@@ -49,6 +49,10 @@ module Necropsy
       kind != :block_entry
     end
 
+    def file_root?
+      kind == :block_entry && (defined_via == :file || symbol_id == "file:#{file}")
+    end
+
     def graph_id
       definition_id
     end

@@ -16,7 +16,7 @@ module Necropsy
       ].freeze
 
       def apply(graph, project)
-        graph.nodes.values.select { |node| node.kind == :block_entry && !node.test }.each do |node|
+        graph.nodes.values.select { |node| node.file_root? && !node.test }.each do |node|
           pattern = SCRIPT_PATTERNS.find { |candidate| File.fnmatch?(candidate, node.file, File::FNM_PATHNAME) }
           next unless pattern
 

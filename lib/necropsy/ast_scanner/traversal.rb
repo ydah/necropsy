@@ -79,7 +79,7 @@ module Necropsy
       owner, receiver_kind = singleton_definition_receiver(node, context) if node.receiver
       if !owner || receiver_kind == :instance
         visit(node.receiver, context) if node.receiver
-        details = unresolved_method_details(node, context, :dynamic_singleton_method, node.name.to_s)
+        details = unresolved_body_details(node, context, :dynamic_singleton_method, node.name.to_s)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
@@ -309,7 +309,7 @@ module Necropsy
       body_context = context.dup
       body_context.current_caller_id = synthetic.graph_id
       body_context.current_method_name = method_name
-      body_context.current_kind = :block_entry
+      body_context.current_kind = purpose == :dynamic_define_method ? :instance_method : :block_entry
       body_context.static_ancestry = false
       body_context.flow_result = nil
       visit_default_parameters(parameters, body_context)

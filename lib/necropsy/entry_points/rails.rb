@@ -48,7 +48,7 @@ module Necropsy
         end
 
         graph.nodes.values.select do |node|
-          node.kind == :block_entry && node.file.start_with?('config/initializers/')
+          node.file_root? && node.file.start_with?('config/initializers/')
         end.each do |node|
           graph.add_entry_point(node.graph_id, :callback_registered)
         end

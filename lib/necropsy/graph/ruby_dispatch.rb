@@ -634,7 +634,7 @@ module Necropsy
         owner = caller&.owner || site.receiver_name
         return fallback_method_lookup(site, reason: 'unknown_self_owner') unless owner
 
-        singleton = caller&.kind == :singleton_method || !caller&.method?
+        singleton = caller&.kind != :instance_method && caller&.defined_via != :dynamic_define_method
         entries = singleton ? singleton_dispatch_entries(owner, site.message) : instance_lookup_entries(owner)
         separator = singleton ? '.' : '#'
         result = ordered_method_lookup(
@@ -664,7 +664,7 @@ module Necropsy
         return if site.dynamic || site.direct_lookup? || physical_target_id(site)
 
         caller = nodes.exact(site.caller_id)
-        return unless caller&.method?
+        return unless caller&.method? || caller&.defined_via == :dynamic_define_method
         return if site.message == 'new' && relative_constructor_owners(caller).any?
 
         candidates = candidate_nodes(site.message, domain: site.test ? :test : :runtime)

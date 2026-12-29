@@ -57,7 +57,7 @@ RSpec.describe 'method definitions on unresolved receivers' do
 
   [
     'Job.new.define_singleton_method(name) { support }',
-    'class Job; def install(name); define_singleton_method(name) { support }; end; end'
+    'class Job; def install(name); define_singleton_method(name) { support }; end; end; Job.new.install(name)'
   ].each do |definition|
     it "uses the instance method table for #{definition}" do
       report = analyze(definition)
@@ -70,7 +70,7 @@ RSpec.describe 'method definitions on unresolved receivers' do
   [
     'Job.new.define_singleton_method(:hook) { super() }',
     'def (Job.new).hook; super; end',
-    'class Job; def install; def self.hook; super; end; end; end'
+    'class Job; def install; def self.hook; super; end; end; end; Job.new.install'
   ].each do |definition|
     it "does not invent a class method for #{definition}" do
       report = analyze(definition)
