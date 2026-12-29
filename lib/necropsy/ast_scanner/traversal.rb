@@ -58,7 +58,7 @@ module Necropsy
         visit_alias_method_node(node, context)
       when Prism::UndefNode
         kind = context.singleton_scope ? :constant : :instance
-        record_method_removal(node, context, :undef_method, node.names, Array(context.owner), kind)
+        record_method_change(node, context, :undef_method, node.names, Array(context.owner), kind)
         visit_children(node, context)
       when Prism::SuperNode, Prism::ForwardingSuperNode
         visit_super(node, context)
@@ -417,6 +417,7 @@ module Necropsy
       record_symbol_to_proc(node, context)
       sites = build_call_sites(node, context).compact
       call_sites.concat(sites)
+      record_reflected_method_changes(node, context, sites) if DYNAMIC_SENDS.include?(node.name)
       sites.each { |site| record_uncertainty(site) if site.dynamic }
       record_dynamic_dispatch(node, context) if sites.empty? && unresolved_dynamic_dispatch?(node)
 

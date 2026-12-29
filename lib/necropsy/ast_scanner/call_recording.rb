@@ -115,7 +115,10 @@ module Necropsy
     end
 
     def finite_message_names(node, context)
-      argument = Array(node.arguments&.arguments).first
+      finite_argument_names(node.arguments&.arguments&.first, context)
+    end
+
+    def finite_argument_names(argument, context)
       fact = context.flow_result&.fact_for(argument)
       return [] unless fact&.exact && %i[symbol_set string_set].include?(fact.kind)
 

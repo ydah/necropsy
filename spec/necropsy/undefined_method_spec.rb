@@ -216,6 +216,48 @@ RSpec.describe 'dispatch after undefining a method' do
     expect(runtime_methods(report)).not_to include('Other#method_missing')
   end
 
+  [
+    'Host.send(:undef_method, :map)',
+    'Host.__send__("undef_method", "map")',
+    'Host.public_send(:undef_method, :map)',
+    'action = :undef_method; name = :map; Host.send(action, name)',
+    'name = :map; Host.undef_method(name)',
+    'Host.send(:private, :map)',
+    'Host.send(:protected, :map)'
+  ].each do |operation|
+    it "tracks the method table changed by #{operation}" do
+      report = analyze(<<~RUBY)
+        module Handlers
+          def method_missing(*) = work
+          def work = :active
+        end
+        class Host
+          include Enumerable
+          include Handlers
+        end
+        #{operation}
+        Host.new.map
+      RUBY
+
+      expect(runtime_methods(report)).to include('Handlers#method_missing', 'Handlers#work')
+      expect(report.graph.blockers.map(&:kind)).not_to include(:dynamic_method_removal)
+    end
+  end
+
+  it 'respects the singleton scope of method changes invoked by send' do
+    report = analyze(<<~RUBY)
+      class Host
+        def self.method_missing(*) = work
+        def self.work = 1
+      end
+      Host.send(:private_class_method, :new)
+      Host.new
+    RUBY
+
+    expect(runtime_methods(report)).to include('Host.method_missing', 'Host.work')
+    expect(report.graph.blockers).to include(have_attributes(kind: :visibility_activation, message: 'new'))
+  end
+
   it 'applies a test-only undefinition to a production caller only in the test domain' do
     report = analyze(<<~RUBY, test: 'Host.undef_method :map; App.run')
       class Host

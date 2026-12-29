@@ -462,19 +462,40 @@ module Necropsy
     def handle_method_removal(node, context)
       return false unless %i[remove_method undef_method].include?(node.name)
 
-      tables = method_table_receivers(node, context)
-      owners = tables.filter_map { |receiver| receiver[:name] }.uniq
+      owners, kind = method_change_scope(node, context)
       call_sites << build_call_site(node, context) if node.receiver || owners.empty?
-      kinds = tables.map { |receiver| receiver[:singleton_class] ? :constant : receiver[:kind] }.uniq
-      record_method_removal(node, context, node.name, arguments(node), owners, kinds.one? ? kinds.first : nil)
+      record_method_change(node, context, node.name, arguments(node), owners, kind)
       handled_call(block: true)
     end
 
-    def record_method_removal(node, context, operation, args, owners, kind)
-      names = args.filter_map { |argument| literal_value(argument) if literal_name?(argument) }
-      if names.empty? || names.size != args.size
+    def record_reflected_method_changes(node, context, sites)
+      sites.each do |site|
+        next unless %w[remove_method undef_method private protected private_class_method].include?(site.message)
+
+        owners, kind = method_change_scope(node, context)
+        kind = :constant if site.message == 'private_class_method'
+        record_method_change(node, context, site.message.to_sym, arguments(node).drop(1), owners, kind)
+      end
+    end
+
+    def method_change_scope(node, context)
+      tables = method_table_receivers(node, context)
+      owners = tables.filter_map { |receiver| receiver[:name] }.uniq
+      kinds = tables.map { |receiver| receiver[:singleton_class] ? :constant : receiver[:kind] }.uniq
+      [owners, kinds.one? ? kinds.first : nil]
+    end
+
+    def record_method_change(node, context, operation, args, owners, kind)
+      visibility = operation.to_s.delete_suffix('_class_method') if VISIBILITY_MACROS.include?(operation)
+      return if visibility && args.empty?
+
+      args = args.first.elements if visibility && args.one? && args.first.is_a?(Prism::ArrayNode)
+      names = args.map do |argument|
+        literal_name?(argument) ? [literal_value(argument)] : finite_argument_names(argument, context)
+      end
+      if names.empty? || names.any?(&:empty?)
         record_semantic_blocker(
-          :dynamic_method_removal,
+          visibility ? :visibility_activation : :dynamic_method_removal,
           node,
           context,
           "#{operation} target is not statically bounded",
@@ -484,13 +505,15 @@ module Necropsy
       end
 
       receiver = owners.empty? ? 'An unresolved receiver' : owners.join(', ')
-      names.each do |name|
+      names.flatten.uniq.each do |name|
+        details = { 'message' => name, 'owner_scope' => owners }
+        details['visibility'] = visibility if visibility
         record_semantic_blocker(
-          operation, node, context,
+          visibility ? :visibility_activation : operation, node, context,
           "#{receiver} calls #{operation} for #{name} with uncertain activation order",
           suggested_action: :review_method_activation,
           receiver_kind: kind,
-          scope_owner: nil, details: { 'message' => name, 'owner_scope' => owners }
+          scope_owner: nil, details: details
         )
       end
     end
