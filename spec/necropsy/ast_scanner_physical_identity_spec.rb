@@ -135,6 +135,82 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'applies inline class method modifiers to the receiver of the modifier' do
+    source = <<~RUBY
+      class Other
+        def self.work; end
+      end
+      class Service
+        private_class_method def self.build; end
+        private_class_method(
+          def self.prepare; end
+        )
+        public_class_method def self.release; end
+        Other.private_class_method def self.work; end
+      end
+    RUBY
+
+    with_project(files: { 'lib/service.rb' => source }) do |root|
+      scan = scan_project(root)
+      expect(definitions(scan, 'Service.build').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Service.prepare').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Service.release').first.visibility).to eq(:public)
+      expect(definitions(scan, 'Service.work').first.visibility).to eq(:public)
+      expect(definitions(scan, 'Other.work').first.visibility).to eq(:private)
+    end
+  end
+
+  it 'keeps runtime visibility names scoped to the correct method table' do
+    source = <<~RUBY
+      class Service
+        def build; end
+        private_class_method def self.build; end
+        name = ENV.fetch("PUBLIC_METHOD")
+        public_class_method name
+        def run; end
+      end
+    RUBY
+
+    with_project(files: { 'lib/service.rb' => source }) do |root|
+      scan = scan_project(root)
+      graph = graph_for_scan(scan)
+      expect(graph.matching_blockers('Service.build')).to include(have_attributes(kind: :visibility_activation))
+      expect(graph.matching_blockers('Service#build')).to be_empty
+      expect(definitions(scan, 'Service#run').first.visibility).to eq(:public)
+    end
+  end
+
+  it 'applies named modifiers to their receiver without changing subsequent definitions' do
+    source = <<~RUBY
+      class Vendor
+        def self.submit; end
+        def self.deliver; end
+        def perform; end
+        private "perform"
+        def run; end
+        def send_now; end
+        def send_later; end
+        protected [:send_now, "send_later"]
+      end
+      class Host
+        def self.submit; end
+        Vendor.private_class_method :submit
+        Vendor.private_class_method "deliver"
+      end
+    RUBY
+
+    with_project(files: { 'lib/vendor.rb' => source }) do |root|
+      scan = scan_project(root)
+      expect(definitions(scan, 'Vendor.submit').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Vendor.deliver').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Host.submit').first.visibility).to eq(:public)
+      expect(definitions(scan, 'Vendor#perform').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Vendor#run').first.visibility).to eq(:public)
+      expect(definitions(scan, 'Vendor#send_now').first.visibility).to eq(:protected)
+      expect(definitions(scan, 'Vendor#send_later').first.visibility).to eq(:protected)
+    end
+  end
+
   it 'keeps cross-file visibility changes conservative when load order is unknown' do
     files = {
       'lib/a_modifier.rb' => "class VisibilityOrder\n  private :work\nend\n",

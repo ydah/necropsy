@@ -224,7 +224,7 @@ module Necropsy
       candidates = nodes.each_index.select { |index| nodes[index].symbol_id == id }
       local = candidates.select do |index|
         definition = nodes[index]
-        definition.file == context.relative_file && definition.line <= source_node.location.start_line
+        definition.file == context.relative_file && definition.line <= source_node.location.end_line
       end
       index = local.max_by { |candidate| [nodes[candidate].line, nodes[candidate].ordinal] }
       nodes[index] = nodes[index].with(visibility: visibility) if index

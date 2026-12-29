@@ -165,41 +165,44 @@ module Necropsy
 
     def handle_visibility(node, context)
       return false unless VISIBILITY_MACROS.include?(node.name)
-      return false unless context.owner
 
-      modifier_definitions = arguments(node).grep(Prism::DefNode)
       class_method = node.name.to_s.end_with?('_class_method')
+      target = context
+      if class_method && node.receiver
+        target = context.dup
+        target.owner = definition_owner_for_call(node, context)
+      end
+      return false unless target.owner
+
       visibility = node.name.to_s.delete_suffix('_class_method').to_sym
-      unless modifier_definitions.empty?
-        modifier_definitions.each do |definition|
-          definition_context = context.dup
-          definition_context.visibility = visibility
-          visit_def(definition, definition_context)
-        end
-        return handled_call(arguments: false)
-      end
-
-      modifier_calls = arguments(node).grep(Prism::CallNode)
-      unless modifier_calls.empty?
-        modifier_calls.each { |call| visit(call, context) }
-        names = [*symbol_arguments(node), *modifier_calls.flat_map { |call| visibility_result_names(call) }].uniq
-        names.each { |name| update_method_visibility(context, name, visibility, node, singleton: class_method) }
-        record_unknown_visibility_result(node, context, modifier_calls, visibility) if names.empty?
-        arguments(node).reject { |argument| argument.is_a?(Prism::CallNode) || argument.is_a?(Prism::DefNode) }
-                       .each { |argument| visit(argument, context) }
-        return handled_call(receiver: false, arguments: false)
-      end
-
-      names = symbol_arguments(node)
-      if names.empty?
+      args = arguments(node)
+      if args.empty?
         unless class_method
           context.visibility = visibility
           context.module_function = false
         end
-      else
-        names.each { |name| update_method_visibility(context, name, visibility, node, singleton: class_method) }
+        return handled_call
       end
-      handled_call
+
+      args = args.first.elements if args.one? && args.first.is_a?(Prism::ArrayNode)
+      unknown = []
+      names = args.flat_map do |argument|
+        if argument.is_a?(Prism::DefNode)
+          definition_context = context.dup
+          definition_context.visibility = visibility unless class_method
+          visit_def(argument, definition_context)
+          next class_method ? [argument.name.to_s] : []
+        end
+        next [argument.unescaped.to_s] if literal_name?(argument)
+
+        visit(argument, context)
+        result = argument.is_a?(Prism::CallNode) ? visibility_result_names(argument) : []
+        unknown << argument if result.empty?
+        result
+      end
+      names.uniq.each { |name| update_method_visibility(target, name, visibility, node, singleton: class_method) }
+      record_unknown_visibility_result(node, target, unknown, visibility) if unknown.any?
+      handled_call(arguments: false)
     end
 
     def visibility_result_names(call)
@@ -216,13 +219,14 @@ module Necropsy
       end
     end
 
-    def record_unknown_visibility_result(node, context, modifier_calls, visibility)
-      operations = modifier_calls.map(&:name).compact.map(&:to_s).uniq.sort
+    def record_unknown_visibility_result(node, context, arguments, visibility)
+      operations = arguments.map { |arg| arg.respond_to?(:name) ? arg.name : arg.type }.map(&:to_s).uniq.sort
       record_semantic_blocker(
         :visibility_activation,
         node,
         context,
         "#{visibility} receives runtime-computed method names from #{operations.join(', ')}",
+        receiver_kind: context.singleton_scope || node.name.to_s.end_with?('_class_method') ? :constant : :instance,
         suggested_action: :review_load_order
       )
     end
