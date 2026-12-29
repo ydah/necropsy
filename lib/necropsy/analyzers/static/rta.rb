@@ -10,6 +10,9 @@ module Necropsy
         COMPARISON_MESSAGES = %w[sort sort_by max min minmax].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
         REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
+        ONE_TO_ONE_TRANSFORMS = %w[
+          chain zip lazy eager collect map each each_entry each_with_index each_with_object with_index with_object
+        ].to_set.freeze
         PROTOCOL_ARITIES = { 'to_s' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2 }.freeze
 
         attr_reader :pruning, :emit_redundant_edges
@@ -218,6 +221,8 @@ module Necropsy
             arity = site.metadata.dig('arguments', 'positional_count') if site.message == 'each'
             consumed << [source, :consumed, limit, arity] if source
           end
+          # The largest request subsumes smaller reads of the same iterator.
+          consumed.sort_by! { |_, _, limit| limit || Float::INFINITY }
           escaped.concat(consumed)
         end
 
@@ -244,7 +249,14 @@ module Necropsy
           elsif state == :consumed || !demands.key?(id)
             demands[id] = state
           end
-          queue << [parent, state, limit, arity] if parent
+          return unless parent
+
+          parent_limit = if site.message == 'take' && site.metadata['collection_iteration_limit']
+                           [limit, site.metadata['collection_iteration_limit']].min
+                         elsif ONE_TO_ONE_TRANSFORMS.include?(site.message)
+                           limit
+                         end
+          queue << [parent, state, parent_limit, arity]
         end
 
         def collection_inputs_iterate?(graph, expanded, site, native, parent, arity)

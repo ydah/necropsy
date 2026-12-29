@@ -34,6 +34,16 @@ RSpec.describe 'Collection iteration arguments' do
     'bag = Bag.new; iterator = [].chain(bag); copy = iterator; iterator = nil; copy.first',
     'bag = Bag.new; [1].send(:zip, bag)',
     '[].chain(Bag.new.map).first',
+    '[1].chain(Bag.new).lazy.drop(1).first',
+    '[1].chain(Bag.new.map).lazy.select { |n| n == 7 }.first',
+    '[nil].chain(Bag.new).lazy.compact.first',
+    '[1].chain(Bag.new.map).each_cons(2).first',
+    '[1].chain(Bag.new).each_slice(2).first',
+    '[1].chain(Bag.new).reverse_each.first',
+    '[1].chain(Bag.new.map).chunk { |n| n }.first',
+    'items = [1]; it = items.chain(Bag.new); items.clear; it.first',
+    'items = []; it = items.lazy.zip(Bag.new.map); items << 1; it.first',
+    'items = [1]; it = [].chain(items, Bag.new); items.clear; it.first',
     '[1].zip(Bag.new.map)'
   ].each do |expression|
     it "resolves the argument's each for #{expression}" do
@@ -51,6 +61,8 @@ RSpec.describe 'Collection iteration arguments' do
     '[].chain(Bag.new).first(0)',
     '[].chain(Bag.new).next',
     '[1].chain(Bag.new).first',
+    '[1].chain(Bag.new).lazy.map { |n| n * 2 }.first',
+    '[1].chain(Bag.new).lazy.take(1).force',
     '[1].chain([2], Bag.new).take(2)',
     '[].chain(1, Bag.new).to_a',
     '[].chain(Bag.new).each(1) { |value| value }',
@@ -64,6 +76,17 @@ RSpec.describe 'Collection iteration arguments' do
 
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag#each', 'Unrelated#each')
     end
+  end
+
+  it 'expands a shared chain once for decreasing first limits' do
+    calls = 20.downto(1).map { |count| "it.first(#{count})" }
+    graph = analyze("it = [].chain(Bag.new).lazy#{'.with_index' * 20}\n#{calls.join("\n")}").graph
+    analyzer = Necropsy::Analyzers::Static::RTA.new
+    allow(analyzer).to receive(:visit_collection_iteration).and_call_original
+
+    analyzer.expanded_call_sites(graph)
+
+    expect(analyzer).to have_received(:visit_collection_iteration).at_most(22).times
   end
 
   it 'protects an escaped chain argument and its helpers without claiming iteration' do

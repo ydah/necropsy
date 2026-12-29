@@ -85,14 +85,14 @@ module Necropsy
         return unless collection
 
         site.metadata['collection_argument_sizes'] = arguments.drop(offset).map do |argument|
-          collection_argument_size(argument, context.flow_result)
+          collection_argument_size(argument)
         end
       end
 
       def record_call(node, context, site, receiver_fact)
         if ENUMERATOR_READS.include?(site.message)
-          if site.metadata['core_container']
-            size = container_size(node.receiver, receiver_fact)
+          if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
+            size = literal_array_size(node.receiver)
             site.metadata['collection_receiver_size'] = size unless size.nil?
           end
           record_enumerator(node, context, site, receiver_fact)
@@ -149,17 +149,16 @@ module Necropsy
         node.is_a?(Prism::LocalVariableReadNode) && node.depth.positive?
       end
 
-      def container_size(node, fact)
-        return fact.summary['size'] if fact&.kind == :container && fact.exact
-        return if !node.is_a?(Prism::ArrayNode) || node.elements.any?(Prism::SplatNode)
+      def literal_array_size(node)
+        return unless node.is_a?(Prism::ArrayNode) && !node.contains_splat?
 
         node.elements.size
       end
 
-      def collection_argument_size(node, flow)
+      def collection_argument_size(node)
         return false if %i[integer_node float_node rational_node imaginary_node nil_node true_node false_node symbol_node].include?(node.type)
 
-        container_size(node, flow&.fact_for(node))
+        literal_array_size(node)
       end
 
       def link_lazy_transforms
