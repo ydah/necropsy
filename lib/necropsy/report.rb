@@ -111,7 +111,7 @@ module Necropsy
       blocked = grouped.fetch(:blocked, []).length
       {
         'nodes' => graph.nodes.length,
-        'edges' => graph.edges.length,
+        'edges' => graph.edge_count,
         'entry_points' => graph.entry_points.length,
         'incomplete_files' => graph.incomplete_files.length,
         'findings' => reported_findings.length,

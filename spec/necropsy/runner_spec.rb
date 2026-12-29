@@ -324,6 +324,7 @@ RSpec.describe Necropsy::Runner do
       report = described_class.new(root: root).analyze
 
       expect(render_targets(report)).to eq(['Live#render'])
+      expect(report.summary.fetch('edges')).to eq(report.graph.edges.length)
       expect(report.graph.profiles.find { |profile| profile.name == :rta }.description).to include('mode legacy')
       expect(report.graph.observation.dig('rta', 'pruning')).to eq('legacy')
       expect(report.analysis_health).to have_attributes(status: :invalid)

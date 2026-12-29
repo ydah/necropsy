@@ -41,11 +41,12 @@ module Necropsy
 
       def render(min_confidence)
         findings = (report.dead_methods(min_confidence: min_confidence) + report.blocked_methods).uniq
+        summary = report.summary
         lines = [
           'Necropsy report',
           "Root: #{report.root}",
-          "Nodes: #{report.summary['nodes']}, Edges: #{report.summary['edges']}, Entry points: #{report.summary['entry_points']}",
-          "Incomplete source files: #{report.summary['incomplete_files']}",
+          "Nodes: #{summary['nodes']}, Edges: #{summary['edges']}, Entry points: #{summary['entry_points']}",
+          "Incomplete source files: #{summary['incomplete_files']}",
           "Analysis health: #{report.analysis_health.status} (#{report.analysis_health.reasons.length} issues)",
           "Findings: #{findings.length}"
         ]

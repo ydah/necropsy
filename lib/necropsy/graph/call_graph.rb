@@ -258,7 +258,7 @@ module Necropsy
       {
         'definitions' => nodes.length,
         'call_sites' => call_sites.length,
-        'edges' => edges.length,
+        'edges' => edge_count,
         'blockers' => blockers.length,
         'resolution_cache_hits' => @dispatch.resolution_cache_hits,
         'resolution_cache_misses' => @dispatch.resolution_cache_misses
@@ -280,6 +280,10 @@ module Necropsy
 
     def edge_present?(caller_id, callee_id)
       store.physical_edges.dig(caller_id, callee_id)&.any? { |evidence_id| evidence_record(evidence_id) }
+    end
+
+    def edge_count
+      store.physical_edges.each_value.sum(&:length)
     end
 
     def edges(projection: :conservative, scope: nil)

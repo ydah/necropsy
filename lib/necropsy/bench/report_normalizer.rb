@@ -39,7 +39,7 @@ module Necropsy
             'nodes' => report.graph.nodes.length,
             'definitions' => report.graph.method_nodes.length,
             'call_sites' => report.graph.call_sites.length,
-            'edges' => report.graph.edges.length
+            'edges' => report.graph.edge_count
           },
           'findings' => reportable_findings.length,
           'actionable_candidates' => actionable_findings.length,

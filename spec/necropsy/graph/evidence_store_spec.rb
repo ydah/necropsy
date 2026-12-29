@@ -35,6 +35,7 @@ RSpec.describe Necropsy::EvidenceStore do
     graph.add_edge(caller.graph_id, target.graph_id, exact)
 
     expect(graph.evidence_records).to contain_exactly(exact, conservative)
+    expect(graph.edge_count).to eq(1)
     expect(graph.edge_relations(projection: :conservative).first.evidence_ids).to eq(
       %w[evidence:v1:conservative evidence:v1:exact]
     )
@@ -137,6 +138,7 @@ RSpec.describe Necropsy::EvidenceStore do
       order.each { |name| graph.add_edge(caller.graph_id, target.graph_id, records.fetch(name)) }
 
       expect(graph.edges).to eq([])
+      expect(graph.edge_count).to eq(0)
       expect(graph.evidence_records).to eq([])
       expect(graph.matching_blockers(target).map(&:kind)).to eq([:evidence_collision])
       {
