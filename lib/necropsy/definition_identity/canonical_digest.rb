@@ -27,7 +27,7 @@ module Necropsy
       def hexdigest(value)
         reset_state
         output = DigestOutput.new(byte_budget)
-        process([[:value, value, 0, output]])
+        process([[:process_value, value, 0, output]])
         output.hexdigest
       end
 
@@ -56,8 +56,8 @@ module Necropsy
 
       def process(stack)
         until stack.empty?
-          action, *arguments = stack.pop
-          send("process_#{action}", stack, *arguments)
+          frame = stack.pop
+          send(frame.first, stack, frame)
         end
       rescue CanonicalizationError
         raise
@@ -67,7 +67,8 @@ module Necropsy
         raise CanonicalizationError, "Could not canonicalize definition: #{e.class}: #{e.message}"
       end
 
-      def process_value(stack, value, depth, output)
+      def process_value(stack, frame)
+        _, value, depth, output = frame
         count_item!
         check_depth!(depth)
         case value
@@ -93,10 +94,12 @@ module Necropsy
         type = checked_string(node.type.to_s)
         flags = node.send(:flags) & ~Prism::NodeFlags::NEWLINE
         output.write("[\"node\",#{json_string(type)},#{flags},[")
-        stack << [:node_field, node, fields, 0, depth, output]
+        stack << [:process_node_field, node, fields, 0, depth, output]
       end
 
-      def process_node_field(stack, node, fields, index, depth, output)
+      def process_node_field(stack, frame)
+        _, node, fields, index, depth, output = frame
+        output.write(']') if index.positive?
         if index >= fields.length
           output.write(']]')
           leave_container(node)
@@ -106,22 +109,18 @@ module Necropsy
         key, value = fields.fetch(index)
         output.write(',') if index.positive?
         output.write("[#{json_string(checked_string(key))},")
-        stack << [:node_field_complete, node, fields, index, depth, output]
-        stack << [:value, value, depth + 1, output]
-      end
-
-      def process_node_field_complete(stack, node, fields, index, depth, output)
-        output.write(']')
-        stack << [:node_field, node, fields, index + 1, depth, output]
+        stack << [:process_node_field, node, fields, index + 1, depth, output]
+        stack << [:process_value, value, depth + 1, output]
       end
 
       def start_array(stack, value, depth, output)
         enter_container!(value)
         output.write('["array",[')
-        stack << [:array_next, value, 0, depth, output]
+        stack << [:process_array_next, value, 0, depth, output]
       end
 
-      def process_array_next(stack, value, index, depth, output)
+      def process_array_next(stack, frame)
+        _, value, index, depth, output = frame
         if index >= value.length
           output.write(']]')
           leave_container(value)
@@ -129,24 +128,25 @@ module Necropsy
         end
 
         output.write(',') if index.positive?
-        stack << [:array_next, value, index + 1, depth, output]
-        stack << [:value, value.fetch(index), depth + 1, output]
+        stack << [:process_array_next, value, index + 1, depth, output]
+        stack << [:process_value, value.fetch(index), depth + 1, output]
       end
 
       def start_hash(stack, value, depth, output)
         enter_container!(value)
-        stack << [:hash_next, value, value.each_pair, [], depth, output]
+        stack << [:process_hash_next, value, value.each_pair, [], depth, output]
       end
 
-      def process_hash_next(stack, value, iterator, pairs, depth, output)
+      def process_hash_next(stack, frame)
+        _, value, iterator, pairs, depth, output = frame
         key, item = iterator.next
         pair = StringOutput.new(byte_budget)
         pair.write('[')
-        stack << [:hash_pair_complete, value, iterator, pairs, depth, output, pair]
-        stack << [:raw, pair, ']']
-        stack << [:value, item, depth + 1, pair]
-        stack << [:raw, pair, ',']
-        stack << [:value, key, depth + 1, pair]
+        stack << [:process_hash_pair_complete, value, iterator, pairs, depth, output, pair]
+        stack << [:process_raw, pair, ']']
+        stack << [:process_value, item, depth + 1, pair]
+        stack << [:process_raw, pair, ',']
+        stack << [:process_value, key, depth + 1, pair]
       rescue StopIteration
         output.write('["hash",[')
         pairs.sort.each_with_index do |pair, index|
@@ -157,17 +157,19 @@ module Necropsy
         leave_container(value)
       end
 
-      def process_hash_pair_complete(stack, value, iterator, pairs, depth, output, pair)
+      def process_hash_pair_complete(stack, frame)
+        _, value, iterator, pairs, depth, output, pair = frame
         pairs << pair.to_s
-        stack << [:hash_next, value, iterator, pairs, depth, output]
+        stack << [:process_hash_next, value, iterator, pairs, depth, output]
       end
 
-      def process_raw(_stack, output, bytes)
+      def process_raw(_stack, frame)
+        _, output, bytes = frame
         output.write(bytes)
       end
 
       def tagged_scalar(output, tag, value)
-        output.write(%([#{json_string(tag)},#{json_string_or_fingerprint(value)}]))
+        output.write(%(["#{tag}",#{json_string_or_fingerprint(value)}]))
       end
 
       def write_float(output, value)
@@ -238,7 +240,7 @@ module Necropsy
 
         def write(value)
           @budget.consume(value.bytesize)
-          @digest.update(value.b)
+          @digest.update(value)
         end
 
         def hexdigest

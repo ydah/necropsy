@@ -46,6 +46,27 @@ RSpec.describe Necropsy::DefinitionIdentity do
     ).to eq('def:v1:b968f0e4880863ab3dc3ed8800a1280a68e75468a5f26826833f761e83d72d3b')
   end
 
+  it 'preserves canonical bytes and the byte budget for nodes nested in payload containers' do
+    definition = parse_definition('def call; :ok; end')
+    payload = { [:node, 1] => definition, 'extra' => [false, nil, 'ñ'] }
+
+    expect(described_class::CanonicalDigest.new(max_total_bytes: 730).hexdigest(payload))
+      .to eq('e875341a4a4c0359f081e61c4d83652680c7e83d69da12cf112c448eeb4196fa')
+    expect do
+      described_class::CanonicalDigest.new(max_total_bytes: 729).hexdigest(payload)
+    end.to raise_error(described_class::LimitExceeded, /maximum size 729/)
+  end
+
+  it 'reflects mutations to the expression list of a previously digested node' do
+    definition = parse_definition('def call; [1]; end')
+    digest = described_class::CanonicalDigest.new
+    original = digest.hexdigest(definition)
+    definition.body.body.first.elements << parse_definition('2')
+
+    expect(digest.hexdigest(definition)).not_to eq(original)
+    expect(digest.hexdigest(definition)).to eq(digest.hexdigest(parse_definition('def call; [1, 2]; end')))
+  end
+
   it 'streams structures deeper than the JSON nesting default and retains semantic leaves' do
     first = parse_definition("def call; #{'[' * 100}:ok#{']' * 100}; end\n")
     second = parse_definition("def call; #{'[' * 100}:changed#{']' * 100}; end\n")
