@@ -52,8 +52,6 @@ module Necropsy
 
     private
 
-    attr_reader :max_depth, :max_items, :max_string_bytes, :max_total_bytes, :active_containers
-
     def reset_state
       @active_containers = {}
       @items = 0
@@ -70,8 +68,9 @@ module Necropsy
     def process_value(stack, value, depth, output)
       return process([[:process_value, value, depth, output]]) if depth == RECURSIVE_DEPTH && !stack
 
-      count_item!
-      check_depth!(depth)
+      @items += 1
+      raise LimitError, "Canonical payload exceeds maximum item count #{@max_items}" if @items > @max_items
+      raise LimitError, "Canonical payload exceeds maximum depth #{@max_depth}" if depth > @max_depth
 
       case value
       when Hash then start_hash(stack, value, depth, output)
@@ -226,41 +225,30 @@ module Necropsy
 
     def append(output, bytes)
       @written_bytes += bytes.bytesize
-      raise_byte_limit! if @written_bytes > max_total_bytes
+      raise_byte_limit! if @written_bytes > @max_total_bytes
 
       output << (bytes.ascii_only? ? bytes : bytes.b)
     end
 
     def raise_byte_limit!
-      raise LimitError, "Canonical payload exceeds maximum size #{max_total_bytes}"
+      raise LimitError, "Canonical payload exceeds maximum size #{@max_total_bytes}"
     end
 
     def enter_container!(value)
       object_id = value.object_id
-      raise CycleError, "Canonical payload contains a cycle at #{value.class}" if active_containers.key?(object_id)
+      raise CycleError, "Canonical payload contains a cycle at #{value.class}" if @active_containers.key?(object_id)
 
-      active_containers[object_id] = true
+      @active_containers[object_id] = true
     end
 
     def leave_container(value)
-      active_containers.delete(value.object_id)
+      @active_containers.delete(value.object_id)
     end
 
     def check_scalar_size!(value)
-      return if value.bytesize <= max_string_bytes
+      return if value.bytesize <= @max_string_bytes
 
-      raise LimitError, "Canonical string exceeds maximum size #{max_string_bytes}"
-    end
-
-    def check_depth!(depth)
-      return if depth <= max_depth
-
-      raise LimitError, "Canonical payload exceeds maximum depth #{max_depth}"
-    end
-
-    def count_item!
-      @items += 1
-      raise LimitError, "Canonical payload exceeds maximum item count #{max_items}" if @items > max_items
+      raise LimitError, "Canonical string exceeds maximum size #{@max_string_bytes}"
     end
 
     def positive_limit(value, name)
@@ -300,12 +288,12 @@ module Necropsy
         pair_bytes = payload_bytes - @hash_byte_starts.pop - HASH_OPEN.bytesize
         @copied_bytes += pair_bytes
         @written_bytes += pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
-        raise_byte_limit! if @written_bytes > max_total_bytes
+        raise_byte_limit! if @written_bytes > @max_total_bytes
       end
 
       def append(_output, bytes)
         @written_bytes += bytes.bytesize
-        raise_byte_limit! if @written_bytes > max_total_bytes
+        raise_byte_limit! if @written_bytes > @max_total_bytes
       end
     end
     private_constant :Validator
