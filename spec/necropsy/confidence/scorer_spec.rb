@@ -11,27 +11,28 @@ RSpec.describe Necropsy::Confidence::Scorer do
     let(:config) { nil }
     let(:findings_by_id) { findings.to_h { |finding| [finding.node.id, finding] } }
 
-    context 'with runtime, dynamic, test-only, and unreachable nodes' do
+    context 'with runtime, dynamic, external, test-only, and unreachable nodes' do
       let(:live) { node('Sample#live', name: 'live') }
       let(:reachable) { node('Sample#reachable', name: 'reachable') }
+      let(:external) { node('Sample#external', name: 'external') }
       let(:test_only) { node('Sample#test_only', name: 'test_only') }
       let(:dead) { node('Sample#dead', name: 'dead') }
       let(:graph) do
-        graph_with(nodes: [live, reachable, test_only, dead]).tap do |result|
+        graph_with(nodes: [live, reachable, external, test_only, dead]).tap do |result|
           result.add_alive(live.id, evidence(kind: :alive))
           result.apply_result(analyzer_result(observation: { 'coverage' => { 'days' => 45 } }))
         end
       end
       let(:reachability) do
         Necropsy::Reachability::Result.new(
-          runtime_paths: { live.id => nil, reachable.id => live.id },
+          runtime_paths: { reachable.id => nil },
+          external_paths: { external.id => nil },
           test_paths: { test_only.id => nil }
         )
       end
 
       it 'classifies each reachability bucket separately' do
-        expect(findings_by_id).not_to include(live.id)
-        expect(findings_by_id).not_to include(reachable.id)
+        expect(findings_by_id.keys).to eq([dead.id, test_only.id])
         expect(findings_by_id.fetch(test_only.id).classification).to eq(:test_only_reachable)
         expect(findings_by_id.fetch(dead.id).classification).to eq(:unreachable)
         expect(findings_by_id.fetch(dead.id)).to have_attributes(score: 0.62, confidence: :medium)
@@ -39,6 +40,17 @@ RSpec.describe Necropsy::Confidence::Scorer do
           have_attributes(name: 'base(unreachable)', value: 0.62),
           have_attributes(name: 'runtime_unobserved', value: 0.0)
         )
+      end
+
+      it 'matches blockers only for methods that can produce findings' do
+        matched_nodes = []
+        allow(graph).to receive(:matching_blockers).and_wrap_original do |method, node|
+          matched_nodes << node
+          method.call(node)
+        end
+
+        expect(findings.map(&:node)).to eq([dead, test_only])
+        expect(matched_nodes).to eq([dead, test_only])
       end
     end
 
@@ -232,6 +244,36 @@ RSpec.describe Necropsy::Confidence::Scorer do
         expect(findings.first.score_components).to include(
           have_attributes(name: 'quarantine_review_required', value: 0.0)
         )
+      end
+
+      it 'reuses source lines for multiple findings in the same file' do
+        other = node('Quarantined#other', owner: 'Quarantined', file: dead.file, line: 5)
+        graph.add_node(other)
+        path = File.join(project_root, dead.file)
+        allow(File).to receive(:exist?).and_call_original
+        allow(File).to receive(:readlines).and_call_original
+
+        expect(findings.map(&:node)).to eq([dead, other])
+        expect(findings.first.score_components.map(&:name)).to include('quarantine_review_required')
+        expect(File).to have_received(:exist?).with(path).at_most(:once)
+        expect(File).to have_received(:readlines).with(path, chomp: true).once
+      end
+
+      it 'does not apply quarantine when its source cannot be read' do
+        path = File.join(project_root, dead.file)
+        allow(File).to receive(:readlines).with(path, chomp: true).and_raise(Errno::EACCES)
+
+        expect(findings.first).to have_attributes(classification: :unreachable, score: 0.62)
+        expect(findings.first.score_components.map(&:name)).to eq(['base(unreachable)'])
+      end
+
+      it 'does not reuse a quarantine annotation after its file is removed' do
+        scorer = described_class.new(graph: graph, reachability: reachability, project: project_for(project_root),
+                                     clock: clock)
+
+        expect(scorer.findings.first.score_components.map(&:name)).to include('quarantine_review_required')
+        File.delete(File.join(project_root, dead.file))
+        expect(scorer.findings.first.score_components.map(&:name)).to eq(['base(unreachable)'])
       end
 
       context 'at the expiry boundary' do

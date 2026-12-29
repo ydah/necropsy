@@ -26,18 +26,19 @@ module Necropsy
         @reachability = reachability
         @project = project
         @clock = clock
-        @source_lines = {}
       end
 
       def findings
+        @source_lines = {}
         graph.method_nodes.filter_map do |node|
           next if node.test
           next unless graph.analyze_source?(node.file)
           next if rails_generated?(node)
+          next if reachability.runtime_paths.key?(node.graph_id) || reachability.external_paths.key?(node.graph_id)
+          next if graph.dynamic_alive?(node.graph_id)
 
           blockers = graph.matching_blockers(node)
           classification = classification_for(node, blockers)
-          next unless classification
 
           score, level, reasons, score_components = score_for(node, classification, blockers)
           Finding.new(
@@ -61,17 +62,10 @@ module Necropsy
       attr_reader :graph, :reachability, :project, :clock
 
       def classification_for(node, blockers)
-        return nil if graph.dynamic_alive?(node.graph_id)
+        return :blocked if blockers.any?
+        return :test_only_reachable if reachability.test_paths.key?(node.graph_id)
 
-        if reachability.runtime_paths.key?(node.graph_id) || reachability.external_paths.key?(node.graph_id)
-          nil
-        elsif blockers.any?
-          :blocked
-        elsif reachability.test_paths.key?(node.graph_id)
-          :test_only_reachable
-        else
-          :unreachable
-        end
+        :unreachable
       end
 
       def score_for(node, classification, blockers)
@@ -259,10 +253,11 @@ module Necropsy
       end
 
       def quarantine_status(node, classification)
-        path = File.join(project.root, node.file)
-        return nil unless File.exist?(path)
-
-        lines = @source_lines[path] ||= File.readlines(path, chomp: true)
+        lines = @source_lines.fetch(node.file) do |file|
+          @source_lines[file] = File.readlines(File.join(project.root, file), chomp: true)
+        rescue SystemCallError
+          @source_lines[file] = []
+        end
         annotation = node.line > 1 ? lines[node.line - 2] : nil
         return nil unless annotation&.include?('necropsy:quarantine') && annotation.match?(/\bsince=/)
 
