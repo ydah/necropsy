@@ -343,25 +343,31 @@ module Necropsy
       return false unless node.name == :module_function
       return false unless context.owner
 
-      modifier_definitions = arguments(node).grep(Prism::DefNode)
-      unless modifier_definitions.empty?
-        modifier_definitions.each do |definition|
+      args = arguments(node)
+      if args.empty?
+        context.module_function = true
+        context.visibility = :private
+        return handled_call
+      end
+
+      names = []
+      unknown = []
+      args.each do |argument|
+        if argument.is_a?(Prism::DefNode)
           definition_context = context.dup
           definition_context.module_function = true
           definition_context.visibility = :private
-          visit_def(definition, definition_context)
+          visit_def(argument, definition_context)
+        elsif literal_name?(argument)
+          names << literal_value(argument)
+        else
+          unknown << argument
+          visit(argument, context)
         end
-        return handled_call(arguments: false)
       end
-
-      names = symbol_arguments(node)
-      if names.empty?
-        context.module_function = true
-        context.visibility = :private
-      else
-        defer_module_functions(context, names, node)
-      end
-      handled_call
+      defer_module_functions(context, names, node) if names.any?
+      record_unknown_visibility_result(node, context, unknown, :module_function) if unknown.any?
+      handled_call(arguments: false)
     end
 
     def record_module_function_copy(node, context, instance_node)
@@ -396,10 +402,14 @@ module Necropsy
 
     def handle_method_removal(node, context)
       return false unless %i[remove_method undef_method].include?(node.name)
-      return false unless context.owner
 
-      names = symbol_arguments(node)
-      if names.empty?
+      owners = method_table_receivers(node, context).filter_map { |receiver| receiver[:name] }.uniq
+      return false if owners.empty?
+
+      call_sites << build_call_site(node, context) if node.receiver
+      args = arguments(node)
+      names = args.filter_map { |argument| literal_value(argument) if literal_name?(argument) }
+      if names.empty? || names.size != args.size
         record_semantic_blocker(
           :dynamic_method_removal,
           node,
@@ -408,7 +418,6 @@ module Necropsy
           suggested_action: :make_method_name_literal,
           force_global: true
         )
-        return handled_call
       end
 
       names.each do |name|
@@ -417,12 +426,12 @@ module Necropsy
           scope_kind: :message,
           scope_value: name,
           source: 'ast_scanner',
-          reason: "#{context.owner} #{node.name}s #{name}; activation order is not closed",
+          reason: "#{owners.join(', ')} calls #{node.name} for #{name} with uncertain activation order",
           suggested_action: :review_method_activation,
           metadata: {
             'caller_domain' => context.test ? 'test' : 'runtime',
             'caller_id' => context.current_caller_id,
-            'owner_scope' => [context.owner],
+            'owner_scope' => owners,
             'file' => context.relative_file,
             'line' => node.location.start_line,
             'message' => name,

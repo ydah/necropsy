@@ -390,6 +390,69 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'copies string-named and symbol-named module functions without changing the following definition mode' do
+    source = <<~RUBY
+      module Tools
+        def work = helper
+        def helper = :done
+        module_function "work", :helper
+        def another = work
+        module_function "another"
+        def later = :other
+      end
+      Tools.another
+    RUBY
+    with_project(files: { 'bin/tools.rb' => source }) do |root|
+      scan = scan_project(root)
+      expect(scan.nodes.select { |node| node.defined_via == :module_function }.map(&:symbol_id)).to eq(
+        %w[Tools.work Tools.helper Tools.another]
+      )
+      expect(definitions(scan, 'Tools#work').first.visibility).to eq(:private)
+      expect(definitions(scan, 'Tools#later').first.visibility).to eq(:public)
+      copied_calls = scan.call_sites.select { |site| site.metadata['module_function'] }
+      expect(copied_calls.map(&:message)).to eq(%w[helper work])
+      expect(Necropsy::GraphSelfCheck.new(Necropsy.analyze(root: root)).validate!).to be(true)
+    end
+  end
+
+  it 'keeps a dynamic module_function argument separate from the no-argument mode' do
+    source = <<~RUBY
+      module Tools
+        def work; end
+        module_function choose_name
+        def later; end
+      end
+    RUBY
+    with_project(files: { 'lib/tools.rb' => source }) do |root|
+      scan = scan_project(root)
+      expect(definitions(scan, 'Tools.later')).to be_empty
+      expect(definitions(scan, 'Tools#later').first.visibility).to eq(:public)
+      expect(scan.semantic_blockers).to include(have_attributes(kind: :visibility_activation, scope_value: 'Tools'))
+      expect(scan.call_sites.map(&:message)).to eq(['choose_name'])
+    end
+  end
+
+  it 'keeps literal and unresolved removal names on the receiver that owns the table' do
+    source = <<~RUBY
+      class Store
+        def old; end
+        def another; end
+        def self.build; end
+        remove_method "old", :another, choose_name
+      end
+      Store.singleton_class.undef_method "build"
+    RUBY
+    with_project(files: { 'lib/store.rb' => source }) do |root|
+      blockers = scan_project(root).semantic_blockers
+      expect(blockers).to include(
+        have_attributes(kind: :remove_method, scope_value: 'old'),
+        have_attributes(kind: :remove_method, scope_value: 'another'),
+        have_attributes(kind: :dynamic_method_removal, scope_kind: :global),
+        have_attributes(kind: :undef_method, scope_value: 'build', metadata: include('owner_scope' => ['Store']))
+      )
+    end
+  end
+
   it 'keeps definition ids stable across comments and line shifts' do
     original = "class Shifted\n  def call\n    helper\n  end\nend\n"
     shifted = "# leading comment\n\nclass Shifted\n  # method comment\n  def call\n    helper\n  end\nend\n"
