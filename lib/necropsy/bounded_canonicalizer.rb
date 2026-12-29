@@ -9,7 +9,8 @@ module Necropsy
     MAX_STRING_BYTES = 64 * 1024 * 1024
     MAX_TOTAL_BYTES = 256 * 1024 * 1024
     RECURSIVE_DEPTH = 64
-    private_constant :RECURSIVE_DEPTH
+    HASH_OPEN = '["hash",['
+    private_constant :RECURSIVE_DEPTH, :HASH_OPEN
 
     class Error < StandardError; end
     class CycleError < Error; end
@@ -18,6 +19,11 @@ module Necropsy
 
     def self.dump(value, **limits)
       new(**limits).dump(value)
+    end
+
+    def self.validate!(value, **limits)
+      Validator.new(**limits).dump(value)
+      nil
     end
 
     def initialize(max_depth: MAX_DEPTH, max_items: MAX_ITEMS, max_string_bytes: MAX_STRING_BYTES,
@@ -35,7 +41,7 @@ module Necropsy
 
     def dump(value)
       reset_state
-      output = binary_string
+      output = new_output
       process_value(nil, value, 0, output)
       output
     rescue JSON::GeneratorError => e
@@ -117,12 +123,13 @@ module Necropsy
         return
       end
 
-      each_pair = Kernel.instance_method(:method).bind_call(value, :each_pair)
+      @object_method ||= Kernel.instance_method(:method)
+      each_pair = @object_method.bind_call(value, :each_pair)
       return process([[:process_hash_next, value, value.each_pair, [], depth, output]]) if each_pair.owner != Hash || each_pair.source_location
 
       pairs = []
       each_pair.call do |key, item|
-        pair = binary_string
+        pair = new_output
         append(pair, '[')
         process_value(nil, key, depth + 1, pair)
         append(pair, ',')
@@ -135,7 +142,7 @@ module Necropsy
 
     def process_hash_next(stack, value, iterator, pairs, depth, output)
       key, item = iterator.next
-      pair = binary_string
+      pair = new_output
       append(pair, '[')
       stack << [:process_hash_pair_complete, value, iterator, pairs, depth, output, pair]
       stack << [:process_raw, pair, ']']
@@ -147,13 +154,17 @@ module Necropsy
     end
 
     def finish_hash(value, pairs, output)
-      append(output, '["hash",[')
-      pairs.sort.each_with_index do |pair, index|
+      append(output, HASH_OPEN)
+      append_pairs(output, pairs)
+      append(output, ']]')
+      leave_container(value)
+    end
+
+    def append_pairs(output, pairs)
+      pairs.sort!.each_with_index do |pair, index|
         append(output, ',') if index.positive?
         append(output, pair)
       end
-      append(output, ']]')
-      leave_container(value)
     end
 
     def process_hash_pair_complete(stack, value, iterator, pairs, depth, output, pair)
@@ -215,9 +226,13 @@ module Necropsy
 
     def append(output, bytes)
       @written_bytes += bytes.bytesize
-      raise LimitError, "Canonical payload exceeds maximum size #{max_total_bytes}" if @written_bytes > max_total_bytes
+      raise_byte_limit! if @written_bytes > max_total_bytes
 
       output << (bytes.ascii_only? ? bytes : bytes.b)
+    end
+
+    def raise_byte_limit!
+      raise LimitError, "Canonical payload exceeds maximum size #{max_total_bytes}"
     end
 
     def enter_container!(value)
@@ -255,8 +270,44 @@ module Necropsy
       value
     end
 
-    def binary_string
-      String.new(encoding: Encoding::BINARY)
+    def new_output
+      ''.b
     end
+
+    class Validator < self
+      private
+
+      def reset_state
+        super
+        @copied_bytes = 0
+        @hash_byte_starts = []
+      end
+
+      def start_hash(stack, value, depth, output)
+        @hash_byte_starts << payload_bytes
+        super
+      end
+
+      def payload_bytes
+        @written_bytes - @copied_bytes
+      end
+
+      def new_output
+        nil
+      end
+
+      def append_pairs(_output, pairs)
+        pair_bytes = payload_bytes - @hash_byte_starts.pop - HASH_OPEN.bytesize
+        @copied_bytes += pair_bytes
+        @written_bytes += pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
+        raise_byte_limit! if @written_bytes > max_total_bytes
+      end
+
+      def append(_output, bytes)
+        @written_bytes += bytes.bytesize
+        raise_byte_limit! if @written_bytes > max_total_bytes
+      end
+    end
+    private_constant :Validator
   end
 end

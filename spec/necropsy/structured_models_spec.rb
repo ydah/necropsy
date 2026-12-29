@@ -248,6 +248,20 @@ RSpec.describe 'structured analysis models' do
       end
     end
 
+    it 'shares the aggregate byte budget across metadata, source, and scope' do
+      payload = { data: 'x' * 60_000 }
+      attributes = {
+        analyzer: :spec, kind: :call_edge, weight: 1.0, details: 'graded', metadata: payload,
+        producer: :spec, producer_version: '1', grade: :exact, relation: :call_edge,
+        source: payload, scope: payload
+      }
+
+      expect { described_class.new(**attributes, scope: {}) }.not_to raise_error
+      expect do
+        described_class.new(**attributes)
+      end.to raise_error(Necropsy::BoundedCanonicalizer::LimitError, /maximum size/)
+    end
+
     it 'rejects non-finite weights and unbounded or cyclic payloads' do
       [Float::NAN, Float::INFINITY, 'not-a-number'].each do |weight|
         expect do

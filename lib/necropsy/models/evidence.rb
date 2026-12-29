@@ -86,7 +86,7 @@ module Necropsy
     private
 
     def validate_bounded_payload!(value)
-      BoundedCanonicalizer.dump(
+      BoundedCanonicalizer.validate!(
         value,
         max_depth: EVIDENCE_MAX_METADATA_DEPTH,
         max_items: EVIDENCE_MAX_METADATA_ITEMS,

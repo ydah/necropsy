@@ -94,4 +94,32 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
       described_class.dump(payload, max_total_bytes: 100)
     end.to raise_error(described_class::LimitError, /maximum size/)
   end
+
+  describe '.validate!' do
+    it 'charges nested hash copies and the transcoded string at the same byte boundary as dump' do
+      latin1 = "\xE9".dup.force_encoding(Encoding::ISO_8859_1)
+      payload = { nil => { true => latin1 } }
+      inner_pair = '[["boolean",true],["string",["UTF-8","c3a9"]]]'
+      outer_pair = %([["nil"],["hash",[#{inner_pair}]]])
+      encoded = %(["hash",[#{outer_pair}]])
+      work_bytes = encoded.bytesize + outer_pair.bytesize + inner_pair.bytesize
+
+      expect(described_class.dump(payload, max_total_bytes: work_bytes)).to eq(encoded)
+      expect(described_class.validate!(payload, max_total_bytes: work_bytes)).to be_nil
+      expect do
+        described_class.validate!(payload, max_total_bytes: work_bytes - 1)
+      end.to raise_error(described_class::LimitError, /maximum size/)
+    end
+
+    it 'enforces the byte budget before visiting a later pair from a custom iterator' do
+      payload = {}
+      def payload.each_pair
+        [[nil, 'a' * 20], [nil, Object.new]].each
+      end
+
+      expect do
+        described_class.validate!(payload, max_total_bytes: 40)
+      end.to raise_error(described_class::LimitError, /maximum size/)
+    end
+  end
 end
