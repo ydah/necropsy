@@ -359,7 +359,7 @@ module Necropsy
         context.module_function = true
         context.visibility = :private
       else
-        names.each { |name| defer_module_function(context, name, node) }
+        defer_module_functions(context, names, node)
       end
       handled_call
     end

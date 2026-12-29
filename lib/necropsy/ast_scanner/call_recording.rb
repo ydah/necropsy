@@ -334,18 +334,22 @@ module Necropsy
       )
     end
 
-    def defer_module_function(context, name, source_node)
-      instance_id = "#{context.owner}##{name}"
-      privatize_current_module_function_source(instance_id, context.relative_file)
-      copy = add_module_function_definition(context, name, source_node)
-      deferred_module_functions[copy.graph_id] = instance_id
-    end
-
-    def privatize_current_module_function_source(instance_id, relative_file)
-      index = nodes.rindex do |definition|
-        definition.kind == :instance_method && definition.symbol_id == instance_id && definition.file == relative_file
+    def defer_module_functions(context, names, source_node)
+      pending = Set.new
+      names.each do |name|
+        copy = add_module_function_definition(context, name, source_node)
+        instance_id = "#{context.owner}##{name}"
+        deferred_module_functions[copy.graph_id] = instance_id
+        pending << instance_id
       end
-      nodes[index] = nodes[index].with(visibility: :private) if index
+      (nodes.length - 1).downto(0) do |index|
+        definition = nodes[index]
+        break unless definition.file == context.relative_file
+        next unless definition.kind == :instance_method && pending.delete?(definition.symbol_id)
+
+        nodes[index] = definition.with(visibility: :private)
+        break if pending.empty?
+      end
     end
 
     def add_module_function_definition(context, name, source_node)

@@ -5,27 +5,35 @@ module Necropsy
     private
 
     def resolve_deferred_module_function_sources
+      return if deferred_module_functions.empty?
+
+      definitions = deferred_module_functions.values.to_h { |id| [id, []] }
+      nodes.each do |definition|
+        definitions[definition.symbol_id]&.push(definition.graph_id) if definition.kind == :instance_method
+      end
       deferred_module_functions.each do |copy_id, instance_id|
-        module_function_sources[copy_id] = nodes.filter_map do |definition|
-          definition.graph_id if definition.kind == :instance_method && definition.symbol_id == instance_id
-        end
-        signatures = module_function_sources.fetch(copy_id).filter_map { |source_id| method_signatures[source_id] }.uniq
+        sources = definitions.fetch(instance_id)
+        module_function_sources[copy_id] = sources
+        signatures = sources.filter_map { |source_id| method_signatures[source_id] }.uniq
         method_signatures[copy_id] = signatures.first if signatures.one?
       end
     end
 
     def copy_module_function_call_sites
-      copies = module_function_sources.flat_map do |copy_id, source_ids|
-        source_ids.flat_map do |source_id|
-          call_sites.select { |site| site.caller_id == source_id }.map do |site|
-            derived_call_site(
-              site, derivation: :module_function, caller_id: copy_id,
-                    metadata: { 'module_function' => true }
+      return if module_function_sources.empty?
+
+      calls = {}
+      module_function_sources.each_value { |sources| sources.each { |id| calls[id] ||= [] } }
+      call_sites.each { |site| calls[site.caller_id]&.push(site) }
+      module_function_sources.each do |copy_id, source_ids|
+        source_ids.each do |source_id|
+          calls.fetch(source_id).each do |site|
+            call_sites << derived_call_site(
+              site, derivation: :module_function, caller_id: copy_id, metadata: { 'module_function' => true }
             )
           end
         end
       end
-      call_sites.concat(copies)
     end
 
     def visit(node, context)

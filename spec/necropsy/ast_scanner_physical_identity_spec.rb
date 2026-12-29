@@ -335,6 +335,28 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'copies grouped module functions in declaration order, with the matching visibility and signature' do
+    source = <<~RUBY
+      module Tools
+        def one = first
+        def two(value) = second(value)
+        def one = third
+        module_function :two, :one
+        def two(value) = fourth(value)
+      end
+    RUBY
+    with_project(files: { 'lib/tools.rb' => source }) do |root|
+      scan = scan_project(root)
+      copies = scan.nodes.select { |node| node.defined_via == :module_function }
+      calls = scan.call_sites.select { |site| site.metadata['module_function'] }
+      expect(copies.map(&:name)).to eq(%w[two one])
+      expect(calls.map(&:message)).to eq(%w[second fourth first third])
+      expect(copies.map { |copy| scan.method_signatures.fetch(copy.graph_id).fetch('minimum_positionals') }).to eq([1, 0])
+      expect(definitions(scan, 'Tools#one').map(&:visibility)).to eq(%i[public private])
+      expect(definitions(scan, 'Tools#two').map(&:visibility)).to eq(%i[private public])
+    end
+  end
+
   it 'resolves an explicit module function declared before reopened definitions' do
     files = {
       'lib/a_macro.rb' => "module Tools\n  module_function :work\nend\n",
