@@ -474,14 +474,16 @@ RSpec.describe 'core Ruby method lookup conformance' do
       expect(scan.semantic_blockers.map(&:kind)).to include(
         :unsupported_refinement, :dynamic_ancestry, :variable_eval
       )
-      expect(scan.semantic_blockers.map(&:scope_kind)).to all(satisfy { |kind| %i[owner namespace global].include?(kind) })
+      definitions, semantic = scan.semantic_blockers.partition { |blocker| blocker.kind == :dynamic_singleton_definition }
+      expect(definitions).to contain_exactly(have_attributes(scope_kind: :message, message: 'generated'))
+      expect(semantic.map(&:scope_kind)).to all(satisfy { |kind| %i[owner namespace global].include?(kind) })
       expect(graph_for_scan(scan).blockers.map(&:kind)).to include(
         :unsupported_refinement, :dynamic_ancestry, :variable_eval
       )
       graph = graph_for_scan(scan)
       matching = graph.matching_blockers(child).map(&:kind)
-      semantic = scan.semantic_blockers
       expect(matching).to include(:unsupported_refinement, :dynamic_ancestry, :variable_eval)
+      expect(matching).not_to include(:dynamic_singleton_definition)
       expect(semantic.map(&:message)).to all(be_nil)
       expect(semantic.map { |blocker| blocker.metadata['semantic_operation'] }).to include(
         'refine', 'using', 'include', 'prepend', 'class_eval', 'eval'
