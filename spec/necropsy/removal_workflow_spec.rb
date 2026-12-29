@@ -20,11 +20,18 @@ RSpec.describe Necropsy::RemovalWorkflow do
 
       workflow = described_class.new(report_path: report_path, candidate: 'def:dead', root: root)
       patch = workflow.patch_preview
-      result = workflow.verify([RbConfig.ruby, '-e', 'exit(!File.read("lib/sample.rb").include?("dead"))'])
+      command = <<~RUBY
+        print 'a' * 4093, 'éé'
+        STDERR.write('b' * 8192)
+        exit(!File.read('lib/sample.rb').include?('dead'))
+      RUBY
+      result = JSON.parse(JSON.generate(workflow.verify([RbConfig.ruby, '-e', command])))
 
       expect(patch).to include('--- a/lib/sample.rb', '-  def dead', '-  end')
-      expect(result).to include('passed' => true)
+      expect(result).to include('passed' => true, 'timed_out' => false, 'status' => 0,
+                                'stdout' => "#{'a' * 4093}é", 'stderr' => 'b' * 4096)
       expect(File.read(source_path)).to include('def dead')
+      expect(workflow.verify([RbConfig.ruby, '-e', 'exit 7'])).to include('passed' => false, 'timed_out' => false, 'status' => 7)
     end
   end
 
@@ -48,6 +55,12 @@ RSpec.describe Necropsy::RemovalWorkflow do
       result = workflow.verify([RbConfig.ruby, '-e', 'sleep 2'])
 
       expect(result).to include('passed' => false, 'timed_out' => true, 'status' => nil)
+
+      allow(Timeout).to receive(:timeout).with(0.05) do |&wait_for_command|
+        wait_for_command.call
+        raise Timeout::Error
+      end
+      expect(workflow.verify([RbConfig.ruby, '-e', 'exit 7'])).to include('passed' => false, 'timed_out' => true, 'status' => nil)
     end
   end
 

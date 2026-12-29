@@ -4,6 +4,9 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Report a null exit status when `verify` times out and keep truncated
+  command output valid UTF-8 in JSON.
+- Count graph edges directly when building report summaries.
 - Recognize calls in adjacent and multiline ERB tags, including Ruby executed
   inside HTML comments. Keep escaped tags and ERB comments out of the results.
 - Keep private methods out of removal candidates when caller discovery is

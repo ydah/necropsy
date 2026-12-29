@@ -205,15 +205,14 @@ module Necropsy
           Thread.new { read_output(io, chunks) }
         end
         begin
-          status = Timeout.timeout(@timeout_seconds) { wait_thread.value }
+          status = Timeout.timeout(@timeout_seconds) do
+            command_status = wait_thread.value
+            readers.each(&:join)
+            command_status
+          end
         rescue Timeout::Error
           timed_out = true
           terminate_process(wait_thread.pid)
-          status = begin
-            wait_thread.value
-          rescue StandardError
-            nil
-          end
         ensure
           stdout.close unless stdout.closed?
           stderr.close unless stderr.closed?
@@ -248,7 +247,7 @@ module Necropsy
     end
 
     def bounded(value)
-      value.to_s.byteslice(0, OUTPUT_LIMIT)
+      value.byteslice(0, OUTPUT_LIMIT).force_encoding(Encoding::UTF_8).scrub('')
     end
   end
 end
