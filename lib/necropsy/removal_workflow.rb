@@ -204,12 +204,25 @@ module Necropsy
       root = File.realpath(root)
       config = Configuration.new(root: root, path: nil, data: { 'paths' => { 'reference' => [] } })
       project = Project.new(root: root, config: config)
-      scan = AstScanner.new(project: project, files: [path]).scan(parsed_files: { path => parsed })
+      constant_files = project.scan_files if constant_receiver?(parsed, first)
+      scan = AstScanner.new(project: project, files: [path]).scan(parsed_files: { path => parsed }, constant_files: constant_files)
       matches = scan.nodes.select { |node| node.method? && node.line == first && node.end_line == last }
       current = matches.first if scan.file_statuses[project.relative_path(path)] == :complete && matches.one?
       return if current && matches_report_definition?(current, report_node)
 
       raise Error, 'candidate source no longer matches the reported definition and range. Rerun analysis.'
+    end
+
+    def constant_receiver?(parsed, line)
+      parsed.value.breadth_first_search do |node|
+        next unless line.between?(node.location.start_line, node.location.end_line)
+
+        receiver = case node
+                   when Prism::DefNode then node.receiver
+                   when Prism::SingletonClassNode then node.expression
+                   end
+        receiver.is_a?(Prism::ConstantReadNode) || receiver.is_a?(Prism::ConstantPathNode)
+      end
     end
 
     def matches_report_definition?(current, report_node)

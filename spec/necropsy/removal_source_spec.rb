@@ -61,6 +61,30 @@ RSpec.describe Necropsy::RemovalWorkflow, 'source validation' do
     expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /candidate source/)
   end
 
+  ["def Target.dead = :unused\n", "class << Target\n  def dead = :unused\nend\n"].each do |declaration|
+    it "rechecks a cross-file constant alias for #{declaration.lines.first.strip}" do
+      provider = File.join(@root, 'provider.rb')
+      File.write(provider, "class Host; end\nTarget = Host\n")
+      workflow = workflow_for("require_relative 'provider'\n#{declaration}")
+      expect(workflow.patch_preview).to match(/^-\s*def (?:Target\.)?dead = :unused$/)
+      result = workflow.verify([RbConfig.ruby, '-e', 'load "sample.rb"; abort if Host.respond_to?(:dead)'])
+      expect(result).to include('passed' => true, 'status' => 0)
+      expect(File.read(source_path)).to include(declaration)
+
+      File.write(provider, "class Other; end\nTarget = Other\n")
+      expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /no longer matches/)
+      expect { workflow.verify([RbConfig.ruby, '-e', 'exit 0']) }.to raise_error(Necropsy::Error, /no longer matches/)
+    end
+  end
+
+  it 'rejects a constant receiver that has become an alias since the report' do
+    provider = File.join(@root, 'provider.rb')
+    File.write(provider, "class Target; end\n")
+    workflow = workflow_for("require_relative 'provider'\ndef Target.dead = :old\n")
+    File.write(provider, "class Replacement; end\nTarget = Replacement\n")
+    expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /no longer matches/)
+  end
+
   it 'removes a standalone literal singleton method declaration' do
     workflow = workflow_for("class Sample\n  define_singleton_method(:dead) { :unused }\nend\n")
 

@@ -176,9 +176,10 @@ module Necropsy
       @dsl_rules = DslRules.new(self)
     end
 
-    def scan(parsed_files: {})
+    def scan(parsed_files: {}, constant_files: nil)
       ordered_files = files.sort_by { |file| project.relative_path(file) }
-      collect_constant_facts(ordered_files, parsed_files)
+      scope = constant_files ? (constant_files | ordered_files).sort_by { |file| project.relative_path(file) } : ordered_files
+      collect_constant_facts(scope, parsed_files)
       resolve_accessor_overrides
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
       record_lifecycle_callbacks
