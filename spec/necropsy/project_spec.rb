@@ -1,6 +1,21 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::Project do
+  it 'normalizes paths and respects directory boundaries when stripping the project root' do
+    with_project do |root|
+      project = project_for(root)
+      expect(project.relative_path(root)).to eq('.')
+      expect(project.relative_path(Pathname.new(root).join('lib/../app/注文.rb'))).to eq('app/注文.rb')
+      expect(project.relative_path("#{root}-copy/lib/a.rb")).to eq("../#{File.basename(root)}-copy/lib/a.rb")
+      expect(project.relative_path(File.join(root, '../other.rb'))).to eq('../other.rb')
+    end
+  end
+
+  it 'keeps repeated leading separators out of paths relative to the filesystem root' do
+    project = described_class.new(root: '/', config: nil)
+    expect(project.relative_path('//lib/worker.rb')).to eq('lib/worker.rb')
+  end
+
   it 'discovers Ruby, executable, rake, Rakefile, and gemspec sources while excluding generated directories' do
     files = {
       'app/model.rb' => 'class Model; end',

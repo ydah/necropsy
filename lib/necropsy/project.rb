@@ -26,6 +26,7 @@ module Necropsy
 
     def initialize(root:, config:)
       @root = File.expand_path(root)
+      @root_prefix = File.join(@root, '')
       @config = config
     end
 
@@ -55,9 +56,13 @@ module Necropsy
     end
 
     def reference_files
-      @reference_files ||= repository_files.select do |file|
-        config.reference_paths.any? { |pattern| path_matches?(pattern, relative_path(file)) }
-      end.sort
+      @reference_files ||= begin
+        patterns = config.reference_paths
+        repository_files.select do |file|
+          relative = relative_path(file)
+          patterns.any? { |pattern| path_matches?(pattern, relative) }
+        end.sort
+      end
     end
 
     def reference_ruby_files
@@ -193,7 +198,11 @@ module Necropsy
     end
 
     def relative_path(file)
-      Pathname.new(File.expand_path(file)).relative_path_from(Pathname.new(root)).to_s
+      path = File.expand_path(file)
+      return '.' if path == root
+      return path.delete_prefix(@root_prefix) if root != File::SEPARATOR && path.start_with?(@root_prefix)
+
+      Pathname.new(path).relative_path_from(Pathname.new(root)).to_s
     end
 
     def changed_files(diff_base)

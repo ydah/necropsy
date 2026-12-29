@@ -234,12 +234,9 @@ module Necropsy
     end
 
     def scan_line(file, line, line_number, display_line: line)
-      stripped = line.lstrip
-      return if inline_comment_markers(file).any? { |marker| stripped.start_with?(marker) }
-
-      searchable_line = strip_inline_comment(line, file)
+      searchable_line = strip_comment(line, inline_comment_markers(file))
       searchable_line.scan(TOKEN_PATTERN).uniq.each do |token|
-        candidate_index.fetch(token, []).each do |node|
+        candidate_index.fetch(token, nil)&.each do |node|
           kind = reference_kind(searchable_line, token, node, file)
           record_match(node, file, line_number, display_line, token, kind) if kind
         end
@@ -254,14 +251,13 @@ module Necropsy
       end
     end
 
-    def strip_inline_comment(line, file)
-      strip_comment(line, inline_comment_markers(file))
-    end
-
     def strip_comment(line, markers)
+      return line if markers.none? { |marker| line.include?(marker) }
+
+      bytes = line.b
       quote = nil
       escaped = false
-      line.each_char.with_index do |character, index|
+      bytes.each_char.with_index do |character, index|
         if quote
           if escaped
             escaped = false
@@ -277,11 +273,11 @@ module Necropsy
           quote = character
           next
         end
-        next unless index.zero? || line[index - 1].match?(/\s/)
+        next unless index.zero? || bytes[index - 1].match?(/\s/)
 
-        marker = markers.find { |candidate| line[index, candidate.length] == candidate }
+        marker = markers.find { |candidate| bytes[index, candidate.length] == candidate }
         if marker
-          prefix = line[0...index]
+          prefix = line.byteslice(0, index)
           return line.end_with?("\n") ? "#{prefix}\n" : prefix
         end
       end

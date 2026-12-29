@@ -1,6 +1,19 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::ReferenceBarrier do
+  it 'distinguishes quoted markers from trailing comments after multibyte text' do
+    files = {
+      'lib/job.rb' => 'class Job; def send_digest; end; def send_later; end; def skipped; end; end',
+      'config/jobs.yml' => "label: \"注文 # send_digest\" # skipped\n",
+      'config/job.js' => "const label = '🌿 // sendLater'; // skipped\n"
+    }
+
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      findings = Necropsy.analyze(root: root).findings.to_h { |finding| [finding.node.name, finding.classification] }
+      expect(findings).to eq('send_digest' => :blocked, 'send_later' => :blocked, 'skipped' => :unreachable)
+    end
+  end
+
   it 'counts empty files and continues looking for references' do
     files = {
       'lib/target.rb' => 'class Target; def send_digest; end; end',
