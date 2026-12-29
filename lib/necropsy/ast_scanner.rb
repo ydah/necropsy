@@ -159,6 +159,7 @@ module Necropsy
       ordered_files = files.sort_by { |file| project.relative_path(file) }
       collect_constant_facts(ordered_files, parsed_files)
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
+      record_convention_callbacks
       resolve_deferred_module_function_sources
       copy_module_function_call_sites
       ScanResult.new(

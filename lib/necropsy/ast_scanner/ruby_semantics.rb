@@ -139,6 +139,7 @@ module Necropsy
 
         data = class_record(namespace)
         data[:kind] = node.is_a?(Prism::ModuleNode) ? :module : :class
+        data[:production_class] = true if data[:kind] == :class && !context.test
         data[:file] = context.relative_file
         data[:line] = node.location.start_line
         return unless node.respond_to?(:superclass)

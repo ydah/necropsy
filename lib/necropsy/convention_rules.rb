@@ -33,11 +33,14 @@ module Necropsy
       end
     end
 
+    RUBOCOP_EVENT_NAME = /\A(?:on_|after_)/
+    RUBOCOP_EVENT = Rule.new(
+      id: 'rubocop.event_callback', family: :ancestor_scoped_hook,
+      ancestor_patterns: %w[RuboCop::Cop RuboCop::Cop::Base RuboCop::Cop::Cop], frameworks: ['rubocop']
+    )
+
     BUILT_IN = [
-      Rule.new(
-        id: 'rubocop.event_callback', family: :ancestor_scoped_hook,
-        ancestor_patterns: ['RuboCop::Cop', 'RuboCop::Cop::Base'], frameworks: ['rubocop']
-      ),
+      RUBOCOP_EVENT,
       Rule.new(
         id: 'rails.callback_symbol', family: :symbol_argument_method_reference,
         methods: %w[after_action after_save before_action before_save validate],
@@ -90,10 +93,14 @@ module Necropsy
       validate_rules!
     end
 
-    def method_hit(owner:, method_name:, ancestors:, frameworks: [])
+    def method_hit(owner:, method_name:, ancestors:, frameworks: [], kind: :instance_method)
       candidate = @rules.find do |rule|
         next false unless rule.method_names.empty? || rule.method_names.include?(method_name.to_s)
         next false unless framework_enabled?(rule, frameworks)
+
+        if rule.equal?(RUBOCOP_EVENT)
+          next kind == :instance_method && RUBOCOP_EVENT_NAME.match?(method_name) && rule.ancestor_patterns.intersect?(ancestors)
+        end
 
         scoped_match?(rule, owner, ancestors)
       end

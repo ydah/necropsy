@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'date'
+require_relative '../convention_rules'
 
 module Necropsy
   module Confidence
@@ -15,9 +16,9 @@ module Necropsy
       ].freeze
       BUILTIN_IMPLICIT_CALLERS = [
         {
-          name_pattern: /^on_/,
+          name_pattern: ConventionRules::RUBOCOP_EVENT_NAME,
           owner_ancestors: ['RuboCop::Cop::Base'],
-          reason: 'RuboCop Commissioner dispatches on_* callbacks'
+          reason: 'RuboCop Commissioner dispatches on_* and after_* callbacks'
         }
       ].freeze
 

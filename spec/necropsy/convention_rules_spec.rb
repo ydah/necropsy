@@ -21,6 +21,124 @@ RSpec.describe Necropsy::ConventionRules do
     expect(rules.method_hit(owner: 'Utility', method_name: 'before_action', ancestors: [], frameworks: ['rails'])).to be_nil
   end
 
+  it 'keeps event roots separate from ordinary helpers, class methods and other RuboCop classes' do
+    source = <<~RUBY
+      class Visitor < RuboCop::Cop::Base
+        def on_send(node) = visit(node)
+        def after_send(node) = :done
+        def self.on_send(node) = :class_method
+        def ordinary = :unused
+        private def visit(node) = node
+        private def spare = :unused
+      end
+      class Utility < RuboCop::Cop::Helper
+        def on_call = :unrelated
+      end
+    RUBY
+    with_project(files: { 'lib/visitor.rb' => source }, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      events = graph.entry_points.select { |entry| entry.evidence['rule_id'] == 'rubocop.event_callback' }
+      expect(events.map { |entry| graph.nodes.exact(entry.node_id).symbol_id }).to contain_exactly('Visitor#on_send', 'Visitor#after_send')
+      expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch('Visitor#visit').graph_id)
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+        .to include('Visitor#spare', 'Visitor#ordinary', 'Visitor.on_send', 'Utility#on_call')
+    end
+  end
+
+  it 'recognizes event entry points when the analyzed project contains the framework itself' do
+    files = {
+      'lib/rubocop/cop/base.rb' => 'module RuboCop; module Cop; class Base; end; end; end',
+      'lib/rubocop/cop/commissioner.rb' => 'module RuboCop; module Cop; class Commissioner; end; end; end',
+      'lib/visitor.rb' => 'class Visitor < RuboCop::Cop::Base; def on_def(node) = node; end'
+    }
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      hook = scan.nodes.find { |node| node.symbol_id == 'Visitor#on_def' }
+      expect(scan.entrypoint_hints).to include(have_attributes(node_id: hook.graph_id, reason: :convention_callback))
+    end
+  end
+
+  it 'uses the first defined superclass when resolving framework ancestry' do
+    source = <<~RUBY
+      module RuboCop
+        module Cop
+          class Base; end
+          module Local
+            class Base; end
+            class Visitor < Base
+              def on_int(node) = node
+              def_node_matcher :unrelated, '(int _)'
+            end
+            class RealCop < ::RuboCop::Cop::Base
+              def on_int(node) = node
+              def_node_matcher :real, '(int _)'
+            end
+          end
+        end
+      end
+    RUBY
+    with_project(files: { 'lib/local.rb' => source }, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      events = scan.entrypoint_hints.map(&:node_id)
+      expect(scan.nodes.filter_map { |node| node.symbol_id if events.include?(node.graph_id) })
+        .to contain_exactly('RuboCop::Cop::Local::RealCop#on_int')
+      expect(scan.nodes.select { |node| node.defined_via == :def_node_matcher }.map(&:symbol_id))
+        .to contain_exactly('RuboCop::Cop::Local::RealCop#real')
+    end
+  end
+
+  it 'activates an included event through its host even when the inclusion is in a different file' do
+    source = <<~RUBY
+      module Punctuation
+        def on_new_investigation
+          check_space
+        end
+        def check_space = true
+      end
+      module VisitorHooks
+        include Punctuation
+      end
+      module Utility
+        def on_unrelated = :unused
+      end
+      class Spacing < RuboCop::Cop::Base
+        def check_space = super && sequence?
+        private def sequence? = true
+        private def other = false
+      end
+    RUBY
+    files = {
+      'lib/callbacks.rb' => source,
+      'lib/register.rb' => 'class Spacing; include VisitorHooks; extend Utility; end',
+      'spec/spacing_spec.rb' => 'class Spacing; end'
+    }
+    with_project(files: files, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      report = Necropsy.analyze(root: root)
+      graph = report.graph
+      callback = graph.nodes.fetch('Punctuation#on_new_investigation')
+      expect(graph.entry_points).to include(have_attributes(
+                                              node_id: callback.graph_id, reason: :convention_callback,
+                                              evidence: include('host' => 'Spacing', 'rule_id' => 'rubocop.event_callback')
+                                            ))
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+        .to contain_exactly('Spacing#other', 'Utility#on_unrelated')
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'does not turn a production mixin into a runtime root through a test-only cop' do
+    files = {
+      'lib/visitor.rb' => 'module Visitor; def on_send(node) = node; end',
+      'spec/visitor_spec.rb' => 'class TestCop < RuboCop::Cop::Base; include Visitor; end'
+    }
+    with_project(files: files, config: { frameworks: ['rubocop'], cache: { enabled: false } }) do |root|
+      scan = scan_project(root)
+      visitor = scan.nodes.find { |node| node.symbol_id == 'Visitor#on_send' }
+      expect(scan.entrypoint_hints.map(&:node_id)).not_to include(visitor.graph_id)
+    end
+  end
+
   it 'rejects broad unscoped rules' do
     expect do
       described_class::Rule.new(id: 'broad', family: :hook, methods: ['on_send'])
