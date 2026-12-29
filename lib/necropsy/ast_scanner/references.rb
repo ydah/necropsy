@@ -57,7 +57,7 @@ module Necropsy
       return if messages.empty? && !unbound
 
       receivers = unbound ? method_table_receivers(node, context) : [classify_receiver(node.receiver, context)]
-      return record_dynamic_unbound_reference(node, context, receivers) if messages.empty?
+      record_dynamic_unbound_reference(node, context, receivers, messages) if unbound && (messages.empty? || receivers.first[:method_table_self])
 
       messages.product(receivers) do |message, receiver|
         metadata = symbol_reference_metadata(node)
@@ -84,18 +84,31 @@ module Necropsy
       end
 
       if node.receiver.is_a?(Prism::CallNode) && node.receiver.name == :singleton_class
-        return [class_receiver(node.receiver.receiver, context).merge(singleton_class: true)]
+        receiver = classify_receiver(node.receiver.receiver, context)
+        return [self_method_table_receiver(receiver, context, singleton: true)] if %i[implicit self].include?(receiver[:kind])
+
+        return [receiver.merge(singleton_class: true)]
       end
+      return [{ kind: :unknown, candidates: [], singleton_class: true }] if fact&.kind == :singleton_class
 
       receiver = classify_receiver(node.receiver, context)
       case receiver[:kind]
       when :constant
         [receiver.merge(kind: :instance)]
       when :implicit, :self
-        [receiver.merge(kind: context.singleton_scope ? :constant : :instance)]
+        [self_method_table_receiver(receiver, context, singleton: context.singleton_scope)]
       else
         [receiver]
       end
+    end
+
+    def self_method_table_receiver(receiver, context, singleton:)
+      caller_kind = context.current_kind
+      kind = singleton && caller_kind != :instance_method ? :constant : :instance
+      receiver = receiver.merge(kind: kind)
+      return receiver unless %i[singleton_method instance_method].include?(caller_kind)
+
+      receiver.merge(method_table_self: singleton && caller_kind == :instance_method ? 'instance_singleton_class' : caller_kind.to_s)
     end
 
     def record_method_presence(node, context, messages, visibilities)
@@ -103,28 +116,34 @@ module Necropsy
       owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
       return record_uncertainty_at(node, context) if owners.empty? && messages.empty?
 
-      receiver_kind = receivers.first.fetch(:kind)
-      receiver_kind = :constant if receiver_kind == :unknown && receivers.first[:singleton_class]
+      receiver = receivers.first
+      receiver_kind = receiver[:singleton_class] && receiver[:kind] == :unknown ? :constant : receiver.fetch(:kind)
       inherit = !%i[false_node nil_node].include?(arguments(node)[1]&.type)
       reason = "#{node.name} checks whether a method is defined#{' locally' unless inherit}"
       (messages.empty? ? [nil] : messages).each do |message|
         record_semantic_blocker(
           :method_presence, node, context, reason,
           scope_owner: owners.empty? ? nil : owners, receiver_kind: receiver_kind,
-          details: { 'message' => message, 'visibilities' => visibilities, 'inherit' => inherit }
+          details: {
+            'message' => message, 'visibilities' => visibilities, 'inherit' => inherit, 'method_table_self' => receiver[:method_table_self]
+          }
         )
       end
     end
 
-    def record_dynamic_unbound_reference(node, context, receivers)
+    def record_dynamic_unbound_reference(node, context, receivers, messages)
       owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
       return record_uncertainty_at(node, context) if owners.empty?
 
-      record_semantic_blocker(
-        :dynamic_unbound_method, node, context, 'Unbound method name is computed at runtime',
-        scope_owner: owners, receiver_kind: receivers.first.fetch(:kind),
-        suggested_action: :review_receiver_flow
-      )
+      receiver = receivers.first
+      reason = messages.empty? ? 'Unbound method name is computed at runtime' : 'Unbound lookup can use a different method table'
+      (messages.empty? ? [nil] : messages).each do |message|
+        record_semantic_blocker(
+          :dynamic_unbound_method, node, context, reason,
+          scope_owner: owners, receiver_kind: receiver.fetch(:kind), suggested_action: :review_receiver_flow,
+          details: { 'message' => message, 'method_table_self' => receiver[:method_table_self] }
+        )
+      end
     end
 
     def record_symbol_to_proc(node, context)

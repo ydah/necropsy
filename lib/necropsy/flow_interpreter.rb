@@ -216,7 +216,12 @@ module Necropsy
       return transparent_wrapper(node) if transparent_wrapper?(node)
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
-      return receiver_fact.with(kind: :singleton_class) if node.name == :singleton_class && receiver_fact&.kind == :class_object
+
+      if node.name == :singleton_class && arguments.empty?
+        return receiver_fact.with(kind: :singleton_class) if receiver_fact&.kind == :class_object
+
+        return ValueFact.new(kind: :singleton_class, exact: false, origin: :singleton_class)
+      end
       return receiver_fact.with(summary: receiver_fact.summary.merge('bound' => true)) if node.name == :bind && receiver_fact&.from_unbound_method?
       return reflective_callable(node, receiver_fact) if REFLECTIVE_CALLS.include?(node.name)
       return ValueFact.instance_types(receiver_fact.values) if node.name == :new && receiver_fact&.exact_class_object?
@@ -401,7 +406,7 @@ module Necropsy
 
       receiver_kind = if receiver_fact&.kind == :class_object
                         :constant
-                      elsif receiver_fact&.kind == :singleton_class
+                      elsif receiver_fact&.kind == :singleton_class && receiver_fact.exact
                         :singleton_class
                       elsif receiver_fact&.kind == :instance_types
                         :instance
@@ -483,7 +488,12 @@ module Necropsy
     def join_facts(facts)
       facts = Array(facts).compact
       return ValueFact.unknown(:empty_join) if facts.empty?
-      return ValueFact.unknown(:unknown_join) if facts.any? { |fact| fact.kind == :unknown || !fact.exact }
+
+      if facts.any? { |fact| fact.kind == :unknown || !fact.exact }
+        return ValueFact.new(kind: :singleton_class, exact: false, origin: :branch_join) if facts.all? { |fact| fact.kind == :singleton_class }
+
+        return ValueFact.unknown(:unknown_join)
+      end
 
       kinds = facts.map(&:kind).uniq
       return ValueFact.unknown(:mixed_join) unless kinds.one?

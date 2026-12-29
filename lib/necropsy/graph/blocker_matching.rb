@@ -166,6 +166,7 @@ module Necropsy
         blocker.caller_domain.to_s,
         metadata['caller_kind'] || metadata[:caller_kind],
         metadata['receiver_kind'] || metadata[:receiver_kind],
+        metadata['method_table_self'],
         metadata['original_message'] || metadata[:original_message],
         metadata['call_site_id'] || metadata[:call_site_id],
         metadata['producer'] || metadata[:producer],
@@ -303,7 +304,7 @@ module Necropsy
         return true unless blocker.scope_kind == :message
         return node.kind == :instance_method unless receiver_kind == :constant
 
-        return node.kind == :singleton_method || (metadata['inherit'] && class_info(node.owner)&.kind == :module)
+        return node.kind == :singleton_method || (metadata['inherit'] && node.kind == :instance_method)
       end
 
       original_message = (metadata['original_message'] || metadata[:original_message])&.to_s
@@ -330,9 +331,13 @@ module Necropsy
       return true if visibilities.include?(node.visibility.to_s)
       return false unless blocker.metadata['inherit']
 
-      owners = blocker.scope_kind == :owner ? Array(blocker.scope_value) : [node.owner]
-      owners.any? do |owner|
-        entries = if receiver_kind == :constant
+      tables = if blocker.scope_kind == :owner
+                 Array(blocker.scope_value).flat_map { |owner| method_tables(blocker, owner, receiver_kind) }
+               else
+                 [[node.owner, node.kind == :instance_method ? :instance : receiver_kind]]
+               end
+      tables.any? do |owner, kind|
+        entries = if kind == :constant
                     singleton_lookup_entries(owner)
                   else
                     cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
@@ -355,18 +360,10 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
-      if blocker.kind == :method_presence && !blocker.metadata['inherit']
-        expected_kind = receiver_kind == :constant ? :singleton_method : :instance_method
-        return node.owner == owner && node.kind == expected_kind
-      end
-
       if %i[dynamic_unbound_method method_presence].include?(blocker.kind) || (blocker.kind == :visibility_activation && receiver_kind)
-        if receiver_kind == :constant
-          separator = node.kind == :singleton_method ? '.' : '#'
-          return singleton_lookup_entries(owner).include?([node.owner, separator])
+        return method_tables(blocker, owner, receiver_kind).any? do |table_owner, kind|
+          method_table_matches?(blocker, node, table_owner, kind)
         end
-
-        return node.kind == :instance_method && cached_lookup_chain(owner).include?(node.owner)
       end
 
       caller_kind = (blocker.metadata['caller_kind'] || blocker.metadata[:caller_kind])&.to_sym
@@ -380,6 +377,47 @@ module Necropsy
       end
 
       node.kind == :instance_method && instance_dispatch_owners(owner).include?(node.owner)
+    end
+
+    def method_tables(blocker, owner, kind)
+      relationship = blocker.metadata['method_table_self']
+      tables = if relationship
+                 other_method_tables(owner, kind, relationship)
+               else
+                 []
+               end
+      return tables if blocker.kind == :dynamic_unbound_method && blocker.message
+
+      [[owner, kind], *tables]
+    end
+
+    def other_method_tables(owner, kind, relationship)
+      instance_singleton = relationship == 'instance_singleton_class'
+      if relationship == 'singleton_method' || (instance_singleton && class_info(owner)&.kind == :class)
+        return descendants_of(owner).filter_map { |receiver| [receiver, kind] unless receiver == owner }
+      end
+      return [] unless class_info(owner)&.kind == :module
+
+      class_infos.each_key.with_object([]) do |receiver, tables|
+        tables << [receiver, instance_singleton ? :constant : kind] if singleton_lookup_entries(receiver).include?([owner, '#'])
+        tables << [receiver, :instance] if instance_singleton && receiver != owner && cached_lookup_chain(receiver).include?(owner)
+      end
+    end
+
+    def method_table_matches?(blocker, node, owner, receiver_kind)
+      if blocker.kind == :method_presence && !blocker.metadata['inherit']
+        return false if receiver_kind == :instance && blocker.metadata['method_table_self'] == 'instance_singleton_class'
+
+        expected_kind = receiver_kind == :constant ? :singleton_method : :instance_method
+        return node.owner == owner && node.kind == expected_kind
+      end
+
+      if receiver_kind == :constant
+        separator = node.kind == :singleton_method ? '.' : '#'
+        return singleton_lookup_entries(owner).include?([node.owner, separator])
+      end
+
+      node.kind == :instance_method && cached_lookup_chain(owner).include?(node.owner)
     end
 
     def constant_owner_matches?(node, owner)
