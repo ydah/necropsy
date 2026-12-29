@@ -7,7 +7,7 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 13
+      VERSION = 14
 
       def initialize(project:)
         @project = project

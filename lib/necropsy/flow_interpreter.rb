@@ -92,10 +92,8 @@ module Necropsy
                 ValueFact.new(kind: :boolean, values: [node.type.to_s.delete_suffix('_node')], origin: :literal)
               when Prism::IntegerNode
                 ValueFact.new(kind: :integer_set, values: [node.value.to_s], origin: :literal)
-              when Prism::SymbolNode
-                ValueFact.new(kind: :symbol_set, values: [node.value.to_s], origin: :literal)
-              when Prism::StringNode
-                ValueFact.new(kind: :string_set, values: [node.content], origin: :literal)
+              when Prism::SymbolNode, Prism::StringNode
+                literal_name_fact(node)
               when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
                 evaluate_interpolated(node)
               when Prism::ConstantReadNode, Prism::ConstantPathNode
@@ -229,14 +227,18 @@ module Necropsy
       ValueFact.new(kind: :string_set, values: values, origin: :string_concat)
     end
 
+    def literal_name_fact(node)
+      value = node.unescaped
+      return ValueFact.unknown(:invalid_encoding) unless value.valid_encoding?
+
+      kind = node.is_a?(Prism::SymbolNode) ? :symbol_set : :string_set
+      ValueFact.new(kind: kind, values: [value], origin: :literal)
+    end
+
     def evaluate_interpolated(node)
       parts = node.parts.map do |part|
         fact = evaluate(part)
-        if part.is_a?(Prism::StringNode)
-          [part.content.to_s]
-        elsif fact.exact && %i[string_set symbol_set].include?(fact.kind)
-          fact.values
-        end
+        fact.values if fact.exact && %i[string_set symbol_set].include?(fact.kind)
       end
       return ValueFact.unknown(:dynamic_interpolation) if parts.any?(&:nil?)
 
@@ -408,12 +410,10 @@ module Necropsy
     end
 
     def literal_key(node)
-      case node
-      when Prism::SymbolNode
-        ['symbol', node.value.to_s]
-      when Prism::StringNode
-        ['string', node.content.to_s]
-      end
+      return unless node.is_a?(Prism::SymbolNode) || node.is_a?(Prism::StringNode)
+      return unless node.unescaped.valid_encoding?
+
+      [node.is_a?(Prism::SymbolNode) ? 'symbol' : 'string', node.unescaped]
     end
 
     def evaluate_unsupported(node)

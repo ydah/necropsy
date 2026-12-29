@@ -1,11 +1,11 @@
 # frozen_string_literal: true
 
-RSpec.describe 'respond_to? private reflection safety' do
-  def analyze_reflection(argument:, limit:)
+RSpec.describe 'respond_to? reflection safety' do
+  def analyze_reflection(argument:, limit:, visibility: :private, name: ':hidden')
     handlers = 5.times.map do |index|
-      "class Handler#{index}; private; def hidden; end; end"
+      "class Handler#{index}; #{visibility}; def hidden; end; end"
     end.join("\n")
-    invocation = argument ? "receiver.respond_to?(:hidden, #{argument})" : 'receiver.respond_to?(:hidden)'
+    invocation = "receiver.respond_to?(#{[name, argument].compact.join(', ')})"
     source = <<~RUBY
       #{handlers}
       class Caller
@@ -38,6 +38,26 @@ RSpec.describe 'respond_to? private reflection safety' do
   def hidden_blocker(report)
     report.graph.blockers.find do |blocker|
       blocker.message == 'hidden' && blocker.metadata['original_message'] == 'respond_to?'
+    end
+  end
+
+  it 'keeps public targets blocked when the receiver is ambiguous and private lookup is off' do
+    report = analyze_reflection(argument: nil, limit: 4, visibility: :public)
+
+    expect(hidden_findings(report).map(&:classification)).to eq([:blocked] * 5)
+  end
+
+  it 'uses only the first argument as the method name' do
+    report = analyze_reflection(argument: ':other', limit: 4, name: '"hidden"')
+
+    expect(hidden_findings(report).map(&:classification)).to eq([:blocked] * 5)
+  end
+
+  it 'excludes non-public methods even below the ambiguity limit' do
+    %i[private protected].each do |visibility|
+      report = analyze_reflection(argument: 'false', limit: 'unlimited', visibility: visibility)
+
+      expect(hidden_findings(report).map(&:classification)).to eq([:unreachable] * 5)
     end
   end
 

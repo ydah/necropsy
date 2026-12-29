@@ -433,6 +433,7 @@ module Necropsy
       include_private = metadata.fetch('include_private') { metadata[:include_private] }
       return :unrestricted if %w[send __send__ method].include?(original_message)
       return :unrestricted if original_message == 'respond_to?' && include_private
+      return :public_only if site.public_only_reference?
       return :unrestricted if %i[implicit self super].include?(site.receiver_kind.to_sym)
       return :public_only if original_message == 'public_send'
 

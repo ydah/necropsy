@@ -16,7 +16,7 @@ module Necropsy
         CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
         CORE_COMPARISON_RECEIVERS = %w[Array].freeze
         KERNEL_OUTPUT_MESSAGES = %w[print puts warn].freeze
-        REFLECTION_HOOK_MESSAGES = %w[method respond_to?].freeze
+        REFLECTION_HOOK_MESSAGES = %w[method public_method respond_to?].freeze
         BLOCK_DEPENDENT_ENUMERABLE_MESSAGES = %w[
           all? any? chunk collect cycle detect drop_while each_cons each_entry each_slice
           each_with_index each_with_object filter find find_all flat_map group_by

@@ -30,14 +30,6 @@ module Necropsy
         { kind: :unknown, name: nil, candidates: [] }
       end
 
-      def first_symbol_argument(node)
-        symbol_arguments(node).first
-      end
-
-      def first_string_argument(node)
-        arguments(node).find { |argument| argument.is_a?(Prism::StringNode) }&.unescaped
-      end
-
       def literal_argument(node, index:)
         argument = arguments(node)[index]
         return unless literal_name?(argument)

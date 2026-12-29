@@ -5,10 +5,12 @@ module Necropsy
     private
 
     def build_call_sites(node, context)
-      messages = finite_dynamic_messages(node, context)
-      return [build_call_site(node, context)] if messages.empty?
+      if DYNAMIC_SENDS.include?(node.name) && !literal_argument(node, index: 0)
+        messages = finite_message_names(node, context)
+        return messages.map { |message| build_call_site(node, context, message_override: message) } unless messages.empty?
+      end
 
-      messages.map { |message| build_call_site(node, context, message_override: message) }
+      [build_call_site(node, context)]
     end
 
     def build_call_site(node, context, message_override: nil)
@@ -54,10 +56,7 @@ module Necropsy
       )
     end
 
-    def finite_dynamic_messages(node, context)
-      return [] unless DYNAMIC_SENDS.include?(node.name)
-      return [] if literal_argument(node, index: 0)
-
+    def finite_message_names(node, context)
       argument = Array(node.arguments&.arguments).first
       fact = context.flow_result&.fact_for(argument)
       return [] unless fact&.exact && %i[symbol_set string_set].include?(fact.kind)

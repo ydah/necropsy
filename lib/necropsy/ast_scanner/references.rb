@@ -47,21 +47,21 @@ module Necropsy
     def record_symbol_reference(node, context)
       return unless SYMBOL_REFERENCE_CALLS.include?(node.name)
 
-      message = first_symbol_argument(node) || first_string_argument(node)
-      return unless message
+      literal = literal_argument(node, index: 0)
+      messages = literal ? [literal] : finite_message_names(node, context)
+      return if messages.empty?
 
       receiver = classify_receiver(node.receiver, context)
-      record_reference_call(
-        context.current_caller_id,
-        message,
-        node,
-        context,
-        role: :symbol_reference,
-        receiver_kind: receiver[:kind],
-        receiver_name: receiver[:name],
-        candidates: receiver[:candidates],
-        metadata: symbol_reference_metadata(node)
-      )
+      messages.each do |message|
+        record_reference_call(
+          context.current_caller_id, message, node, context,
+          role: :symbol_reference,
+          receiver_kind: receiver[:kind],
+          receiver_name: receiver[:name],
+          candidates: receiver[:candidates],
+          metadata: symbol_reference_metadata(node)
+        )
+      end
     end
 
     def record_symbol_to_proc(node, context)

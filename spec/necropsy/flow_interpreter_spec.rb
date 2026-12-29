@@ -1,6 +1,14 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::FlowInterpreter do
+  it 'decodes escaped strings and widens invalid text before it reaches a report' do
+    source = Prism.parse('name = "per\x66orm"; bytes = "\xFF"').value
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+
+    expect(result.fact_for(source.statements.body.first).values).to eq(['perform'])
+    expect(result.return_fact.exact).to be(false)
+  end
+
   it 'tracks a direct constructor through a local receiver' do
     source = Prism.parse('service = Services::Runner.new; service.call').value
     result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)

@@ -4,6 +4,10 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Track callbacks passed through `public_method` and follow method names stored
+  in local variables when Ruby code selects from a known set of names.
+- Keep ambiguous public `respond_to?` targets out of removal candidates and
+  respect the visibility flag when resolving non-public methods.
 - Continue the internal analysis-boundary refactor after the 0.4.0 release;
   behavior and report contracts remain compatible.
 

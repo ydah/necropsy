@@ -363,6 +363,7 @@ module Necropsy
           owners = receiver_values.empty? ? [caller&.owner].compact : receiver_values
           owners.flat_map { |owner| separators.flat_map { |separator| definitions_for("#{owner}#{separator}#{name}") } }
         end.uniq(&:graph_id)
+        targets.select! { |target| target.visibility == :public } if hash_value(summary, 'reflection_kind') == 'public_method'
         return incomplete_method_lookup([], [], 'callable_invocation_missing') if targets.empty?
 
         MethodLookup.new(
@@ -518,7 +519,9 @@ module Necropsy
 
       def fallback_method_lookup(site, reason:)
         domain = site.test ? :test : :runtime
-        incomplete_method_lookup(ambiguous_fallback_candidates(site.message, domain: domain), [], reason)
+        targets = ambiguous_fallback_candidates(site.message, domain: domain)
+        targets = targets.select { |target| target.visibility == :public } if site.public_only_reference?
+        incomplete_method_lookup(targets, [], reason)
       end
 
       def apply_complete_target_constraints(site, targets)
@@ -547,7 +550,8 @@ module Necropsy
         return :allow unless target.visibility == :protected
 
         original = site.metadata['original_message'] || site.metadata[:original_message]
-        return :reject if original.to_s == 'public_send'
+        return :reject if original.to_s == 'public_send' || site.public_only_reference?
+        return :allow if original.to_s == 'respond_to?' && site.metadata['include_private']
         return :allow if %w[send __send__ method].include?(original.to_s)
         return :allow if %i[implicit self super].include?(site.receiver_kind)
 
@@ -569,6 +573,7 @@ module Necropsy
 
       def private_target_rejected?(site, target)
         return false unless target.visibility == :private
+        return true if site.public_only_reference?
         return false if site.metadata['implicit_private_dispatch'] == true
         return false if %i[implicit self super].include?(site.receiver_kind)
 
@@ -698,6 +703,7 @@ module Necropsy
       end
 
       def rta_candidate?(node, site)
+        return false if node.visibility != :public && site.public_only_reference?
         return true unless node.kind == :instance_method
 
         caller_owner = nodes[site.caller_id]&.owner

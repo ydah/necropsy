@@ -288,8 +288,11 @@ module Necropsy
       receiver_kind = (metadata['receiver_kind'] || metadata[:receiver_kind])&.to_sym
       original_message = (metadata['original_message'] || metadata[:original_message])&.to_s
       return node.visibility == :public if original_message == 'public_send'
+      return node.visibility == :public if original_message == 'public_method' && blocker.message != 'public_method'
       return true if %w[send __send__ method].include?(original_message)
-      return respond_to_include_private(metadata) != false if original_message == 'respond_to?'
+      if original_message == 'respond_to?' && blocker.message != 'respond_to?'
+        return node.visibility == :public || respond_to_include_private(metadata) != false
+      end
       return true if %i[implicit self super].include?(receiver_kind)
 
       node.visibility != :private

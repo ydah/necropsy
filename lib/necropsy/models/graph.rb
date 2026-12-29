@@ -318,6 +318,13 @@ module Necropsy
 
     alias_method :caller_definition_id, :caller_id
 
+    def public_only_reference?
+      return false unless metadata['symbol_reference']
+
+      metadata['original_message'] == 'public_method' ||
+        (metadata['original_message'] == 'respond_to?' && metadata['include_private'] == false)
+    end
+
     def to_h
       {
         'call_site_id' => call_site_id,

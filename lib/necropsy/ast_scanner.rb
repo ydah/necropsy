@@ -84,7 +84,7 @@ module Necropsy
     RAILS_RUNTIME_BLOCK_MACROS = %i[discard_on retry_on stream_for stream_from].freeze
     SIDEKIQ_RUNTIME_BLOCK_MACROS = %i[sidekiq_retries_exhausted sidekiq_retry_in].freeze
     VISIBILITY_MACROS = %i[public protected private public_class_method private_class_method].freeze
-    SYMBOL_REFERENCE_CALLS = %i[method respond_to? try try!].freeze
+    SYMBOL_REFERENCE_CALLS = %i[method public_method respond_to? try try!].freeze
     ANCESTRY_CONTROL_FLOW_TYPES = %i[
       and_node block_node case_match_node case_node else_node for_node if_node in_node lambda_node
       or_node rescue_modifier_node rescue_node until_node when_node while_node
@@ -271,7 +271,7 @@ module Necropsy
     end
 
     %i[
-      classify_receiver first_symbol_argument first_string_argument literal_argument literal_name?
+      classify_receiver literal_argument literal_name?
       symbol_arguments arguments keyword_value keyword_keys literal_value method_signature call_arguments
       incomplete_arguments constant_name qualify_constant record_class_info implicit_superclass_candidates
       class_record class_infos resolve_candidate_groups resolve_candidate_group constant_candidates inherited_namespaces
