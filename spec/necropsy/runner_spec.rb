@@ -318,8 +318,9 @@ RSpec.describe Necropsy::Runner do
 
   it 'reconciles static edges only when legacy RTA pruning is configured' do
     config = { cache: { enabled: false }, rta: { pruning: 'legacy' } }
+    source = "#{rta_source}class Caller; private; def helper; end; end\n"
 
-    with_project(files: { 'app/sample.rb' => rta_source }, config: config) do |root|
+    with_project(files: { 'app/sample.rb' => source }, config: config) do |root|
       report = described_class.new(root: root).analyze
 
       expect(render_targets(report)).to eq(['Live#render'])
@@ -327,6 +328,8 @@ RSpec.describe Necropsy::Runner do
       expect(report.graph.observation.dig('rta', 'pruning')).to eq('legacy')
       expect(report.analysis_health).to have_attributes(status: :invalid)
       expect(report.analysis_health.reasons).to include(include('code' => 'unsound_rta_pruning'))
+      helper = report.findings.find { |finding| finding.node.name == 'helper' }
+      expect(helper.blockers).to include(have_attributes(kind: :unsound_rta_pruning))
     end
   end
 

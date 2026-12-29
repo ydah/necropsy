@@ -201,7 +201,8 @@ RSpec.describe Necropsy::EntryPoints::Rails do
           node('MiceController#show', owner: 'MiceController', name: 'show'),
           node('EquipmentController#show', owner: 'EquipmentController', name: 'show'),
           node('DecoysController#show', owner: 'DecoysController', name: 'show'),
-          node('RodentsController#show', owner: 'RodentsController', name: 'show')
+          node('RodentsController#show', owner: 'RodentsController', name: 'show'),
+          node('RodentsController#prepare', owner: 'RodentsController', visibility: :private)
         ]
       end
 
@@ -215,6 +216,7 @@ RSpec.describe Necropsy::EntryPoints::Rails do
           have_attributes(kind: :rails_route_health, scope_kind: :global, scope_value: '*')
         )
         expect(graph.matching_blockers('RodentsController#show').map(&:kind)).to include(:rails_route_health)
+        expect(graph.matching_blockers('RodentsController#prepare').map(&:kind)).to include(:rails_route_health)
       end
     end
 

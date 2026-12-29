@@ -2,6 +2,12 @@
 
 module Necropsy
   module BlockerMatching
+    VISIBILITY_INDEPENDENT_BLOCKERS = %i[
+      analyzer_failure duplicate_definition parse_incomplete rails_route_health reference_scan_incomplete
+      reference_scope_incomplete source_discovery_incomplete unparsed_external_reference unsound_rta_pruning
+    ].freeze
+    private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
+
     def blockers
       @blockers.dup
     end
@@ -282,10 +288,7 @@ module Necropsy
     end
 
     def blocker_visibility_matches?(blocker, node)
-      return true if %i[
-        analyzer_failure duplicate_definition parse_incomplete reference_scan_incomplete
-        reference_scope_incomplete source_discovery_incomplete unparsed_external_reference
-      ].include?(blocker.kind.to_sym)
+      return true if VISIBILITY_INDEPENDENT_BLOCKERS.include?(blocker.kind.to_sym)
 
       metadata = blocker.metadata
       receiver_kind = (metadata['receiver_kind'] || metadata[:receiver_kind])&.to_sym
