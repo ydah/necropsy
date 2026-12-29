@@ -189,6 +189,25 @@ RSpec.describe Necropsy::Analyzers::Static::RTA do
       expect(analyzer.implicit_sites(user_call)).to be_empty
     end
 
+    it 'follows protocols referenced through Method and UnboundMethod objects' do
+      source = <<~RUBY
+        class Item
+          def to_s = label
+          def label = "item"
+          def <=>(other) = 0
+          def respond_to_missing?(name, include_private) = false
+        end
+        method(:puts).call(Item.new)
+        Array.instance_method(:sort).bind_call([Item.new, Item.new])
+        Item.instance_method(:respond_to?).bind_call(Item.new, :option)
+      RUBY
+      with_project(files: { 'bin/run.rb' => source }) do |root|
+        report = Necropsy.analyze(root: root)
+        reached = report.graph.method_nodes.select { |node| report.reachability.runtime_paths.key?(node.graph_id) }
+        expect(reached.map(&:symbol_id)).to include('Item#to_s', 'Item#label', 'Item#<=>', 'Item#respond_to_missing?')
+      end
+    end
+
     it 'derives reflection hook dispatch unless the receiver overrides the public operation' do
       caller = node('Caller#run', owner: 'Caller', name: 'run')
       hook = node('Reflective#respond_to_missing?', owner: 'Reflective', name: 'respond_to_missing?',

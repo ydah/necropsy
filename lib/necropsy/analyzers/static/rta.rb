@@ -124,7 +124,7 @@ module Necropsy
         end
 
         def implicit_sites(site, graph: nil)
-          return [] if site.metadata['symbol_reference'] && !%w[try try!].include?(site.metadata['original_message'])
+          return [] if site.metadata['symbol_reference'] && site.metadata['original_message'] == 'respond_to?'
 
           summaries = []
           if enumerable_protocol?(site)
