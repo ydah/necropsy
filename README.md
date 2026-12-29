@@ -99,8 +99,9 @@ bundle exec necropsy analyze --root . --min-confidence low
 To find the slowest analysis phases, run `bundle exec necropsy analyze --profile`.
 The human report stays on stdout and the timings go to stderr. JSON, YAML and
 NDJSON reports include phase timings, allocations and cache counts under
-`diagnostics.performance`. The total covers the measured analysis phases and
-excludes report rendering.
+`diagnostics.performance`. Compare `candidate_selection`, `reference_barrier`
+and `scoring` to see where the time goes. Scoring runs once after reference
+checks. The total excludes report rendering.
 
 Check for new actionable candidates in CI:
 
@@ -330,6 +331,10 @@ known receiver. A comparison such as `price < limit` can reach
 condition calls `matcher === value`. If a class makes a method private
 or undefines it, an explicit call can reach its `method_missing` hook.
 
+Necropsy also follows `each` in a `for` loop and conversion methods such
+as `to_a` in `[*items]`, `to_hash` in `{ **options }` and `to_ary` in
+`first, second = pair`.
+
 For a class that includes `Enumerable`, the point where iteration starts
 matters. In this example `first` can reach `Jobs#each`.
 
@@ -345,6 +350,11 @@ end
 pending = Jobs.new.select
 pending.first
 ```
+
+For `chain` and `zip`, Necropsy also checks the arguments. For example,
+`[:ready].chain(Jobs.new).first` stops at `:ready`. Reading two items
+with `first(2)` reaches `Jobs#each`. A filter between the chain and the
+reader may need more inputs to produce the same number of results.
 
 Creating and discarding the enumerator does not start iteration. If a
 method returns the enumerator or passes it to another method, Necropsy
