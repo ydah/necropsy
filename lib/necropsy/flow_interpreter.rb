@@ -207,6 +207,12 @@ module Necropsy
       end
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
+
+      if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
+         %i[array_node hash_node string_node symbol_node].include?(node.receiver.type)
+        return receiver_fact
+      end
+
       return transparent_wrapper(node) if transparent_wrapper?(node)
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
