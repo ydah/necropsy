@@ -1,6 +1,25 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::Graph::RubyDispatch do
+  it 'refreshes the test lookup cache for dynamic ancestry changes' do
+    target = node('Mixin#call', owner: 'Mixin')
+    site = call_site(caller_id: 'Caller#run', message: 'call', receiver_kind: :instance, receiver_name: 'Service',
+                     test: true, metadata: { 'receiver_value_fact' => Necropsy::ValueFact.instance_types(['Service']).to_h })
+    graph = graph_with(
+      nodes: [node('Caller#run', owner: 'Caller'), target], call_sites: [site],
+      class_infos: [class_info('Service').with(test_relations: { 'prepends' => ['Mixin'] }), class_info('Mixin', kind: :module)]
+    )
+    blocker = Necropsy::Blocker.new(
+      kind: :dynamic_ancestry, scope_kind: :owner, scope_value: 'Service',
+      source: :spec, reason: 'The included module is selected at runtime', metadata: { 'caller_domain' => 'test' }
+    )
+    expect(graph.method_lookup(site)).to be_complete
+    graph.add_blocker(blocker)
+    expect(graph.method_lookup(site)).not_to be_complete
+    graph.send(:remove_blockers_matching, validate_retained: false) { |removed| removed == blocker }
+    expect(graph.method_lookup(site)).to be_complete
+  end
+
   it 'reconsiders cached lookups when an analyzer reports dynamic ancestry' do
     caller = node('Caller#run', owner: 'Caller')
     target = node('Service#call', owner: 'Service')

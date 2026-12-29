@@ -256,7 +256,7 @@ RSpec.describe Necropsy::Cache::ScanCache do
     end
   end
 
-  it 'rebuilds a cache when a derived test lookup loses its production site' do
+  it 'derives test lookup from the current graph instead of trusting cached edges' do
     files = {
       'lib/sample.rb' => 'module Fake; def run = :fake; end; class Host; def self.start = new.run; end',
       'spec/host_spec.rb' => 'Host.prepend Fake; Host.start'
@@ -265,8 +265,9 @@ RSpec.describe Necropsy::Cache::ScanCache do
       first = scan_project(root)
       path = File.join(root, '.necropsy_cache/scan.json')
       payload = JSON.parse(File.read(path))
-      site = payload.fetch('scan_result').fetch('call_sites').find { |call| call.dig('metadata', 'derived_via') == 'test_mixin' }
-      site.fetch('metadata').delete('derived_from_call_site_id')
+      site = payload.fetch('scan_result').fetch('call_sites').find { |call| call['message'] == 'run' }
+      expect(site.dig('metadata', 'derived_via')).to be_nil
+      site.fetch('metadata')['derived_via'] = 'test_mixin'
       File.write(path, JSON.generate(payload))
 
       expect(scan_project(root)).to eq(first)

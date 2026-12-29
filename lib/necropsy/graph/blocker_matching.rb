@@ -20,7 +20,7 @@ module Necropsy
       blocker, key = canonical_blocker(blocker)
       return blocker unless @blocker_keys.add?(key)
 
-      @dispatch.reset! if blocker.kind == :dynamic_ancestry
+      reset_dispatch if blocker.kind == :dynamic_ancestry
       @blockers << blocker
       @blocker_keys_by_object[blocker] = key
       index_blocker(blocker)
@@ -92,7 +92,7 @@ module Necropsy
       @blockers = retained
       previous_ancestry = @dispatch_blocker_scopes[:dynamic_ancestry]
       rebuild_blocker_indexes(validate_retained: validate_retained)
-      @dispatch.reset! if previous_ancestry != @dispatch_blocker_scopes[:dynamic_ancestry]
+      reset_dispatch if previous_ancestry != @dispatch_blocker_scopes[:dynamic_ancestry]
     end
 
     def rebuild_blocker_indexes(validate_retained: true)

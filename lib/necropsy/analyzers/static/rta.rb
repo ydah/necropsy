@@ -59,7 +59,7 @@ module Necropsy
               # cannot change reachability. Legacy pruning still emits every
               # candidate because reconciliation uses those edge identities.
               next if pruning == :rank_only && !emit_redundant_edges &&
-                      graph.edge_present?(site.caller_id, candidate.graph_id)
+                      graph.edge_present?(site.caller_id, candidate.graph_id, domain: site.test ? :test : :runtime)
 
               EdgeEvidence.new(
                 caller_id: site.caller_id,
@@ -116,8 +116,15 @@ module Necropsy
         end
 
         def expanded_call_sites(graph)
-          graph.call_sites.flat_map do |site|
-            [site, *implicit_sites(site, graph: graph)]
+          graph.call_sites.each_with_object([]) do |site, sites|
+            sites << site
+            next if site.metadata['derived_via'] == 'test_mixin'
+
+            implicit_sites(site, graph: graph).each do |call|
+              sites << call
+              variant = graph.test_mixin_site(call)
+              sites << variant if variant
+            end
           end
         end
 

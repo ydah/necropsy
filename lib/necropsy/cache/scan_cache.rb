@@ -7,7 +7,7 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 55
+      VERSION = 56
 
       def initialize(project:)
         @project = project
@@ -183,10 +183,7 @@ module Necropsy
         metadata = data['metadata'] || {}
         raise ArgumentError, 'invalid call site metadata' unless metadata.is_a?(Hash)
 
-        if metadata['derived_via'] == 'test_mixin'
-          parent = metadata.fetch('derived_from_call_site_id')
-          raise ArgumentError, 'invalid test mixin site' unless data['test'] == true && parent.is_a?(String) && !parent.empty?
-        end
+        raise ArgumentError, 'unexpected graph-derived test site' if metadata['derived_via'] == 'test_mixin'
 
         CallSite.new(
           call_site_id: data.fetch('call_site_id'),

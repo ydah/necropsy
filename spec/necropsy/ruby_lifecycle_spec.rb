@@ -178,7 +178,6 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
         expect(report.reachability.runtime_paths.keys).to include(real)
         expect(report.reachability.runtime_paths.keys).not_to include(fake)
         expect(report.reachability.test_paths.keys).to include(fake)
-        expect(report.reachability.test_paths.keys).not_to include(real)
         expect(findings(report)).to eq(
           'Fake#hello' => :test_only_reachable, 'Fake#helper' => :test_only_reachable, 'Fake#unused' => :unreachable
         )
@@ -187,6 +186,50 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
         expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
       end
     end
+  end
+
+  it 'preserves both test paths when the same caller runs before and after prepend' do
+    report = analyze(
+      'lib/app.rb' => <<~RUBY,
+        module Fake
+          def hello = :fake
+        end
+        class Host
+          def hello = real
+          def real = :real
+        end
+        class App
+          def self.run = Host.new.hello
+        end
+      RUBY
+      'spec/app_spec.rb' => 'App.run; Host.prepend Fake; App.run'
+    )
+    expect(findings(report)).to include(
+      'Host#hello' => :test_only_reachable, 'Host#real' => :test_only_reachable, 'Fake#hello' => :test_only_reachable
+    )
+  end
+
+  it 'follows test mixins that intercept implicit calls and missing messages in shared code' do
+    report = analyze(
+      'bin/run.rb' => <<~RUBY,
+        module Fake
+          def to_s = "fake"
+          def method_missing(*) = :handled
+        end
+        class Host
+          def to_s = "production"
+        end
+        class App
+          def self.run
+            puts Host.new
+            Host.new.other
+          end
+        end
+        App.run if ENV["DEMO"]
+      RUBY
+      'spec/app_spec.rb' => 'Host.prepend Fake; App.run'
+    )
+    expect(findings(report)).to include('Fake#to_s' => :test_only_reachable, 'Fake#method_missing' => :test_only_reachable)
   end
 
   it 'follows test-only includes and extensions through a caller with no production roots' do
@@ -229,9 +272,18 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     graph = report.graph
     real = graph.nodes.fetch('Host#run').graph_id
     fake = graph.nodes.fetch('Instrumentation#run').graph_id
-    expect(report.reachability.test_paths[real]).to eq(fake)
+    expect(graph.edges_from(fake, domain: :test)).to have_key(real)
     expect(report.reachability.runtime_paths[real]).to eq(graph.nodes.fetch('App.run').graph_id)
     expect(findings(report)).to eq('Instrumentation#run' => :test_only_reachable)
+  end
+
+  it 'does not duplicate unrelated production calls with the same selector' do
+    report = analyze(
+      'bin/run.rb' => 'module Fake; def call = :fake; end; class Host; end; class App; def self.call = :real; end; App.call',
+      'spec/app_spec.rb' => 'Host.prepend Fake'
+    )
+    expect(report.graph.call_sites.count { |site| site.message == 'call' }).to eq(1)
+    expect(findings(report)).to eq('Fake#call' => :unreachable)
   end
 
   it 'uses lexical constant aliases before unrelated top-level names' do

@@ -98,6 +98,18 @@ module Necropsy
         (info.prepends + info.includes + info.extends).uniq
       end
 
+      def test_mixin_messages
+        mixins = Set.new
+        graph.class_infos.each_value do |info|
+          next unless info.test_relations
+
+          info.test_relations.values.flatten.each { |name| mixins.merge(cached_lookup_chain(name)) }
+        end
+        method_nodes.each_with_object(Set.new) do |node, messages|
+          messages << node.name if node.kind == :instance_method && mixins.include?(node.owner)
+        end
+      end
+
       def other_method_tables(owner, kind, relationship)
         @other_method_tables[[owner, kind, relationship]] ||= build_other_method_tables(owner, kind, relationship).freeze
       end
