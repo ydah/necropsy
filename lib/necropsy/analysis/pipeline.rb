@@ -2,6 +2,8 @@
 
 require 'json'
 
+require_relative 'uncertain_callers'
+
 module Necropsy
   module Analysis
     # Coordinates the ordered analysis phases without owning the public Runner API.
@@ -28,6 +30,7 @@ module Necropsy
 
         reachability = measure_phase('reachability_engine') { Reachability::Engine.new(graph).call }
         measure_phase('load_graph') { LoadGraph.record_unrooted_units(graph: graph, reachability: reachability) }
+        measure_phase('uncertain_callers') { UncertainCallers.new(graph: graph, reachability: reachability).call }
         findings = score(graph, reachability, project)
         findings = apply_reference_barrier(graph, project, reachability, findings)
         final_source_snapshot = measure_phase('source_snapshot_verification') { project.fresh_source_snapshot }

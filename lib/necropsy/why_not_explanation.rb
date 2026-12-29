@@ -9,7 +9,7 @@ module Necropsy
     STRING_BYTES_LIMIT = 4_096
     BOUNDS_KEY = '_bounds'
     RESOLUTION_STATUSES = %w[complete partial unknown unrecorded].freeze
-    RESOLUTION_BLOCKERS = %i[unknown_dispatch partial_dispatch resolution_conflict resolution_invalid].freeze
+    RESOLUTION_BLOCKERS = %i[unknown_dispatch partial_dispatch uncertain_caller resolution_conflict resolution_invalid].freeze
 
     def initialize(report)
       @report = report

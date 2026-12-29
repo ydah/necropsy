@@ -74,6 +74,11 @@ module Necropsy
         )
       end
 
+      def production_paths(&)
+        roots = graph.entry_points.reject { |root| root.domain == :test }.map(&:node_id)
+        traverse(roots, domain: :runtime, &)
+      end
+
       private
 
       attr_reader :graph, :projection, :scope
@@ -87,9 +92,10 @@ module Necropsy
         while head < queue.length
           node_id = queue.fetch(head)
           head += 1
-          graph.edges_from(node_id, projection: projection, scope: scope).each_key do |callee_id|
+          graph.edges_from(node_id, projection: projection, scope: scope).each do |callee_id, evidences|
             next if visited.key?(callee_id)
             next unless traversable_in_domain?(callee_id, domain)
+            next if block_given? && !yield(evidences)
 
             visited[callee_id] = node_id
             queue << callee_id

@@ -8,7 +8,7 @@ module Necropsy
         analyzer_failure ambiguity_limit_exceeded dynamic_dispatch evidence_collision
         dynamic_ancestry incomplete_analysis incomplete_source parse_failure parse_incomplete
         partial_dispatch reference_scope_incomplete resolution_conflict resolution_invalid
-        unknown_dispatch unparsed_external_reference unsupported_refinement variable_eval
+        uncertain_caller unknown_dispatch unparsed_external_reference unsupported_refinement variable_eval
       ].freeze
       RULE_ROOT_REASONS = %i[
         callback_registered rails_component rails_migration rails_route
