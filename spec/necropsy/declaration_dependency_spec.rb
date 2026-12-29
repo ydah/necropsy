@@ -91,4 +91,52 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
     expect(finding(report)).to be_actionable
     expect(finding(report, 'Tool.work')).to be_actionable
   end
+
+  ['private :work', 'alias run work', 'module_function :work', 'undef work', 'undef_method :work', 'remove_method :work'].each do |directive|
+    it "resolves a reopened module alias for #{directive}" do
+      report = analyze('def work = :ok', call: "T = Tool\nmodule T\n  #{directive}\nend")
+
+      expect(finding(report)).not_to be_actionable
+    end
+  end
+
+  it 'resolves nested declarations under a qualified module alias' do
+    report = analyze("module Nested\n    def work = 1\n  end",
+                     call: "T = Tool\nmodule T::Nested\n  alias copy work\nend")
+    expect(finding(report, 'Tool::Nested#work')).not_to be_actionable
+  end
+
+  it 'keeps a new nested module separate from an outer alias of the same name' do
+    report = analyze('def work = :ok', call: <<~RUBY)
+      T = Tool
+      module Library
+        module T
+          def work = 1
+          private :work
+        end
+      end
+    RUBY
+
+    expect(finding(report)).to be_actionable
+    expect(finding(report, 'Library::T#work')).not_to be_actionable
+  end
+
+  ['Tool.send(:public, :work)', 'Tool.send(:module_function, :work)', 'Tool.__send__(:alias_method, :copy, :work)',
+   'module Tool; send(:alias_method, :copy, :work); end', 'module Tool; send(:module_function, :work); end',
+   'name = :work; Tool.send(:alias_method, :copy, name)'].each do |directive|
+    it "protects the original definition for #{directive}" do
+      report = analyze("def work = :ok\n  def self.work = :ok\n  def copy = 1", call: directive)
+
+      expect(finding(report)).not_to be_actionable
+      expect(finding(report, 'Tool.work')).to be_actionable
+      expect(finding(report, 'Tool#copy')).to be_actionable
+    end
+  end
+
+  it 'distinguishes reflected class method visibility from instance method visibility' do
+    report = analyze("def work = :ok\n  def self.work = :ok", call: 'Tool.send(:public_class_method, :work)')
+
+    expect(finding(report)).to be_actionable
+    expect(finding(report, 'Tool.work')).not_to be_actionable
+  end
 end

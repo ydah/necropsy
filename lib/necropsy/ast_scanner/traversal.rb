@@ -120,7 +120,9 @@ module Necropsy
     end
 
     def visit_namespace(node, context)
-      namespace = qualify_constant(constant_name(node.constant_path), context.namespace)
+      namespace = constant_write_name(node.constant_path, context.lexical_nesting) ||
+                  qualify_constant(constant_name(node.constant_path), context.namespace)
+      namespace = constant_namespace(constant_facts.fetch(namespace)) || namespace if constant_facts.key?(namespace)
       record_class_info(node, namespace, context)
       if node.is_a?(Prism::ClassNode) && node.superclass
         defer_lifecycle_callbacks(:class, node.superclass, context, [node.superclass])

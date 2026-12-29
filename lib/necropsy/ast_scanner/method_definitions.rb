@@ -475,11 +475,13 @@ module Necropsy
 
     def record_reflected_method_changes(node, context, sites)
       sites.each do |site|
-        next unless %w[remove_method undef_method private protected private_class_method].include?(site.message)
+        next unless %w[remove_method undef_method alias_method module_function private protected public
+                       private_class_method public_class_method].include?(site.message)
 
         owners, kind = method_change_scope(node, context)
-        kind = :constant if site.message == 'private_class_method'
-        record_method_change(node, context, site.message.to_sym, arguments(node).drop(1), owners, kind)
+        kind = :constant if site.message.end_with?('_class_method')
+        args = arguments(node).drop(site.message == 'alias_method' ? 2 : 1)
+        record_method_change(node, context, site.message.to_sym, args, owners, kind)
       end
     end
 
@@ -492,11 +494,23 @@ module Necropsy
 
     def record_method_change(node, context, operation, args, owners, kind)
       visibility = operation.to_s.delete_suffix('_class_method') if VISIBILITY_MACROS.include?(operation)
-      return if visibility && args.empty?
+      return if args.empty? && (visibility || operation == :module_function)
 
       args = args.first.elements if visibility && args.one? && args.first.is_a?(Prism::ArrayNode)
       names = args.map do |argument|
         literal_name?(argument) ? [literal_value(argument)] : finite_argument_names(argument, context)
+      end
+      if %i[alias_method module_function].include?(operation)
+        names.flatten.uniq.each do |name|
+          record_declaration_dependency(node, context, name, operation, singleton: kind == :constant,
+                                                                        scope_owner: owners.empty? ? nil : owners)
+        end
+        return unless names.any?(&:empty?)
+
+        return record_semantic_blocker(
+          :declaration_dependency, node, context, "#{operation} target is not statically bounded",
+          scope_owner: owners.empty? ? nil : owners, receiver_kind: kind, suggested_action: :make_method_name_literal
+        )
       end
       if names.empty? || names.any?(&:empty?)
         record_semantic_blocker(
@@ -614,11 +628,11 @@ module Necropsy
       )
     end
 
-    def record_declaration_dependency(node, context, name, operation, singleton:)
+    def record_declaration_dependency(node, context, name, operation, singleton:, scope_owner: context.owner)
       record_semantic_blocker(
         :declaration_dependency, node, context,
         "#{operation} at #{context.relative_file}:#{node.location.start_line} needs #{name} when the file loads",
-        receiver_kind: singleton ? :constant : :instance, suggested_action: :review_method_activation,
+        receiver_kind: singleton ? :constant : :instance, scope_owner: scope_owner, suggested_action: :review_method_activation,
         details: { 'message' => name, 'operation' => operation.to_s }
       )
     end
