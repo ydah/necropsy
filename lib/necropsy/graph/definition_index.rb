@@ -36,7 +36,8 @@ module Necropsy
     end
 
     UNDEFINED = Object.new.freeze
-    private_constant :UNDEFINED
+    EMPTY_DEFINITIONS = [].freeze
+    private_constant :UNDEFINED, :EMPTY_DEFINITIONS
 
     def initialize(definitions = [])
       @by_definition_id = {}
@@ -59,7 +60,11 @@ module Necropsy
     end
 
     def definitions_for(symbol_id)
-      sorted(@by_symbol_id.fetch(symbol_id, [])).freeze
+      definitions = @by_symbol_id.fetch(symbol_id, nil)
+      return EMPTY_DEFINITIONS unless definitions
+      return definitions.dup.freeze if definitions.length == 1
+
+      sorted(definitions).freeze
     end
 
     def lookup(identifier)

@@ -37,6 +37,21 @@ RSpec.describe Necropsy::DefinitionIndex do
     )
   end
 
+  it 'keeps empty and unique definition snapshots frozen when more definitions are added' do
+    first = physical_definition('def:v1:first', file: 'lib/first.rb', line: 1)
+    second = physical_definition('def:v1:second', file: 'lib/second.rb', line: 2)
+    index = described_class.new
+
+    missing = index.definitions_for('Sample#run')
+    index.add(second)
+    unique = index.definitions_for('Sample#run')
+    index.add(first)
+
+    expect(missing).to be_frozen.and be_empty
+    expect(unique).to be_frozen.and eq([second])
+    expect(index.definitions_for('Sample#run')).to be_frozen.and eq([first, second])
+  end
+
   it 'enumerates definitions deterministically regardless of insertion order' do
     first = physical_definition('def:v1:first', file: 'lib/first.rb', line: 1)
     second = physical_definition('def:v1:second', file: 'lib/second.rb', line: 2)
