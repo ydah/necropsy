@@ -117,7 +117,11 @@ module Necropsy
       )
       if kind == :singleton_method && context.static_ancestry && context.current_caller_id == context.root_id &&
          (DEFINITION_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
-        @definition_macro_overrides[[context.relative_file, owner, node.name]] = []
+        statements = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
+        direct = statements.filter_map do |statement|
+          statement.location.start_offset if statement.is_a?(Prism::SuperNode) || statement.is_a?(Prism::ForwardingSuperNode)
+        end
+        @definition_macro_overrides[[context.relative_file, owner, node.name]] = { groups: [], direct: direct }
       end
       method_signatures[definition.graph_id] = method_signature(node.parameters)
       record_module_function_copy(node, context, definition) if kind == :instance_method && context.module_function
@@ -411,17 +415,23 @@ module Necropsy
     def record_macro_super(node, context, origin)
       return unless lifecycle_macro?(context.owner, origin)
 
+      override = definition_macro_override(context, origin)
+      override[:conditional] = true if override && MODULE_RELATION_MACROS.include?(origin) && !override[:direct].include?(node.location.start_offset)
       if node.is_a?(Prism::SuperNode)
         args = arguments(node)
         defer_lifecycle_callbacks(origin, node, context, args)
-        if MODULE_RELATION_MACROS.include?(origin) && args.all? { |arg| constant_name(arg) }
+        if override && MODULE_RELATION_MACROS.include?(origin) && args.all? { |arg| constant_name(arg) }
           groups = args.reverse.map { |arg| ancestry_candidates(arg, context.lexical_nesting, context.flow_result) }
-          definition_macro_override(context, origin)&.concat(groups)
+          override[:groups]&.concat(groups)
           return
         end
         return if args.all? { |arg| constant_name(arg) || arg.is_a?(Prism::SelfNode) || literal_name?(arg) }
       end
-      @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
+      if override && override[:conditional]
+        override[:groups] = nil
+      else
+        @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
+      end
     end
 
     def visit_super(node, context)

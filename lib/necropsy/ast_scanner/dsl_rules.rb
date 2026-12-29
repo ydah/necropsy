@@ -42,15 +42,20 @@ module Necropsy
 
         owner, singleton_scope, local = macro_receiver(node, context)
         class_receiver = !singleton_scope && (!local || context.current_kind != :instance_method)
-        forwarded = definition_macro_override(context, node.name, owner) if owner && class_receiver
+        override = definition_macro_override(context, node.name, owner) if owner && class_receiver
+        forwarded = override&.fetch(:groups)
         return if forwarded && forwarded.empty?
 
         defer_lifecycle_callbacks(node.name, node, context, arguments(node)) unless forwarded
         return unless owner || context.owner
 
-        unless owner && context.static_ancestry
+        unless owner && context.static_ancestry && !override&.dig(:conditional)
           owner ||= context.owner
-          constants = forwarded&.flatten || arguments(node).filter_map { |argument| constant_name(argument) }
+          constants = if forwarded
+                        forwarded.flat_map { |group| known_constant_key(group) || group }
+                      else
+                        arguments(node).filter_map { |argument| constant_name(argument) }
+                      end
           class_record(owner)[:dynamic] = true
           record_semantic_blocker(
             :dynamic_ancestry,

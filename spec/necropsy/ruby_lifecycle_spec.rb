@@ -316,6 +316,40 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     end
   end
 
+  it 'keeps conditional super mixins out of the static lookup order' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module Layer
+        def compute = :optional
+      end
+      class Worker
+        def self.prepend(enabled)
+          super(Layer) if enabled
+        end
+        prepend false
+        def compute = :used
+      end
+      Worker.new.compute
+    RUBY
+    expect(report.graph.class_info('Worker').prepends).to be_empty
+    expect(report.graph.blockers).to include(have_attributes(kind: :dynamic_ancestry, scope_value: contain_exactly('Worker', 'Layer')))
+    expect(findings(report)['Worker#compute']).not_to eq(:unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'keeps conditional forwarding super out of the static lookup order' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module Layer; def compute = :optional; end
+      class Worker
+        def self.include(*mods)
+          super if ENV['WITH_LAYER']
+        end
+        include Layer
+      end
+    RUBY
+    expect(report.graph.class_info('Worker').includes).to be_empty
+    expect(report.graph.blockers).to include(have_attributes(kind: :dynamic_ancestry, scope_value: contain_exactly('Worker', 'Layer')))
+  end
+
   it 'resolves qualified ancestry through namespace aliases for instance and singleton super calls' do
     report = analyze('bin/run.rb' => <<~RUBY)
       module NS
