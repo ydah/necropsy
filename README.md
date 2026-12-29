@@ -32,6 +32,8 @@ and external references visible as blockers.
   independently reviewable
 - Static name resolution, CHA, rank-only RTA hints, and conservative Ruby value
   flow
+- Constructor lookup through class aliases, frozen registries, inherited
+  factories and overrides of `new` that delegate to `super`
 - Reflective calls through `method`, `public_method`, `instance_method` and
   `public_instance_method`, including `bind_call` and `bind(...).call`
 - Visibility-aware checks with `method_defined?`, `public_method_defined?`,
@@ -136,6 +138,13 @@ result of a Ruby method existence check. For example,
 a public override reveals an inherited private method. The check alone does
 not make calls inside `run` reachable. Passing `false` as the second argument
 limits the check to methods defined directly on the receiver.
+
+An `uncertain_caller` blocker means a method could run through a call whose
+target Necropsy could not identify. For example, if a command dispatcher
+calls `handler.call` and several handlers match, one of their `call` methods
+may invoke a private helper. Necropsy keeps that helper out of the removal
+queue and records the possible handler and call site in `why-not`. The
+runtime path stays unknown.
 
 ## Safe Removal Workflow
 

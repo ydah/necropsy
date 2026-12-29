@@ -4,16 +4,19 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
-- Follow constructors through class aliases, local variables and frozen
-  literal registries. Keep dispatch conservative when a custom `new` can
-  return an object of a different class.
+- Keep methods called from unresolved runtime targets out of the removal
+  queue. `why-not` shows the originating call under `uncertain_caller`.
+- Follow constructors through aliases of `new`, inherited factories, `super`,
+  local variables and frozen literal registries. Keep dispatch conservative
+  when a custom `new` can return an object of a different class.
 - Protect definitions used by the four `method_defined?` predicates, including
   overrides that hide inherited methods of a different visibility.
-- Resolve class and module constants on demand, respecting lexical nesting,
-  absolute references and shadowed names. Apply named and inline visibility
-  modifiers to the correct receiver.
+- Resolve constants on demand, including qualified assignments and namespace
+  aliases. Account for lexical shadowing, mixins and conditional writes.
+  Apply named and inline visibility modifiers to the correct receiver.
 - Reduce allocations during evidence validation while preserving payload
-  limits and canonical bytes.
+  limits and canonical bytes. Reuse indexes for derived call sites, dispatch
+  constraints and module host lookups.
 - Resolve `instance_method` and `public_instance_method` against instance
   methods, including inherited methods and callbacks invoked through
   `bind_call` or `bind(...).call`. Keep eligible methods on known receivers
