@@ -708,6 +708,8 @@ RSpec.describe Necropsy::CLI do
       end
 
       it 'preserves human output and prints phase timings to stderr, slowest first' do
+        verbose = $VERBOSE
+        $VERBOSE = nil
         original = Necropsy::Reporter.new(Necropsy.analyze(root: project_root)).render
         timings = satisfy do |text|
           durations = text.scan(/^  (\d+\.\d+)s /).flatten.map(&:to_f)
@@ -717,6 +719,8 @@ RSpec.describe Necropsy::CLI do
         expect do
           expect(described_class.run(argv + ['--profile'])).to eq(0)
         end.to output("#{original}\n").to_stdout.and output(timings).to_stderr
+      ensure
+        $VERBOSE = verbose
       end
 
       it 'rejects --profile on other commands' do

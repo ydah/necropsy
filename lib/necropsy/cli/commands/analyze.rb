@@ -26,9 +26,9 @@ module Necropsy
         private
 
         def print_profile(profile)
-          warn format('Analysis profile %.6fs across measured phases', profile.dig('totals', 'wall_time_seconds'))
+          $stderr.printf("Analysis profile %.6fs across measured phases\n", profile.dig('totals', 'wall_time_seconds'))
           profile.fetch('phases').sort_by { |phase| -phase.fetch('wall_time_seconds') }.each do |phase|
-            warn format('  %<time>.6fs %<name>s', time: phase.fetch('wall_time_seconds'), name: phase.fetch('name'))
+            $stderr.printf("  %<time>.6fs %<name>s\n", time: phase.fetch('wall_time_seconds'), name: phase.fetch('name'))
           end
         end
       end
