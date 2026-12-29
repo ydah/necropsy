@@ -95,28 +95,26 @@ module Necropsy
         revision_error = pinned_corpus_error(definition, path)
         return failed_revision(id, definition, revision_error) if revision_error
 
-        samples = performance_sample_count
-        measurements = Array.new(samples) do
+        normalized = nil
+        analysis_profile = nil
+        measurements = Array.new(performance_sample_count) do
           started_at = monotonic_time
           report = analyzer.call(path, config_path(path, definition))
           wall_time = monotonic_time - started_at
           normalized = ReportNormalizer.new(report: report, corpus: id).call
+          rss = rss_measurement(id)
+          analysis_profile = report.performance_profile
           {
-            report: report,
-            normalized: normalized,
             wall_time: wall_time,
-            rss: rss_measurement(id),
-            allocated_objects: report.performance_profile&.dig('totals', 'allocated_objects'),
+            rss: rss,
+            allocated_objects: analysis_profile&.dig('totals', 'allocated_objects'),
             artifact_size_bytes: JSON.generate(normalized).bytesize
           }
         end
-        report = measurements.last.fetch(:report)
-        normalized = measurements.last.fetch(:normalized)
         reports[id] = normalized
         write_json(File.join(reports_dir, "#{id}.json"), normalized)
         io.puts "#{id}: generated"
         performance = performance_distribution(measurements)
-        analysis_profile = report.performance_profile if report.respond_to?(:performance_profile)
         performance['analysis_profile'] = analysis_profile if analysis_profile
         {
           'id' => id,

@@ -220,21 +220,28 @@ RSpec.describe Necropsy::Bench::SeedRunner do
                    }.to_yaml
                  }) do |root|
       times = [0.0, 1.0, 2.0, 4.0, 5.0, 8.0]
-      profiles = [10, 20, 30].map do |allocations|
-        report = report_with_findings([])
+      reports = [10, 20, 30].map do |allocations|
+        report = report_with_findings([finding(id: "Sample#dead_#{allocations}")])
         allow(report).to receive(:performance_profile).and_return(
           { 'totals' => { 'allocated_objects' => allocations } }
         )
         report
       end
-      result = described_class.new(
+      output = File.join(root, 'output')
+      runner = described_class.new(
         manifest_path: File.join(root, 'manifest.yml'),
-        output_dir: File.join(root, 'output'),
+        output_dir: output,
         io: StringIO.new,
-        analyzer: ->(*) { profiles.shift },
+        analyzer: ->(*) { reports.shift },
         clock: ->(*) { times.shift },
         rss_reader: -> { { 'process_rss_kb' => 100, 'rss_kind' => 'current', 'rss_scope' => 'process' } }
-      ).call
+      )
+      allow(runner).to receive(:performance_distribution).and_wrap_original do |distribution, measurements|
+        expect(measurements.flat_map(&:values)).not_to include(be_a(Necropsy::Report))
+        distribution.call(measurements)
+      end
+
+      result = runner.call
       performance = result.dig('corpora', 0, 'performance')
 
       expect(performance).to include(
@@ -247,6 +254,9 @@ RSpec.describe Necropsy::Bench::SeedRunner do
       )
       expect(performance.fetch('artifact_size_p95_bytes')).to be_positive
       expect(performance.fetch('artifact_size_max_bytes')).to be_positive
+      expect(performance.fetch('analysis_profile')).to eq('totals' => { 'allocated_objects' => 30 })
+      findings = JSON.parse(File.read(File.join(output, 'reports', 'fixture.json'))).fetch('findings')
+      expect(findings).to contain_exactly(a_hash_including('id' => 'Sample#dead_30'))
     end
   end
 
