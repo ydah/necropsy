@@ -11,6 +11,85 @@ RSpec.describe 'implicit and unknown method tables' do
     report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
   end
 
+  it 'keeps different instance and singleton tables separate through a branch' do
+    source = <<~RUBY
+      class First
+        def perform = :first
+        def self.perform = :unused
+        def check = :first
+        def self.check = :unused
+      end
+      class Second
+        def perform = :unused
+        def self.perform = :second
+        def check = :unused
+        def self.check = :second
+      end
+      class Caller
+        def self.run(flag)
+          table = flag ? First : Second.singleton_class
+          [table.method_defined?(:check, false), table.instance_method(:perform).owner]
+        end
+      end
+    RUBY
+
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run(true)).to eq([true, sandbox::First])
+    expect(sandbox::Caller.run(false)).to eq([true, sandbox::Second.singleton_class])
+    expect(findings(analyze(source))).to eq(
+      'First#check' => :blocked, 'Second.check' => :blocked, 'First.check' => :unreachable, 'Second#check' => :unreachable,
+      'First.perform' => :unreachable, 'Second#perform' => :unreachable
+    )
+  end
+
+  it 'bounds dynamic unbound lookups to the possible tables across nested branches' do
+    report = analyze(<<~RUBY)
+      class Job
+        def instance_job; end
+        def self.unused; end
+      end
+      class Task
+        def unused; end
+        def self.class_task; end
+      end
+      class Other
+        def instance_other; end
+        def self.unused; end
+      end
+      class Caller
+        def self.run(flag, other, name)
+          table = flag ? Job : Task.singleton_class
+          table = Other if other
+          table.instance_method(name)
+        end
+      end
+    RUBY
+
+    expect(findings(report)).to eq(
+      'Job#instance_job' => :blocked, 'Task.class_task' => :blocked, 'Other#instance_other' => :blocked,
+      'Job.unused' => :unreachable, 'Task#unused' => :unreachable, 'Other.unused' => :unreachable
+    )
+  end
+
+  it 'keeps singleton methods in scope when a join exceeds the value budget' do
+    names = (0..Necropsy::FlowInterpreter::MAX_ATOMS).map { |index| "Worker#{index}" }
+    report = analyze(<<~RUBY)
+      #{names.map { |name| "class #{name}; def self.work; end; end" }.join("\n")}
+      class Caller
+        def self.run(index)
+          table = case index
+          #{names.each_with_index.map { |name, index| "when #{index} then #{name}.singleton_class" }.join("\n")}
+          else Worker0.singleton_class
+          end
+          table.method_defined?(:work, false)
+        end
+      end
+    RUBY
+
+    expect(findings(report)).to eq(names.to_h { |name| ["#{name}.work", :blocked] })
+  end
+
   it 'uses the tables of subclasses for inherited checks and the lexical table in class bodies' do
     source = <<~RUBY
       module Tasks

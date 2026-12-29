@@ -489,17 +489,23 @@ module Necropsy
       facts = Array(facts).compact
       return ValueFact.unknown(:empty_join) if facts.empty?
 
+      kinds = facts.map(&:kind).uniq
+      return join_method_tables(facts) if kinds.include?(:method_table_set) || (kinds.include?(:singleton_class) && !kinds.one?)
+
       if facts.any? { |fact| fact.kind == :unknown || !fact.exact }
         return ValueFact.new(kind: :singleton_class, exact: false, origin: :branch_join) if facts.all? { |fact| fact.kind == :singleton_class }
 
         return ValueFact.unknown(:unknown_join)
       end
 
-      kinds = facts.map(&:kind).uniq
       return ValueFact.unknown(:mixed_join) unless kinds.one?
 
       values = facts.flat_map(&:values).uniq.sort
-      return ValueFact.unknown(:atom_budget) if values.length > MAX_ATOMS
+      if values.length > MAX_ATOMS
+        return ValueFact.new(kind: :singleton_class, exact: false, origin: :atom_budget) if kinds.first == :singleton_class
+
+        return ValueFact.unknown(:atom_budget)
+      end
 
       ValueFact.new(
         kind: kinds.first,
@@ -509,6 +515,21 @@ module Necropsy
         origin: :branch_join,
         summary: facts.map(&:summary).compact.uniq.one? ? facts.first.summary : nil
       )
+    end
+
+    def join_method_tables(facts)
+      tables = facts.flat_map do |fact|
+        unless fact.exact && %i[class_object singleton_class method_table_set].include?(fact.kind)
+          return ValueFact.new(kind: :method_table_set, exact: false, origin: :unknown_join)
+        end
+        next fact.summary.fetch('tables') if fact.kind == :method_table_set
+
+        kind = fact.kind == :singleton_class ? 'constant' : 'instance'
+        fact.values.map { |owner| [kind, owner] }
+      end.uniq.sort
+      return ValueFact.new(kind: :method_table_set, exact: false, origin: :atom_budget) if tables.size > MAX_ATOMS
+
+      ValueFact.new(kind: :method_table_set, origin: :branch_join, summary: { 'tables' => tables })
     end
 
     def constant_value(node)

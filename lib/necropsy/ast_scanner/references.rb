@@ -51,13 +51,19 @@ module Necropsy
 
       literal = literal_argument(node, index: 0)
       messages = literal ? [literal] : finite_message_names(node, context)
-      return record_method_presence(node, context, messages, visibilities) if visibilities
+      if visibilities
+        return each_method_table(method_table_receivers(node, context)) do |group|
+          record_method_presence(node, context, group, messages, visibilities)
+        end
+      end
 
       unbound = %i[instance_method public_instance_method].include?(node.name)
       return if messages.empty? && !unbound
 
       receivers = unbound ? method_table_receivers(node, context) : [classify_receiver(node.receiver, context)]
-      record_dynamic_unbound_reference(node, context, receivers, messages) if unbound && (messages.empty? || receivers.first[:method_table_self])
+      if unbound && (messages.empty? || receivers.first[:method_table_self])
+        each_method_table(receivers) { |group| record_dynamic_unbound_reference(node, context, group, messages) }
+      end
 
       messages.product(receivers) do |message, receiver|
         metadata = symbol_reference_metadata(node)
@@ -76,8 +82,19 @@ module Necropsy
       end
     end
 
+    def each_method_table(receivers, &)
+      receivers.group_by { |receiver| [receiver[:kind], receiver[:singleton_class]] }.each_value(&)
+    end
+
     def method_table_receivers(node, context)
       fact = context.flow_result&.fact_for(node.receiver)
+      if fact&.kind == :method_table_set
+        return [{ kind: :unknown, candidates: [] }, { kind: :unknown, candidates: [], singleton_class: true }] unless fact.exact
+
+        return fact.summary.fetch('tables').map do |kind, owner|
+          { kind: kind.to_sym, name: owner, candidates: [owner] }
+        end
+      end
       if fact&.exact && %i[class_object singleton_class].include?(fact.kind) && fact.values.any?
         kind = fact.kind == :singleton_class ? :constant : :instance
         return fact.values.map { |owner| { kind: kind, name: owner, candidates: [owner] } }
@@ -111,8 +128,7 @@ module Necropsy
       receiver.merge(method_table_self: singleton && caller_kind == :instance_method ? 'instance_singleton_class' : caller_kind.to_s)
     end
 
-    def record_method_presence(node, context, messages, visibilities)
-      receivers = method_table_receivers(node, context)
+    def record_method_presence(node, context, receivers, messages, visibilities)
       owners = receivers.flat_map { |receiver| receiver.fetch(:candidates) }
       return record_uncertainty_at(node, context) if owners.empty? && messages.empty?
 

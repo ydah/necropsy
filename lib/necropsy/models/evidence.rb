@@ -101,7 +101,7 @@ module Necropsy
   end
 
   VALUE_FACT_KINDS = %i[
-    class_object singleton_class instance_types symbol_set string_set integer_set callable_set container nil boolean unknown
+    class_object singleton_class method_table_set instance_types symbol_set string_set integer_set callable_set container nil boolean unknown
   ].freeze
 
   ValueFact = Data.define(:kind, :values, :exact, :nilable, :origin, :summary) do
