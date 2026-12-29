@@ -74,22 +74,16 @@ module Necropsy
       end
 
       def method_signature(parameters)
-        return { 'complete' => false } unless parameters
-
-        forwarding = parameters.child_nodes.compact.any? { |parameter| parameter.type == :forwarding_parameter_node }
-        keywords = Array(parameters.keywords)
-        keyword_rest = parameters.keyword_rest
+        forwarding = parameters && parameters.child_nodes.compact.any? { |parameter| parameter.type == :forwarding_parameter_node }
+        keywords = Array(parameters&.keywords)
+        keyword_rest = parameters&.keyword_rest
+        minimum_positionals = Array(parameters&.requireds).length + Array(parameters&.posts).length
         no_keywords = !keyword_rest.nil? && keyword_rest.type == :no_keywords_parameter_node
         accepts_keywords = keywords.any? || (!keyword_rest.nil? && !no_keywords)
         {
           'complete' => !forwarding,
-          'minimum_positionals' => Array(parameters.requireds).length + Array(parameters.posts).length,
-          'maximum_positionals' => if parameters.rest
-                                     nil
-                                   else
-                                     Array(parameters.requireds).length +
-                                       Array(parameters.optionals).length + Array(parameters.posts).length
-                                   end,
+          'minimum_positionals' => minimum_positionals,
+          'maximum_positionals' => (minimum_positionals + Array(parameters&.optionals).length unless parameters&.rest),
           'required_keywords' => keywords.select do |parameter|
             parameter.type == :required_keyword_parameter_node
           end.map { |parameter| parameter.name.to_s }.sort,
