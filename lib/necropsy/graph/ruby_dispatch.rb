@@ -30,6 +30,7 @@ module Necropsy
         @flow_lookup_cache = {}
         @rta_instantiated_owner_cache = {}
         @dynamic_ancestry_cache = {}
+        @constructor_super_calls = nil
       end
 
       def nodes
@@ -326,26 +327,64 @@ module Necropsy
 
       def initialize_method_lookup(site)
         owners = flow_receiver_types(site, :class_object) || [resolved_receiver_owner(site)]
-        results = owners.map do |owner|
-          if constructor_dispatch_exact?(owner, site)
-            canonical_receiver_lookup(site, owner, :instance, reason: 'instance_lookup')
-          else
-            incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven')
-          end
+        results = owners.map { |owner| constructor_initialize_lookup(site, owner) }
+        results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
+      end
+
+      def constructor_initialize_lookup(site, owner)
+        calls = constructor_delegations(site, owner)
+        return incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven') if calls.empty?
+
+        results = calls.map do |call|
+          arguments = hash_value(call.metadata, 'arguments')
+          initialize_site = call.equal?(site) ? site : site.with(metadata: site.metadata.merge('arguments' => arguments))
+          canonical_receiver_lookup(initialize_site, owner, :instance, reason: 'instance_lookup')
         end
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
       end
 
-      def constructor_dispatch_exact?(owner, site)
-        info = class_info(owner)
-        return false unless info&.kind == :class && !info.dynamic
-        return false if dynamic_ancestry_uncertain?(site, owners: [owner])
+      def constructor_delegations(site, owner)
+        entries = constructor_lookup_entries(owner, site)
+        return [] unless entries
+        return [] if constructor_mutation_blocker?(owner, entries, site)
 
-        entries = singleton_dispatch_entries(owner, 'new')
-        return false if dynamic_lookup_chain?(entries)
+        calls = [site]
+        entries.each do |owner, separator|
+          targets = definitions_for("#{owner}#{separator}new")
+          next if targets.empty?
+          return [] if owner == 'Class' && separator == '#'
+
+          calls = targets.flat_map do |target|
+            next [] if calls.all? { |call| arity_target_rejected?(call, target) }
+
+            constructor_super_calls.fetch(target.graph_id, [])
+          end
+          break if calls.empty?
+        end
+        calls
+      end
+
+      def constructor_super_calls
+        @constructor_super_calls ||= graph.call_sites_for_message('new').select do |site|
+          site.receiver_kind == :super
+        end.group_by(&:caller_id)
+      end
+
+      def constructor_dispatch_exact?(owner, site)
+        entries = constructor_lookup_entries(owner, site)
+        return false unless entries
         return false if entries.any? { |candidate, separator| definitions_for("#{candidate}#{separator}new").any? }
 
         !constructor_mutation_blocker?(owner, entries, site)
+      end
+
+      def constructor_lookup_entries(owner, site)
+        info = class_info(owner)
+        return unless info&.kind == :class && !info.dynamic
+        return if dynamic_ancestry_uncertain?(site, owners: [owner])
+
+        entries = singleton_dispatch_entries(owner, 'new')
+        entries unless dynamic_lookup_chain?(entries)
       end
 
       def constructor_mutation_blocker?(owner, entries, site)

@@ -532,6 +532,7 @@ module Necropsy
         call_sites << site
         resolution_ledger.register_call_site(site)
         @call_sites_by_message = nil
+        @dispatch.reset! if site.receiver_kind == :super && site.message == 'new'
       end
     end
 
