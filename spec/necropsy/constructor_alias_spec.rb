@@ -281,7 +281,9 @@ RSpec.describe 'Constructors through class objects' do
       graph = graph_for_project(root)
       initialize_call = graph.call_sites.find { |site| site.message == 'initialize' }
 
-      expect(graph.cha_method_lookup(initialize_call).targets.map(&:symbol_id)).to eq(['Ordinary#initialize'])
+      lookup = graph.cha_method_lookup(initialize_call)
+      expect(lookup.status).to eq(:partial)
+      expect(lookup.targets.map(&:symbol_id)).to contain_exactly('Ordinary#initialize', 'Dynamic#initialize')
     end
   end
 

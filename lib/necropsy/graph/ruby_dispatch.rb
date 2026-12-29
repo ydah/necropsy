@@ -31,6 +31,7 @@ module Necropsy
         @rta_instantiated_owner_cache = {}
         @dynamic_ancestry_cache = {}
         @constructor_super_calls = nil
+        @singleton_module_hosts = {}
       end
 
       def nodes
@@ -247,11 +248,11 @@ module Necropsy
         nodes.definitions_for(symbol_id)
       end
 
-      def canonical_receiver_lookup(site, owner, kind, reason: "cha_#{kind}_lookup")
+      def canonical_receiver_lookup(site, owner, kind, reason: "cha_#{kind}_lookup", receiver_kind: kind)
         entries = kind == :constant ? singleton_dispatch_entries(owner, site.message) : instance_lookup_entries(owner)
         separator = kind == :constant ? '.' : '#'
         scoped_site = site.with(
-          receiver_kind: kind,
+          receiver_kind: receiver_kind,
           receiver_name: owner,
           metadata: site.metadata.merge('receiver_candidates' => [owner])
         )
@@ -325,9 +326,23 @@ module Necropsy
       def initialize_method_lookup(site)
         return constructor_alias_initialize_lookup(site) if site.metadata['constructor_alias']
 
-        owners = flow_receiver_types(site, :class_object) || [resolved_receiver_owner(site)]
+        owners = flow_receiver_types(site, :class_object)
+        owners ||= relative_constructor_owners(nodes.exact(site.caller_id)) if site.metadata['relative_constructor_receiver']
+        owners ||= [resolved_receiver_owner(site)]
         results = owners.map { |owner| constructor_initialize_lookup(site, owner) }
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
+      end
+
+      def relative_constructor_owners(caller)
+        return [] unless caller&.method?
+
+        owner = caller.owner
+        return class_info(owner) ? descendants_of(owner) : [owner] if caller.kind == :singleton_method
+        return [] unless class_info(owner)&.kind == :module
+
+        @singleton_module_hosts[owner] ||= class_infos.values.filter_map do |info|
+          info.id if info.kind == :class && singleton_lookup_entries(info.id).include?([owner, '#'])
+        end
       end
 
       def constructor_alias_target_lookup(site)
@@ -346,32 +361,49 @@ module Necropsy
 
       def constructor_alias_initialize_lookup(site)
         owner = resolved_receiver_owner(site)
-        entries = constructor_lookup_entries(owner, site)
-        unless entries && builtin_constructor_alias?(site, owner, entries)
-          return incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven')
-        end
+        return incomplete_method_lookup([], [], 'constructor_dispatch_unproven') unless class_info(owner)&.kind == :class
 
+        entries = constructor_lookup_entries(owner, site)
+        captured = captured_constructor_definitions(site, entries)
+        known = entries && !constructor_mutation_blocker?(owner, entries, site)
         results = descendants_of(owner).map do |receiver|
-          canonical_receiver_lookup(site, receiver, :instance, reason: 'instance_lookup')
+          calls = if known
+                    captured.empty? ? [site] : constructor_delegations(site, receiver, captured: captured)
+                  end
+          constructor_initialize_lookup(site, receiver, calls)
         end
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'constructor_alias_initialize_lookup')
       end
 
-      def builtin_constructor_alias?(site, owner, entries)
-        !constructor_mutation_blocker?(owner, entries, site) && entries.none? do |candidate, separator|
-          constructor_alias_definitions(site, candidate, separator).any?
+      def captured_constructor_definitions(site, entries)
+        captured_id = site.metadata['captured_constructor_definition_id']
+        return [nodes.exact(captured_id)].compact if captured_id
+
+        Array(entries).each do |owner, separator|
+          targets = constructor_alias_definitions(site, owner, separator)
+          return targets unless targets.empty?
         end
+        []
+      end
+
+      def builtin_constructor_alias?(site, owner, entries)
+        !constructor_mutation_blocker?(owner, entries, site) && captured_constructor_definitions(site, entries).empty?
       end
 
       def constructor_alias_definitions(site, owner, separator)
         targets = definitions_for("#{owner}#{separator}new")
-        # A preceding local definition would have been captured by the scanner.
         own_singleton = owner == site.receiver_name && separator == '.'
         targets.reject { |target| target.file == site.file && (own_singleton || target.line > site.line) }
       end
 
-      def constructor_initialize_lookup(site, owner)
-        calls = constructor_delegations(site, owner)
+      def constructor_initialize_lookup(site, owner, calls = constructor_delegations(site, owner))
+        return incomplete_method_lookup([], [], 'constructor_dispatch_unproven') unless class_info(owner)&.kind == :class
+
+        unless calls
+          initialize_site = site.with(metadata: site.metadata.merge('arguments' => nil))
+          lookup = canonical_receiver_lookup(initialize_site, owner, :instance, reason: 'instance_lookup')
+          return incomplete_method_lookup(lookup.targets, lookup.lookup_chain, 'constructor_dispatch_unproven')
+        end
         return incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven') if calls.empty?
 
         results = calls.map do |call|
@@ -382,14 +414,21 @@ module Necropsy
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
       end
 
-      def constructor_delegations(site, owner)
+      def constructor_delegations(site, owner, captured: nil)
         entries = constructor_lookup_entries(owner, site)
-        return [] unless entries
-        return [] if constructor_mutation_blocker?(owner, entries, site)
+        return unless entries
+        return if constructor_mutation_blocker?(owner, entries, site)
 
+        if captured
+          target = captured.first
+          entry = [target.owner, target.kind == :singleton_method ? '.' : '#']
+          entries = entries.drop_while { |candidate| candidate != entry }
+          return if entries.empty?
+        end
         calls = [site]
         entries.each do |owner, separator|
-          targets = definitions_for("#{owner}#{separator}new")
+          targets = captured || definitions_for("#{owner}#{separator}new")
+          captured = nil
           next if targets.empty?
           return [] if owner == 'Class' && separator == '#'
 
@@ -543,6 +582,16 @@ module Necropsy
           reason: singleton ? 'singleton_self_lookup' : 'instance_self_lookup',
           completeness_entries: [[owner, separator]]
         )
+        if site.message == 'new' && !site.metadata['constructor_alias']
+          owners = relative_constructor_owners(caller)
+          owners -= [owner] if singleton
+          if owners.any?
+            lookups = owners.map do |receiver|
+              canonical_receiver_lookup(site, receiver, :constant, reason: 'singleton_self_lookup', receiver_kind: site.receiver_kind)
+            end
+            return merge_flow_method_lookups([result, *lookups], reason: 'relative_constructor_lookup')
+          end
+        end
         return result unless result.unknown?
         return result if singleton
 

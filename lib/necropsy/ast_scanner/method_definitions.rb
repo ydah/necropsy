@@ -282,12 +282,22 @@ module Necropsy
 
     def handle_alias_method(node, context)
       return false unless node.name == :alias_method
-      return false unless context.owner
+      return false unless arguments(node).size == 2
 
-      new_name, old_name = symbol_arguments(node)
+      new_name = literal_argument(node, index: 0)
+      old_name = literal_argument(node, index: 1)
       return false unless new_name && old_name
 
-      record_alias_method(context, node, new_name, old_name)
+      receivers = method_table_receivers(node, context)
+      return false unless receivers.one? && receivers.first[:name]
+
+      receiver = receivers.first
+      target = context.dup
+      target.owner = receiver[:name]
+      target.singleton_scope = receiver[:kind] == :constant
+      target.visibility = :public if target.owner != context.owner || target.singleton_scope != context.singleton_scope
+      record_alias_method(target, node, new_name, old_name)
+      call_sites << build_call_site(node, context) if node.receiver
       handled_call
     end
 
@@ -368,8 +378,12 @@ module Necropsy
         dynamic: false,
         metadata: metadata
       )
-      return unless metadata['constructor_alias']
+      return unless constructor
 
+      initialize_metadata = {
+        'original_message' => 'new', 'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'constructor_alias' => true
+      }
+      initialize_metadata['captured_constructor_definition_id'] = physical_source.graph_id if physical_source
       add_scanned_call_site(
         source_node: source_node,
         context: context,
@@ -378,7 +392,7 @@ module Necropsy
         message: 'initialize',
         receiver_kind: :instance,
         receiver_name: context.owner,
-        metadata: { 'original_message' => 'new', 'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'constructor_alias' => true }
+        metadata: initialize_metadata
       )
     end
 

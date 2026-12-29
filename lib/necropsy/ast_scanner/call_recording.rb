@@ -121,7 +121,9 @@ module Necropsy
       receiver = class_object_receiver(receiver_fact, node.name) || class_receiver(node.receiver, context)
       return unless receiver[:kind] == :constant
 
-      Array(receiver[:candidates] || receiver[:name]).each { |name| instantiated_classes << name }
+      Array(receiver[:candidates] || receiver[:name]).each do |name|
+        instantiated_classes << name unless receiver[:relative] && class_data.dig(name, :kind) == :module
+      end
       record_initialize_call(node, context, receiver)
     end
 
@@ -137,9 +139,12 @@ module Necropsy
     def class_receiver(expression, context)
       receiver = classify_receiver(expression, context)
       return receiver unless context.owner && %i[implicit self].include?(receiver[:kind])
-      return receiver unless context.current_kind == :singleton_method || context.current_caller_id == context.root_id
 
-      { kind: :constant, name: context.owner, candidates: [context.owner] }
+      relative = context.current_kind == :singleton_method ||
+                 (context.current_kind == :instance_method && class_data.dig(context.owner, :kind) == :module)
+      return receiver unless relative || context.current_caller_id == context.root_id
+
+      { kind: :constant, name: context.owner, candidates: [context.owner], relative: relative }
     end
 
     def record_initialize_call(node, context, receiver)
@@ -148,6 +153,7 @@ module Necropsy
       metadata = { 'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
                    'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'arguments' => call_arguments(node) }
       metadata['receiver_value_fact'] = receiver[:value_fact] if receiver[:value_fact]
+      metadata['relative_constructor_receiver'] = true if receiver[:relative]
       add_scanned_call_site(
         source_node: node,
         context: context,

@@ -55,6 +55,30 @@ RSpec.describe 'Aliases of class constructors' do
     end
   end
 
+  it 'records aliases on an explicit singleton class and accepts literal string names' do
+    source = <<~RUBY
+      class Job
+        singleton_class.alias_method :build, :new
+        private def initialize = prepare
+        private def prepare = :ready
+      end
+      class Task
+        private def initialize = :ready
+      end
+      module Setup
+        Task.singleton_class.alias_method 'create', 'new'
+      end
+      [Job.build, Task.create]
+    RUBY
+
+    scope = Module.new
+    expect(scope.module_eval(source).map(&:class)).to eq([scope::Job, scope::Task])
+    analyze_constructors(source) do |alive, result|
+      expect(alive).to include('Job.build', 'Task.create', 'Job#initialize', 'Job#prepare', 'Task#initialize')
+      expect(result.graph.method_nodes.map(&:symbol_id)).not_to include('Job#build', 'Setup#create')
+    end
+  end
+
   it 'reaches a Data.define initializer through a private constructor alias' do
     source = <<~RUBY
       Job = Data.define(:value) do
