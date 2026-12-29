@@ -120,13 +120,13 @@ module Necropsy
             if site.metadata.key?('collection_argument_sizes')
               expanded.concat(collection_sites[site.call_site_id]) if collection_sites.key?(site.call_site_id)
             else
-              demand = demands[site.call_site_id]
-              iteration = demand ? activation_site(site, demand) : site
-              if iteration.metadata['enumerator_methods']&.empty? && iteration_requested?(iteration) &&
-                 graph.core_collection_operation(iteration) == 'Kernel'
-                blockers << unknown_enumerator_target(graph, iteration)
+              each_iteration(graph, site, demands[site.call_site_id]) do |iteration|
+                if iteration.metadata['enumerator_methods']&.empty? && iteration_requested?(iteration) &&
+                   graph.core_collection_operation(iteration)
+                  blockers << unknown_enumerator_target(graph, iteration)
+                end
+                expanded.concat(implicit_sites(iteration, graph: graph))
               end
-              expanded.concat(implicit_sites(iteration, graph: graph))
             end
           end
           sites.concat(forwarded_block_conversions(graph))
@@ -221,9 +221,18 @@ module Necropsy
           end
         end
 
+        def each_iteration(graph, site, demands)
+          return demands.each { |arity, state| yield activation_site(site, state, arity) } if demands
+          return if site.metadata['enumerator_methods'] && site.metadata['receiver_call_site_id'] && graph.core_collection_operation(site)
+
+          yield site
+        end
+
         def collection_iterations(graph)
           reopens = %w[Enumerator Enumerator::Lazy Enumerable].any? { |name| graph.class_info(name) }
-          return [{}, {}] unless reopens || graph.call_sites.any? { |site| site.metadata.key?('collection_argument_sizes') }
+          return [{}, {}] unless reopens || graph.call_sites.any? do |site|
+            site.metadata.key?('collection_argument_sizes') || site.metadata['enumerator_methods']
+          end
 
           expanded = Hash.new { |hash, id| hash[id] = [] }
           demands = {}
@@ -246,6 +255,9 @@ module Necropsy
           consumed = []
           escaped = []
           graph.call_sites.each do |site|
+            next unless site.metadata.key?('collection_argument_sizes') || site.metadata['enumerator_methods'] ||
+                        site.metadata['receiver_call_site_id']
+
             deferred = RubyProtocols.deferred_enumerator?(site)
             if site.metadata.key?('collection_argument_sizes')
               consumed << [site, :consumed] unless deferred
@@ -253,6 +265,9 @@ module Necropsy
               escapes = site.metadata['enumerator_escaped'] || site.metadata['enumerator_consumption_unknown'] ||
                         (deferred && !graph.core_collection_operation(site))
               escaped << [site, :escaped] if escapes
+            elsif site.metadata['enumerator_methods'] &&
+                  (site.metadata['enumerator_escaped'] || site.metadata['enumerator_consumption_unknown'])
+              escaped << [site, :escaped, nil, :unknown]
             end
             next if deferred || !site.metadata['receiver_call_site_id']
 
@@ -260,7 +275,7 @@ module Necropsy
             next unless source
 
             unless graph.core_collection_operation(site)
-              escaped << [source, :escaped] if may_forward_iteration?(graph, graph.method_lookup(site))
+              escaped << [source, :escaped, nil, :unknown] if may_forward_iteration?(graph, graph.method_lookup(site))
               next
             end
             next if site.metadata['empty_iteration']
@@ -274,7 +289,7 @@ module Necropsy
         end
 
         def forwarded_arity(site, extra = 0)
-          return extra unless %w[each each_entry entries reverse_each to_a to_h].include?(site.message)
+          return extra unless RubyProtocols::FORWARDING_ENUMERATOR_READS.include?(site.message)
 
           arguments = site.metadata['arguments']
           return :unknown if extra == :unknown || !arguments&.fetch('complete', false)
@@ -295,7 +310,7 @@ module Necropsy
               if site.metadata.key?('collection_argument_sizes')
                 expanded[id].concat(implicit_sites(site, graph: graph))
               else
-                demands[id] = :escaped
+                demands[id] ||= { unknown: :escaped }
               end
             end
             # A custom operation can return, store or yield a deferred input without calling any methods.
@@ -309,6 +324,12 @@ module Necropsy
             return unless site.metadata.key?('collection_argument_sizes')
 
             append_collection_arguments(graph, queue, expanded[id], activation_site(site, :escaped), :escaped, native, Float::INFINITY, nil)
+            return
+          end
+
+          if site.metadata['enumerator_methods']
+            record_factory_demand(demands, id, state, arity)
+            visit_factory_readers(graph, queue, site, parent, state, limit, arity) if parent
             return
           end
 
@@ -334,7 +355,7 @@ module Necropsy
             expanded[id].concat(implicit_sites(iteration, graph: graph))
             append_collection_arguments(graph, queue, expanded[id], iteration, state, native, limit, arity)
           elsif state == :consumed || !demands.key?(id)
-            demands[id] = state
+            demands[id] = { nil => state }
           end
           return unless parent
 
@@ -344,6 +365,41 @@ module Necropsy
                            limit
                          end
           queue << [parent, state, parent_limit, forwarded_arity(site, arity)]
+        end
+
+        def record_factory_demand(demands, id, state, arity)
+          iterations = demands[id] ||= {}
+          arity ||= 0
+          iterations[arity] = state if state == :consumed || !iterations.key?(arity)
+        end
+
+        def visit_factory_readers(graph, queue, site, parent, state, limit, arity)
+          messages = site.metadata.fetch('enumerator_methods')
+          queue << [parent, :escaped, nil, :unknown] if messages.empty?
+
+          messages.each do |message|
+            reader = enumerator_reader(site, message, arity)
+            override = enumerator_test_override(graph, reader)
+            queue << [parent, :escaped, nil, :unknown] if override && may_forward_iteration?(graph, graph.method_lookup(override))
+            lookup = graph.method_lookup(reader)
+            unless lookup.reason == 'core_enumerator'
+              queue << [parent, :escaped, nil, :unknown] if may_forward_iteration?(graph, lookup)
+              next
+            end
+            next if RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(message) ||
+                    RubyProtocols::ENUMERATOR_FACTORIES.include?(message) || RubyProtocols.deferred_enumerator?(reader) ||
+                    message == 'eager'
+
+            unless RubyProtocols::ENUMERATOR_READS.include?(message)
+              queue << [parent, :escaped, nil, :unknown]
+              next
+            end
+
+            input_limit = reader.metadata['collection_iteration_limit']
+            input_limit = limit if ONE_TO_ONE_TRANSFORMS.include?(message)
+            input_limit = 1 if message == 'first' && reader.metadata.dig('arguments', 'positional_count').zero?
+            queue << [parent, state, input_limit, forwarded_arity(reader)]
+          end
         end
 
         def chain_input_state(graph, expanded, site, native, arity, state)
@@ -411,8 +467,7 @@ module Necropsy
 
         def enumerator_factory(graph, site)
           owner = graph.core_collection_operation(site)
-          return site if owner == 'Kernel'
-          return if owner
+          return site if owner
 
           native = graph.core_protocol_sites(site, 'Kernel').first
           return native if native
@@ -434,6 +489,7 @@ module Necropsy
 
           factory = activation_site(site, :escaped)
           factory.metadata['enumerator_methods'] = forwarded.flatten.uniq
+          factory.metadata.delete('enumerator_limit')
           factory
         end
 
@@ -447,15 +503,91 @@ module Necropsy
           site.metadata.fetch('enumerator_methods').flat_map do |message|
             next [] if message == 'each' && container && !graph.class_info(container)
 
-            call = derived_protocol_site(site, message, :same_receiver)
-            call.metadata['arguments'] = site.metadata['enumerator_reader_arguments'] || site.metadata.fetch('enumerator_arguments')
-            call.metadata['block_kind'] = 'literal'
+            call = enumerator_reader(site, message, site.metadata['enumerator_reader_arity'])
             if site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']
               call.metadata['possible_iteration'] = true
               call.metadata['enumerator_escaped'] = true
             end
-            [call, *implicit_sites(call, graph: graph)]
+            unless site.metadata['receiver_call_site_id']
+              implicit = implicit_sites(call, graph: graph)
+              next [call, *implicit]
+            end
+
+            lookup = graph.method_lookup(call)
+            next [call] unless lookup.reason == 'core_enumerator'
+
+            delegated = delegated_enumerator_reads(graph, site, message)
+            delegated.unshift(call) if enumerator_test_override(graph, call)
+            delegated
           end
+        end
+
+        def enumerator_test_override(graph, reader)
+          graph.test_mixin_sites([reader]) { |site| graph.method_lookup(site).targets }.first
+        end
+
+        def enumerator_reader(site, message, arity)
+          call = derived_protocol_site(site, message, :same_receiver)
+          if (source_id = site.metadata['receiver_call_site_id'])
+            call.metadata['receiver_call_site_id'] = source_id
+            call.metadata['enumerator_factory_reader'] = true
+          end
+          arguments = site.metadata.fetch('enumerator_arguments')
+          call.metadata['arguments'] = enumerator_arguments(arguments, arity)
+          call.metadata['block_kind'] = 'literal'
+          if %w[first take].include?(message) && (limit = site.metadata['enumerator_limit'])
+            call.metadata['collection_iteration_limit'] = limit
+            call.metadata['empty_iteration'] = true unless limit.positive?
+          end
+          call
+        end
+
+        def delegated_enumerator_reads(graph, factory, message)
+          return [] unless RubyProtocols::DELEGATING_ENUMERATOR_READS.include?(message)
+          return [] if graph.candidate_nodes(message, domain: factory.test ? :test : :runtime).empty?
+
+          seen = Set.new
+          callbacks = []
+          pending = [factory.metadata.fetch('receiver_call_site_id')]
+          while (id = pending.pop)
+            next unless seen.add?(id)
+
+            source = graph.unique_call_site(id)
+            next unless source
+            next if message == 'size' && source.metadata['enumerator_methods']
+
+            parent_id = source.metadata['receiver_call_site_id']
+            pending << parent_id if parent_id
+            callbacks << [source, :same_receiver, parent_id]
+            next unless source.message == 'chain' && source.metadata['collection_argument_sizes']
+
+            offset = source.metadata['dynamic_dispatch'] ? 1 : 0
+            source.metadata.fetch('collection_argument_sizes').each_index do |index|
+              argument_id = source.metadata.dig('collection_argument_source_ids', index.to_s)
+              if argument_id
+                pending << argument_id
+              else
+                callbacks << [source, [:collection_argument, index + offset], nil]
+              end
+            end
+          end
+
+          callbacks.filter_map.with_index(1) do |(source, receiver, parent_id), index|
+            call = derived_protocol_site(factory, message, receiver, index: index, receiver_site: source)
+            call.metadata['receiver_call_site_id'] = parent_id if parent_id
+            call.metadata['arguments'] = { 'complete' => true, 'keywords' => [], 'positional_count' => 0 }
+            call.metadata['possible_iteration'] = true
+            call if graph.method_lookup(call).targets.any? { |target| target.name == message }
+          end
+        end
+
+        def enumerator_arguments(arguments, arity)
+          return arguments.merge('complete' => false) if arity == :unknown
+          return arguments if arity.to_i.zero?
+
+          # Extra arguments turn the original keyword hash into a positional argument.
+          count = arity + arguments.fetch('positional_count') + (arguments['keywords'].empty? ? 0 : 1)
+          arguments.merge('positional_count' => count, 'keywords' => [])
         end
 
         def enumerable_protocol?(site)

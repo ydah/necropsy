@@ -3,16 +3,12 @@
 module Necropsy
   class AstScanner
     class CollectionFlow
-      ENUMERATOR_READS = (RubyProtocols::ENUMERABLE_MESSAGES | %w[
-        each eager enum_for force next next_values peek peek_values to_enum with_index with_object
-      ]).freeze
       LAZY_TRANSFORMS = %w[
         collect collect_concat compact drop drop_while eager enum_for filter filter_map find_all flat_map
         grep grep_v map reject select take take_while to_enum uniq with_index
       ].to_set.freeze
       ITERATION_LIMITS = %w[cycle drop each_cons each_slice first max max_by min min_by take].to_set.freeze
       TABLE_CHANGES = %w[extend singleton_class define_singleton_method instance_eval instance_exec].freeze
-      PASSIVE_READS = %w[size inspect class object_id __id__ equal? frozen? nil? rewind feed respond_to?].to_set.freeze
 
       def initialize
         @sources = {}.compare_by_identity
@@ -140,10 +136,10 @@ module Necropsy
 
       def record_call(node, context, site, receiver_fact)
         if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
-           !PASSIVE_READS.include?(site&.message)
+           !RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
           (@possible_reads ||= []) << (receiver_fact || node.receiver)
         end
-        if site && (ENUMERATOR_READS.include?(site.message) || site.metadata['enumerator_alias'])
+        if site && (RubyProtocols::ENUMERATOR_READS.include?(site.message) || site.metadata['enumerator_alias'])
           possible = possible_instances(receiver_fact)
           site.metadata['possible_collection_receiver'] = possible if possible
           if site.metadata['core_container'] && %w[chain lazy zip].include?(site.message)
@@ -152,7 +148,7 @@ module Necropsy
           end
           record_enumerator(node, context, site, receiver_fact)
         elsif (key = source_key(node.receiver, receiver_fact))
-          if PASSIVE_READS.include?(site&.message)
+          if RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
             @reads << [key, site, captured_read?(node.receiver)]
           else
             @open[key] = true if TABLE_CHANGES.include?(site&.message)
@@ -173,18 +169,18 @@ module Necropsy
             source.metadata['enumerator_consumption_unknown'] = true if @incomplete[flow]
           end
         end
-        @reads.each do |fact, reader, captured|
+        reads = @reads.filter_map do |fact, reader, captured|
           source, = @sources[fact]
           next unless source || @joins&.key?(fact)
 
           uncertain = !source || captured || @open[fact] || @escaped[fact]
           reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
-          reader.metadata['empty_iteration'] = true if PASSIVE_READS.include?(reader.message)
-          forward_reader_arguments(source, reader) if source&.metadata&.key?('enumerator_arguments')
+          reader.metadata['empty_iteration'] = true if RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(reader.message)
           next if reader.metadata['empty_iteration'] || RubyProtocols.deferred_enumerator?(reader)
 
-          mark_chain(fact, 'enumerator_consumed', uncertain: uncertain)
+          [fact, uncertain]
         end
+        reads.each { |fact, uncertain| mark_chain(fact, 'enumerator_consumed', uncertain: uncertain) }
         @argument_reads.each do |key, site, index|
           source, = @sources[key]
           next unless source && source.caller_id == site.caller_id
@@ -206,21 +202,6 @@ module Necropsy
         return fact || node if fact&.kind == :container || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
 
         source_key(node, fact)
-      end
-
-      def forward_reader_arguments(source, reader)
-        return unless %w[each each_entry entries reverse_each to_a to_h].include?(reader.message)
-
-        extra = reader.metadata['arguments']
-        return unless extra && (!extra['complete'] || extra['positional_count'].positive? || extra['keywords'].any?)
-
-        original = source.metadata.fetch('enumerator_arguments')
-        # Enumerator#each appends arguments and passes both keyword hashes as positional arguments.
-        count = [original, extra].sum { |args| args['positional_count'] + (args['keywords'].empty? ? 0 : 1) }
-        forwarded = { 'complete' => original['complete'] && extra['complete'], 'positional_count' => count, 'keywords' => [] }
-        previous = source.metadata['enumerator_reader_arguments']
-        forwarded['complete'] = false if previous && previous != forwarded
-        source.metadata['enumerator_reader_arguments'] = forwarded
       end
 
       def source_key(node, fact)
@@ -344,7 +325,8 @@ module Necropsy
           source, key = @sources[key]
           break if !source || source.metadata[flag] || source.metadata['empty_iteration']
 
-          if source.metadata.key?('collection_argument_sizes')
+          factory = source.metadata['enumerator_methods']
+          if source.metadata.key?('collection_argument_sizes') || (factory && (uncertain || source.metadata['receiver_call_site_id']))
             source.metadata[uncertain ? 'enumerator_escaped' : flag] = true
             break
           end

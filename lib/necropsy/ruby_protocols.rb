@@ -6,6 +6,9 @@ module Necropsy
     CONTAINER_OWNERS = { 'array' => 'Array', 'hash' => 'Hash' }.freeze
     CONVERSION_TYPES = { 'to_a' => 'Array', 'to_ary' => 'Array', 'to_hash' => 'Hash', 'to_proc' => 'Proc' }.freeze
     ENUMERATOR_FACTORIES = %w[enum_for to_enum].freeze
+    PASSIVE_ENUMERATOR_READS = %w[size inspect class object_id __id__ equal? frozen? nil? rewind feed respond_to?].to_set.freeze
+    DELEGATING_ENUMERATOR_READS = %w[size inspect rewind].to_set.freeze
+    FORWARDING_ENUMERATOR_READS = %w[each each_entry entries reverse_each to_a to_h].to_set.freeze
     ALWAYS_DEFERRED = %w[chain chunk chunk_while lazy slice_after slice_before slice_when].to_set.freeze
     ENUMERABLE_MESSAGES = (ALWAYS_DEFERRED | %w[
       all? any? collect collect_concat compact count cycle detect drop drop_while each_cons each_entry
@@ -13,6 +16,9 @@ module Necropsy
       first flat_map grep grep_v group_by include? inject map max max_by member? min min_by minmax
       minmax_by none? one? partition reduce reject reverse_each select sort sort_by sum take
       take_while tally to_a to_h to_set uniq zip
+    ]).freeze
+    ENUMERATOR_READS = (ENUMERABLE_MESSAGES | %w[
+      each eager enum_for force next next_values peek peek_values to_enum with_index with_object
     ]).freeze
     COMPARABLE_MESSAGES = %w[< <= == > >= between? clamp].to_set.freeze
     DEFERRED_ENUMERATORS = %w[

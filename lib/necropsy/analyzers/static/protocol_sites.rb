@@ -30,6 +30,7 @@ module Necropsy
         def activation_site(site, state, arity = nil)
           metadata = site.metadata.merge('enumerator_consumed' => state == :consumed, "enumerator_#{state}" => true)
           metadata['chain_arity'] = arity if site.message == 'chain' && arity && arity != 0
+          metadata['enumerator_reader_arity'] = arity if site.metadata['enumerator_methods'] && arity && arity != 0
           site.with(metadata: metadata)
         end
 
@@ -41,11 +42,12 @@ module Necropsy
           end
         end
 
-        def derived_protocol_site(site, message, receiver, index: 0)
-          receiver_kind, receiver_name, receiver_metadata = protocol_receiver(site, receiver)
+        def derived_protocol_site(site, message, receiver, index: 0, receiver_site: site)
+          receiver_kind, receiver_name, receiver_metadata = protocol_receiver(receiver_site, receiver)
           receiver_label = protocol_receiver_label(receiver)
           discriminator = "#{receiver_label}:#{index}" if index.positive?
-          discriminator = "#{receiver_label}:#{index}:#{site.metadata['chain_arity']}" if site.metadata['chain_arity']
+          arity = site.metadata['chain_arity'] || site.metadata['enumerator_reader_arity']
+          discriminator = "#{receiver_label}:#{index}:#{arity}" if arity
           CallSite.new(
             call_site_id: CallSiteIdentity.derived_id(
               parent_call_site_id: site.call_site_id,

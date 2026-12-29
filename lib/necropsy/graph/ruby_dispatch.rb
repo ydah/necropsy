@@ -793,6 +793,11 @@ module Necropsy
       end
 
       def enumerator_method_lookup(site, owner)
+        if owner == 'Enumerator::Chain' && site.metadata['enumerator_factory_reader']
+          wrapped = enumerator_method_lookup(site, 'Enumerator')
+          return wrapped if wrapped.targets.any? || %w[next next_values peek peek_values feed].include?(site.message)
+        end
+
         entries = cached_lookup_chain(owner)
         undefined = owner == 'Enumerator::Chain' && %w[next next_values peek peek_values feed].include?(site.message)
         if undefined || (owner == 'Enumerator::Chain' && %w[each rewind size inspect].include?(site.message))

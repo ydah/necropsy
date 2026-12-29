@@ -72,6 +72,8 @@ module Necropsy
         values = @collection_flow.expanded_arguments(node, context)
         metadata['enumerator_methods'] = enumerator_methods(values[offset], context)
         metadata['enumerator_arguments'] = call_arguments(node, values: values, offset: offset + 1)
+        count = values[offset + 1]
+        metadata['enumerator_limit'] = count.value if count.is_a?(Prism::IntegerNode) && metadata['enumerator_methods'].intersect?(%w[first take])
       end
       site = scanned_call_site(
         source_node: node,

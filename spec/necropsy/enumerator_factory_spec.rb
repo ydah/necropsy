@@ -52,7 +52,11 @@ RSpec.describe 'Enumerator factories' do
     'Bag.new.to_enum(:lookup, key: 7).next' => 'Bag#lookup',
     'Bag.new.enum_for(:hidden).first' => 'Bag#hidden',
     'Bag.enum_for(:rows).first' => 'Bag.rows',
-    'Bag.new.to_enum(:rows).to_enum.first' => 'Bag#rows'
+    'Bag.new.to_enum(:rows).to_enum.first' => 'Bag#rows',
+    'Bag.new.map.to_enum(:map).first' => 'Bag#each',
+    'Bag.new.map.to_enum(:next).first' => 'Bag#each',
+    '[].chain(Bag.new).to_enum.first' => 'Bag#each',
+    '[:ready].chain(Bag.new).enum_for(:each).first(2)' => 'Bag#each'
   }.each do |expression, target|
     it "dispatches #{expression} on the original receiver" do
       report = analyze(expression)
@@ -83,6 +87,122 @@ RSpec.describe 'Enumerator factories' do
       [1].lazy.zip(Bag.new.to_enum)
     RUBY
     expect(candidates(report)).to include('Bag#each', 'Bag#rows')
+  end
+
+  [
+    'Bag.new.map.to_enum(:size).first',
+    'Bag.new.map.to_enum(:inspect).first',
+    'Bag.new.map.to_enum(:rewind).first',
+    'Bag.new.map.to_enum(:class).first',
+    'Bag.new.map.to_enum(:to_enum).first',
+    'Bag.new.to_enum(:first, 0).first',
+    'Bag.new.map.enum_for(:first, 0).first',
+    '[].chain(Bag.new).to_enum(:take, 0).first',
+    '[:ready].chain(Bag.new).to_enum(:first, 1).first',
+    '[:ready].chain(Bag.new).send(:enum_for, :take, 1).first',
+    '[:ready].chain(Bag.new).to_enum.first',
+    '[:ready].chain(Bag.new).enum_for(:each).lazy.take(1).force'
+  ].each do |expression|
+    it "leaves the underlying iterator unconsumed for #{expression}" do
+      report = analyze(expression)
+
+      expect(runtime_methods(report)).to be_empty
+      expect(candidates(report)).to include('Bag#each')
+    end
+  end
+
+  it 'uses the stored count when the selected method reads more than the outer consumer' do
+    report = analyze('[:ready].chain(Bag.new).to_enum(:take, 2).first')
+    expect(runtime_methods(report)).to include('Bag#each')
+  end
+
+  it 'allows an overridden selector to read its receiver despite a stored zero count' do
+    report = analyze(<<~RUBY)
+      class Enumerator
+        def take(*) = to_a
+      end
+      Bag.new.map.to_enum(:take, 0).first
+    RUBY
+    expect(runtime_methods(report)).to include('Enumerator#take')
+    expect(candidates(report)).not_to include('Bag#each')
+  end
+
+  it 'resolves an overridden passive reader that can iterate' do
+    report = analyze(<<~RUBY)
+      class Enumerator
+        def size = to_a.length
+      end
+      Bag.new.map.to_enum(:size).first
+    RUBY
+
+    expect(runtime_methods(report)).to include('Enumerator#size')
+    expect(candidates(report)).not_to include('Bag#each')
+    expect(candidates(report)).to include('Unrelated#each')
+  end
+
+  %w[size inspect rewind].each do |selector|
+    it "protects an overridden input #{selector} that a native reader may call" do
+      report = analyze(<<~RUBY)
+        class Bag
+          def #{selector}; each {}; nil; end
+        end
+        Bag.new.map.to_enum(:#{selector}).first
+      RUBY
+
+      expect(candidates(report)).not_to include('Bag#each', "Bag##{selector}")
+      expect(candidates(report)).to include('Unrelated#each')
+    end
+  end
+
+  it 'leaves the selected reader unused when a replaced terminal reader does not iterate' do
+    report = analyze(<<~RUBY)
+      class Enumerator
+        def first = :ready
+        def size = to_a.length
+      end
+      Bag.new.map.to_enum(:size).first
+    RUBY
+
+    expect(runtime_methods(report)).to contain_exactly('Enumerator#first')
+    expect(candidates(report)).to include('Bag#each', 'Enumerator#size')
+  end
+
+  it 'preserves a selected reader replaced by a test mixin' do
+    test = <<~RUBY
+      module SizeOverride
+        def size = to_a.length
+      end
+      Enumerator.prepend SizeOverride
+      App.run
+    RUBY
+    report = analyze(<<~RUBY, test: test)
+      class App
+        def self.run = Bag.new.map.to_enum(:size).first
+      end
+      App.run
+    RUBY
+
+    expect(runtime_methods(report)).to contain_exactly('App.run')
+    expect(candidates(report)).not_to include('Bag#each')
+    expect(candidates(report)).to include('Unrelated#each')
+  end
+
+  it 'does not follow an absent size callback through an explicit factory' do
+    report = analyze(<<~RUBY)
+      class Bag
+        def size; each {}; 1; end
+      end
+      Bag.new.map.to_enum.to_enum(:size).first
+    RUBY
+
+    expect(candidates(report)).to include('Bag#size', 'Bag#each')
+  end
+
+  it 'keeps an escaped nested iterator when its receiver can still be consumed' do
+    report = analyze('def self.build = Bag.new.map.to_enum; build.first')
+
+    expect(candidates(report)).not_to include('Bag#each')
+    expect(candidates(report)).to include('Unrelated#each')
   end
 
   it 'keeps built-in factory reads separate from unrelated user methods' do
@@ -202,6 +322,46 @@ RSpec.describe 'Enumerator factories' do
     expect(runtime_methods(report)).to contain_exactly('Bag#pair')
     site = report.graph.call_sites.find { |call| call.message == 'pair' }
     expect(site.metadata.dig('arguments', 'positional_count')).to eq(2)
+  end
+
+  [
+    'it.each {}; it.each(1) {} rescue nil',
+    'begin; it.each(1) {}; rescue ArgumentError; end; it.each {}',
+    'it.each(1); it.first',
+    'it.first; it.each(1) {} rescue nil'
+  ].each do |readers|
+    it "preserves the valid zero-argument read in #{readers}" do
+      report = analyze("it = Bag.new.to_enum; #{readers}")
+
+      expect(runtime_methods(report)).to include('Bag#each')
+      expect(candidates(report)).to include('Unrelated#each')
+    end
+  end
+
+  it 'checks each reader shape when every call has an incompatible arity' do
+    report = analyze(<<~RUBY)
+      class Bag
+        def pair(a, b) = yield(a, b)
+      end
+      it = Bag.new.to_enum(:pair)
+      begin; it.each {}; rescue ArgumentError; end
+      it.each(1) {} rescue nil
+    RUBY
+
+    sites = report.graph.call_sites.select { |site| site.message == 'pair' }
+    expect(sites.map { |site| site.metadata.dig('arguments', 'positional_count') }).to contain_exactly(0, 1)
+    expect(runtime_methods(report)).not_to include('Bag#pair')
+  end
+
+  it 'forwards arguments through a nested factory reader' do
+    report = analyze(<<~RUBY)
+      class Bag
+        def pair(a, b) = yield(a, b)
+      end
+      Bag.new.enum_for(:pair, 1).to_enum.each(2) {}
+    RUBY
+
+    expect(runtime_methods(report)).to contain_exactly('Bag#pair')
   end
 
   it 'passes keyword hashes positionally when the reader adds arguments' do
