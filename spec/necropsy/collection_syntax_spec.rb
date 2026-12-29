@@ -84,12 +84,60 @@ RSpec.describe 'implicit iteration and conversion in Ruby syntax' do
     expect(report.findings.first).to be_actionable
   end
 
-  ['[*Bag.new]', 'x, y = Bag.new', '{ **Bag.new }'].each do |expression|
+  ['[].map(&Bag.new)', 'input = Bag.new; copy = input; [1].map(&copy)',
+   'class Parent; def run = 1; end; class Child < Parent; def run = super(&Bag.new); end; Child.new.run'].each do |expression|
+    it "converts the block argument at the call site in #{expression}" do
+      report = analyze(expression, definitions: <<~RUBY)
+        class Bag
+          def respond_to?(*) = false
+          private def to_proc = callback
+          private def callback = ->(item) { item }
+        end
+        class Other; def to_proc = nil; end
+      RUBY
+      expect(runtime_methods(report)).to include('Bag#to_proc', 'Bag#callback')
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag#respond_to?', 'Other#to_proc')
+    end
+  end
+
+  it 'invokes a singleton to_proc through a local alias' do
+    report = analyze('converter = Bag; [1].map(&converter)', definitions: 'class Bag; def self.to_proc = ->(item) { item }; end')
+    expect(runtime_methods(report)).to contain_exactly('Bag.to_proc')
+  end
+
+  it 'skips argument evaluation when safe navigation has a nil receiver' do
+    report = analyze('receiver = nil; receiver&.use(Bag.read, &Bag.new)', definitions: <<~RUBY)
+      class Bag
+        def self.read = 1
+        def initialize = nil
+        def to_proc = ->(item) { item }
+      end
+    RUBY
+    expect(runtime_methods(report)).to be_empty
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag.read', 'Bag#initialize', 'Bag#to_proc')
+  end
+
+  it 'bypasses conversion for an existing Proc or nil' do
+    report = analyze('block = Bag.new { |item| item }; [1].map(&block); [].map(&nil)', definitions: <<~RUBY)
+      class Bag < Proc
+        def to_proc = self
+      end
+    RUBY
+    expect(report.findings.first).to be_actionable
+  end
+
+  it 'keeps a block conversion in the test domain' do
+    report = analyze('[1].map(&Bag.new)', definitions: 'class Bag; def to_proc = ->(item) { item }; end', test: true)
+    expect(runtime_methods(report)).to be_empty
+    expect(report.findings.first.classification).to eq(:test_only_reachable)
+  end
+
+  ['[*Bag.new]', 'x, y = Bag.new', '{ **Bag.new }', '[1].map(&Bag.new)'].each do |expression|
     it "checks custom availability hooks before converting #{expression}" do
       report = analyze(expression, definitions: <<~RUBY)
         class Bag
           def respond_to_missing?(name, include_private) = true
-          def method_missing(name, *) = name == :to_hash ? {} : [1]
+          def method_missing(name, *) = { to_hash: {}, to_proc: ->(item) { item } }.fetch(name, [1])
         end
       RUBY
       expect(runtime_methods(report)).to include('Bag#respond_to_missing?', 'Bag#method_missing')

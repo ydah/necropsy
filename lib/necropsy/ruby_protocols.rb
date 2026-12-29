@@ -4,7 +4,7 @@ module Necropsy
   module RubyProtocols
     CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
     CONTAINER_OWNERS = { 'array' => 'Array', 'hash' => 'Hash' }.freeze
-    CONVERSION_TYPES = { 'to_a' => 'Array', 'to_ary' => 'Array', 'to_hash' => 'Hash' }.freeze
+    CONVERSION_TYPES = { 'to_a' => 'Array', 'to_ary' => 'Array', 'to_hash' => 'Hash', 'to_proc' => 'Proc' }.freeze
     ENUMERATOR_FACTORIES = %w[enum_for to_enum].freeze
     ALWAYS_DEFERRED = %w[chain chunk chunk_while lazy slice_after slice_before slice_when].to_set.freeze
     ENUMERABLE_MESSAGES = (ALWAYS_DEFERRED | %w[

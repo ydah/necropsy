@@ -79,6 +79,9 @@ module Necropsy
       when Prism::AssocSplatNode
         record_syntax_call(node.value, context, 'to_hash', 'keyword_splat')
         visit_children(node, context)
+      when Prism::BlockArgumentNode
+        record_syntax_call(node.expression, context, 'to_proc', 'block_argument')
+        visit_children(node, context)
       when Prism::MultiWriteNode
         @collection_flow.possible_read(node.value, context)
         record_syntax_call(node.value, context, 'to_ary', 'multiple_assignment')
@@ -457,6 +460,11 @@ module Necropsy
     end
 
     def visit_call(node, context)
+      if node.safe_navigation?
+        fact = context.flow_result&.fact_for(node.receiver)
+        return visit(node.receiver, context) if node.receiver.is_a?(Prism::NilNode) || (fact&.kind == :nil && fact.exact)
+      end
+
       handlers = %i[
         handle_unsupported_semantics handle_visibility handle_module_function handle_eval
         handle_define_singleton_method handle_define_method handle_attr_macro handle_delegate

@@ -183,7 +183,7 @@ module Necropsy
 
         def conversion_hooks(graph, site)
           lookup = graph.method_lookup(site)
-          names = ['respond_to?']
+          names = site.message == 'to_proc' ? [] : ['respond_to?']
           unless %w[core_protocol core_enumerator].include?(lookup.reason) || lookup.targets.any? { |target| target.name == site.message }
             names << 'respond_to_missing?'
           end

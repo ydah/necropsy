@@ -261,11 +261,16 @@ module Necropsy
       lambda = invoked_lambda(node)
       receiver_fact = evaluate(node.receiver) if node.receiver && !lambda
       return receiver_fact if transfer?(receiver_fact)
+      return receiver_fact if node.safe_navigation? && receiver_fact&.kind == :nil && receiver_fact.exact
 
       arguments = Array(node.arguments&.arguments)
       arguments.each do |argument|
         argument_fact = evaluate(argument)
         return argument_fact if transfer?(argument_fact)
+      end
+      if node.block.is_a?(Prism::BlockArgumentNode) && node.block.expression
+        block_fact = evaluate(node.block.expression)
+        return block_fact if transfer?(block_fact)
       end
       if lambda
         invalidate_block_effects(lambda, nil, arguments)
