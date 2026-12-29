@@ -193,4 +193,23 @@ RSpec.describe 'case equality dispatch' do
 
     expect(runtime_methods(report)).to contain_exactly('Pattern#!=', 'Pattern#===')
   end
+
+  %w[== != ===].each do |operator|
+    it "keeps #{operator} candidates when the receiver has dynamic ancestors" do
+      report = analyze('bin/main.rb' => <<~RUBY)
+        module Operation
+          def #{operator}(value) = active
+          def active = true
+        end
+        class Host
+          extension = Operation
+          include extension
+          def run = self #{operator} 1
+        end
+        Host.new.run
+      RUBY
+
+      expect(runtime_methods(report)).to include("Operation##{operator}", 'Operation#active')
+    end
+  end
 end

@@ -883,7 +883,8 @@ module Necropsy
           targets.any?
         end
         unless target_index
-          if %w[== != ===].include?(site.message) && entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
+          if %w[== != ===].include?(site.message) && !dynamic_ancestry_uncertain?(site) &&
+             entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
             return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_equality')
           end
 
