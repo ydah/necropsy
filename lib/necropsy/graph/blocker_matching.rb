@@ -38,7 +38,34 @@ module Necropsy
       end
     end
 
+    # Sites with the same target scope can exclude different known definitions.
+    def blocker_scope_key(blocker)
+      metadata = blocker.metadata
+      [
+        blocker.kind, blocker.scope_kind, blocker.scope_value, blocker_scope_match(blocker), blocker.message,
+        metadata['receiver_kind'] || metadata[:receiver_kind], metadata['caller_kind'] || metadata[:caller_kind],
+        metadata['original_message'] || metadata[:original_message], respond_to_include_private(metadata),
+        metadata.values_at('unbound_reference', 'semantic_operation', 'method_table_self', 'visibilities', 'inherit', 'owner_scope')
+      ]
+    end
+
+    def methods_in_blocker_scope(blocker)
+      blocker_method_candidates(blocker).select { |node| node.method? && blocker_scope_matches_node?(blocker, node) }
+    end
+
     private
+
+    def blocker_method_candidates(blocker)
+      return method_nodes if blocker_scope_match(blocker) == :glob
+
+      case blocker.scope_kind.to_sym
+      when :definition then exact_scope_values(blocker).filter_map { |id| nodes.exact(id) }
+      when :symbol then exact_scope_values(blocker).flat_map { |id| definitions_for(id) }
+      when :message then exact_scope_values(blocker).flat_map { |message| nodes_by_name.fetch(message, []) }
+      else
+        blocker.message ? nodes_by_name.fetch(blocker.message.to_s, []) : method_nodes
+      end
+    end
 
     def initialize_blocker_indexes
       @blocker_keys = Set.new
@@ -249,7 +276,10 @@ module Necropsy
     end
 
     def blocker_matches_node?(blocker, node)
-      return false if blocker_known_targets(blocker).include?(node.graph_id)
+      !blocker_known_targets(blocker).include?(node.graph_id) && blocker_scope_matches_node?(blocker, node)
+    end
+
+    def blocker_scope_matches_node?(blocker, node)
       return false unless blocker_message_matches?(blocker, node)
       return false unless blocker_visibility_matches?(blocker, node)
       return blocker_glob_scope_matches_node?(blocker, node) if blocker_scope_match(blocker) == :glob

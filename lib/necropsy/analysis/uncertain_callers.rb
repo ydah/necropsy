@@ -9,28 +9,37 @@ module Necropsy
       end
 
       def call
-        active = graph.blockers.each_with_object({}.compare_by_identity) do |blocker, selected|
-          selected[blocker] = true if reachable_dispatch?(blocker)
+        dispatches = graph.blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
+        return unless dispatches.each_key.any? { |caller_id| reachable?(caller_id) }
+
+        production = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
+        seeds = dispatches.filter_map { |caller_id, blockers| blockers if production.key?(caller_id) }.flatten(1)
+        queue = []
+        origins = {}
+        pending = {}
+        enqueue_target = lambda do |node, blocker|
+          callee_id = node.graph_id
+          next if node.test || origins.key?(callee_id) || production.key?(callee_id)
+
+          origins[callee_id] = [node, blocker]
+          queue << callee_id
         end
-        return if active.empty?
+        activate_targets(seeds, pending, &enqueue_target)
 
-        exclude_presence_only_callers(active)
-        return if active.empty?
-
-        origins = target_origins(active)
-        queue = origins.keys
         head = 0
         while head < queue.length
           caller_id = queue.fetch(head)
           head += 1
+          activate_targets(dispatches[caller_id], pending, &enqueue_target) if dispatches.key?(caller_id)
+
           origin = origins.fetch(caller_id)
           graph.edges_from(caller_id).each do |callee_id, evidence|
-            next if origins.key?(callee_id) || reachable?(callee_id)
+            next if origins.key?(callee_id) || production.key?(callee_id)
             next if graph.nodes.exact(callee_id).test || !invocation_edge?(evidence)
 
             origins[callee_id] = origin
             queue << callee_id
-            add_blocker(callee_id, caller_id, *origin)
+            add_blocker(callee_id, caller_id, *origin) unless reachable?(callee_id)
           end
         end
       end
@@ -39,31 +48,33 @@ module Necropsy
 
       attr_reader :graph, :reachability
 
-      def target_origins(active)
-        graph.method_nodes.each_with_object({}) do |node, origins|
-          next if node.test || reachable?(node.graph_id)
+      def activate_targets(blockers, pending)
+        with_site, without_site = blockers.partition { |blocker| blocker.metadata.key?('call_site_id') }
+        (with_site + without_site).each do |blocker|
+          key = graph.blocker_scope_key(blocker)
+          candidates = pending[key] ||= graph.methods_in_blocker_scope(blocker)
+          next if candidates.empty?
 
-          matching = graph.matching_blockers(node).select { |blocker| active.key?(blocker) }
-          blocker = matching.find { |candidate| candidate.metadata.key?('call_site_id') } || matching.first
-          origins[node.graph_id] = [node, blocker] if blocker
+          metadata = blocker.metadata
+          known = Array(metadata['known_target_definition_ids'] || metadata[:known_target_definition_ids]).to_set(&:to_s)
+          # Later dispatches sharing this scope only need to check the known targets skipped so far.
+          pending[key] = candidates.select do |node|
+            next true if known.include?(node.graph_id)
+
+            yield node, blocker
+            false
+          end
         end
       end
 
-      def reachable_dispatch?(blocker)
+      def unresolved_invocation?(blocker)
         return false unless %i[dynamic_dispatch partial_dispatch unknown_dispatch].include?(blocker.kind) && blocker.caller_domain == :runtime
 
         metadata = blocker.metadata
         original_message = metadata['original_message'] || metadata[:original_message]
-        return false if original_message == 'respond_to?' && (blocker.message != 'respond_to?' || metadata.key?('include_private'))
+        return true unless original_message == 'respond_to?'
 
-        reachable?(dispatch_caller(blocker))
-      end
-
-      def exclude_presence_only_callers(active)
-        return unless graph.call_sites.any? { |site| reachable?(site.caller_id) && presence_reference?(site.metadata) }
-
-        paths = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
-        active.delete_if { |blocker, _| !paths.key?(dispatch_caller(blocker)) }
+        blocker.message == 'respond_to?' && !metadata.key?('include_private') && !metadata.key?(:include_private)
       end
 
       def dispatch_caller(blocker)
@@ -75,7 +86,7 @@ module Necropsy
       end
 
       def invocation_edge?(evidence)
-        evidence.any? { |record| !presence_reference?(record.metadata['metadata']) }
+        evidence.any? { |record| record.grade != :observed && !presence_reference?(record.metadata['metadata']) }
       end
 
       def presence_reference?(metadata)

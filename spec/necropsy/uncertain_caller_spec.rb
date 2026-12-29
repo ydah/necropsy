@@ -77,6 +77,45 @@ RSpec.describe 'uncertain caller protection' do
     expect(Necropsy::Bench::FindingFacts.unknown?(findings(report).fetch('Job#setup'))).to be(true)
   end
 
+  it 'follows nested unresolved calls through a cycle with the immediate dispatch provenance' do
+    source = <<~RUBY
+      class Worker
+        def call(job); forward(job); end
+        private def forward(job); job.execute(self); end
+      end
+
+      class Task
+        def execute(worker)
+          worker.call(self)
+          prepare
+        end
+
+        private def prepare; end
+        private def spare; end
+      end
+
+      class OtherTask
+        def execute(worker); end
+      end
+    RUBY
+    report = analyze({ 'lib/worker.rb' => source, 'lib/caller.rb' => dispatch }, entry_points: { extra: ['Caller.run'] })
+    graph = report.graph
+    caller = graph.nodes.fetch('Worker#forward')
+    target = graph.nodes.fetch('Task#execute')
+    site = graph.call_sites.find { |call| call.caller_id == caller.graph_id && call.message == 'execute' }
+    results = findings(report)
+
+    expect(results.fetch('Task#prepare')).to have_attributes(classification: :blocked, actionability: :diagnostic)
+    provenance = include(
+      'call_site_id' => site.call_site_id, 'caller_id' => caller.graph_id,
+      'target_definition_id' => target.graph_id, 'via_definition_id' => target.graph_id
+    )
+    expect(results.fetch('Task#prepare').blockers).to contain_exactly(have_attributes(kind: :uncertain_caller, metadata: provenance))
+    expect(results.fetch('Task#spare')).to have_attributes(classification: :unreachable)
+    expect(graph.edges_from(caller.graph_id)).not_to have_key(target.graph_id)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
   it 'does not propagate uncertainty from dead callers or runtime method-presence or visibility checks' do
     presence = <<~RUBY
       class Caller
@@ -128,6 +167,23 @@ RSpec.describe 'uncertain caller protection' do
     expect(report.reachability.test_paths).to have_key(caller_id)
     expect(report.reachability.runtime_paths).not_to have_key(caller_id)
     expect(findings(report).fetch('Job#perform')).to have_attributes(classification: :test_only_reachable, blockers: [])
+  end
+
+  it 'does not treat an observed-only path to a caller as a production invocation' do
+    coverage = <<~YAML
+      edges:
+        - caller_id: Caller.start
+          callee_id: Caller.run
+    YAML
+    report = analyze(
+      { 'lib/caller.rb' => "#{dispatch}\nclass Caller; def self.start; end; end", 'coverage.yml' => coverage },
+      entry_points: { extra: ['Caller.start'] },
+      analyzers: { dynamic: { coverage: { source: 'coverage.yml' } } }
+    )
+    caller_id = report.graph.nodes.fetch('Caller.run').graph_id
+
+    expect(report.reachability.runtime_paths).to have_key(caller_id)
+    expect(findings(report).fetch('Job#perform')).to have_attributes(classification: :unreachable, blockers: [])
   end
 
   it 'keeps independently reachable helpers out of the diagnostics' do
