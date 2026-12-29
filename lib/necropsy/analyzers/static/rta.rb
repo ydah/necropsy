@@ -222,7 +222,7 @@ module Necropsy
         def enumerable_protocol?(site)
           return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
-          site.metadata['enumerator_consumed'] || !RubyProtocols.deferred_enumerator?(site)
+          site.metadata['enumerator_consumed'] || site.metadata['enumerator_consumption_unknown'] || !RubyProtocols.deferred_enumerator?(site)
         end
 
         def comparison_protocol?(site)

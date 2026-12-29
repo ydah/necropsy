@@ -63,12 +63,26 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
-      if RubyProtocols.deferred_enumerator?(site) && !message_override
-        result = context.flow_result&.fact_for(node)
-        (@enumerator_sources ||= {}.compare_by_identity)[result] = [site, receiver_fact] if result&.origin == 'call_result'
-      end
-      (@enumerator_reads ||= []) << [receiver_fact, site] if receiver_fact&.origin == 'call_result' && enumerator_reader?(site, node)
+      record_enumerator(node, context.flow_result, site, receiver_fact) if ENUMERATOR_READS.include?(message)
       site
+    end
+
+    def record_enumerator(node, flow, site, receiver_fact)
+      receiver = receiver_fact&.origin == 'call_result' ? receiver_fact : node.receiver
+      deferred = RubyProtocols.deferred_enumerator?(site)
+      if deferred && !site.metadata['finite_dynamic_dispatch']
+        result = flow&.fact_for(node)
+        key = result&.origin == 'call_result' ? result : node
+        bounded_flow = flow if flow&.issues&.include?('step_budget')
+        (@enumerator_sources ||= {}.compare_by_identity)[key] = [site, receiver, bounded_flow]
+      end
+      return unless enumerator_reader?(site, node)
+
+      if receiver_fact&.origin == 'call_result' || receiver.is_a?(Prism::CallNode)
+        (@enumerator_reads ||= []) << [receiver, site]
+      elsif !deferred && !receiver_fact && receiver.is_a?(Prism::LocalVariableReadNode) && flow&.issues&.include?('step_budget')
+        (@unresolved_enumerator_reads ||= {}.compare_by_identity)[flow] = true
+      end
     end
 
     def enumerator_reader?(site, node)
@@ -76,10 +90,15 @@ module Necropsy
         count = node.arguments&.arguments&.first
         return false if count.is_a?(Prism::IntegerNode) && count.value.zero?
       end
-      ENUMERATOR_READS.include?(site.message)
+      true
     end
 
     def link_enumerator_reads
+      if @unresolved_enumerator_reads
+        @enumerator_sources&.each_value do |source, _, flow|
+          source.metadata['enumerator_consumption_unknown'] = true if @unresolved_enumerator_reads[flow]
+        end
+      end
       @enumerator_reads&.each do |fact, reader|
         source, previous = @enumerator_sources&.[](fact)
         next unless source
@@ -92,7 +111,7 @@ module Necropsy
           source, previous = @enumerator_sources[previous]
         end
       end
-      @enumerator_sources = @enumerator_reads = nil
+      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = nil
     end
 
     def finite_message_names(node, context)

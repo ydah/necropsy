@@ -27,10 +27,18 @@ module Necropsy
       call_sites.each { |site| calls[site.caller_id]&.push(site) }
       module_function_sources.each do |copy_id, source_ids|
         source_ids.each do |source_id|
-          calls.fetch(source_id).each do |site|
-            call_sites << derived_call_site(
+          copies = calls.fetch(source_id).map do |site|
+            derived_call_site(
               site, derivation: :module_function, caller_id: copy_id, metadata: { 'module_function' => true }
             )
+          end
+          call_sites.concat(copies)
+          next unless copies.any? { |site| site.metadata['receiver_call_site_id'] }
+
+          ids = copies.to_h { |site| [site.metadata['derived_from_call_site_id'], site.call_site_id] }
+          copies.each do |site|
+            receiver_id = site.metadata['receiver_call_site_id']
+            site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id) if receiver_id && ids.key?(receiver_id)
           end
         end
       end

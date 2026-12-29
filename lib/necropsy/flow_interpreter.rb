@@ -573,6 +573,7 @@ module Necropsy
     def invalidate_block_effects(block, call_receiver, arguments)
       pending = [[block, 0, true]]
       captures = {}
+      captured_results = []
       writes = {}
       mutation_receivers = []
       ambiguous_mutation = false
@@ -586,6 +587,7 @@ module Necropsy
           writes[node.name] = true
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           captures[node.name] = @locals[node.name]
+          captured_results << node if captures[node.name]&.origin == 'call_result'
         end
 
         if mutating_node?(node) && node.receiver
@@ -609,6 +611,7 @@ module Necropsy
       else
         mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) }
       end
+      captured_results.each { |read| @value_facts[read] = captures[read.name] unless writes.key?(read.name) }
       writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
     end
 

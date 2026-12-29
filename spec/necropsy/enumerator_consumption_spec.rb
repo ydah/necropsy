@@ -145,6 +145,53 @@ RSpec.describe 'Enumerable result consumption' do
     expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch('Bag#each').graph_id)
   end
 
+  it 'keeps a local iterator when the value analysis runs out of steps before its reader' do
+    report = analyze("e = Bag.new;#{'e = e.map;' * 200}e.first")
+
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).not_to include('Bag#each')
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+  end
+
+  it 'links direct calls outside the value analysis budget without consuming discarded iterators' do
+    report = analyze("#{'a = 1;' * 300}Bag.new.map; Bag.new.select.first")
+
+    expect(iterations(report).map { |site| site.metadata['implicit_from'] }).to eq(['select'])
+  end
+
+  it 'follows direct and captured iterators inside blocks without matching shadowed names' do
+    report = analyze(<<~RUBY)
+      saved = Bag.new.map
+      unused = Bag.new.find_all
+      1.times { Bag.new.reject.first }
+      1.times { saved.next }
+      [[1]].each { |unused| unused.first }
+    RUBY
+
+    expect(iterations(report).map { |site| site.metadata['implicit_from'] }).to contain_exactly('map', 'reject')
+  end
+
+  it 'binds a module function reader to the producer in the same copied body' do
+    report = analyze(<<~RUBY)
+      class Other
+        def each = yield(0)
+      end
+      Other.new
+      module Tool
+        module_function
+        def run = Bag.new.map.each { |i| i }
+      end
+      Tool.run
+    RUBY
+
+    readers = report.graph.call_sites.select { |site| site.metadata['receiver_call_site_id'] }
+    expect(readers.size).to eq(2)
+    readers.each do |reader|
+      expect(report.graph.unique_call_site(reader.metadata['receiver_call_site_id']).caller_id).to eq(reader.caller_id)
+    end
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Bag#each').graph_id)
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#each').graph_id)
+  end
+
   it 'does not conflate separate producer calls or activate an overridden map' do
     report = analyze(<<~RUBY)
       class Other
