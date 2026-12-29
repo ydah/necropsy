@@ -19,8 +19,8 @@ module Necropsy
       end
 
       def entry_points
-        # A caller can mutate the live array without updating the index.
-        @entry_points_by_definition.replace({}) if @entry_points_by_definition.default
+        @entry_points_by_definition.clear
+        @entry_points_by_definition.default = nil
         @entry_points
       end
 
@@ -37,11 +37,9 @@ module Necropsy
 
         copy = dup
         memo[self] = copy
+        memo[@entry_points_by_definition] = @entry_points_by_definition.dup
         instance_variables.each do |name|
-          value = instance_variable_get(name)
-          # Candidate arrays are frozen, so a transaction only needs its own lookup table.
-          copied_value = name == :@entry_points_by_definition ? value.dup : yield(value, memo)
-          copy.instance_variable_set(name, copied_value)
+          copy.instance_variable_set(name, yield(instance_variable_get(name), memo))
         end
         copy
       end

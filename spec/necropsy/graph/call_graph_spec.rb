@@ -110,6 +110,19 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph.entry_points.map(&:node_id)).to eq(['Sample#run', 'Sample#stop'])
   end
 
+  it 'observes external edits even when the entry point list was exposed empty' do
+    graph = graph_with(nodes: [node('Sample#run'), node('Sample#stop')])
+    entries = graph.entry_points
+    graph.add_entry_point('Sample#run', :main_script)
+    entries.clear
+    graph.add_entry_point('Sample#run', :main_script)
+    entries << Necropsy::Root.new('Sample#stop', :main_script)
+    graph.apply_result(analyzer_result)
+    graph.add_entry_point('Sample#stop', :main_script)
+
+    expect(graph.entry_points.map(&:node_id)).to eq(['Sample#run', 'Sample#stop'])
+  end
+
   it 'applies analyzer results only for known graph nodes' do
     caller = node('Sample#caller', name: 'caller')
     callee = node('Sample#callee', name: 'callee')
