@@ -7,6 +7,14 @@ module Necropsy
     DEFAULT_MAX_STEPS = 512
     MAX_ATOMS = 8
     REFLECTIVE_CALLS = %i[method public_method instance_method public_instance_method].freeze
+    SEND_CALLS = %i[send public_send __send__].freeze
+    MUTATING_CALLS = %i[
+      []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
+      delete_if fill force_encoding insert keep_if pop prepend push rehash replace setbyte shift store unshift update
+    ].freeze
+    MUTATING_INDEX_NODES = %i[index_and_write_node index_operator_write_node index_or_write_node index_target_node].freeze
+    BLOCK_SCOPE_BOUNDARIES = %i[class_node def_node lambda_node module_node singleton_class_node].freeze
+    LOCAL_WRITE = /\Alocal_variable_(?:.+_)?(?:write|target)_node\z/
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
 
@@ -22,6 +30,11 @@ module Necropsy
 
     def analyze(body)
       @locals = {}
+      @invalidated_facts = {}.compare_by_identity
+      @frozen_facts = {}.compare_by_identity
+      @fact_dependents = {}.compare_by_identity
+      @joined_facts = {}.compare_by_identity
+      @container_entries = {}.compare_by_identity
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @issues = []
@@ -74,7 +87,7 @@ module Necropsy
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
-                @locals.fetch(node.name, ValueFact.unknown(:unbound_local))
+                @locals.fetch(node.name) { ValueFact.unknown(:unbound_local) }
               when Prism::CallNode
                 evaluate_call(node)
               when Prism::ReturnNode
@@ -106,8 +119,8 @@ module Necropsy
               else
                 evaluate_unsupported(node)
               end
-      @value_facts[node] = value.fact if transfer?(value)
-      @value_facts[node] = value unless transfer?(value)
+      value = current_fact(value)
+      @value_facts[node] = transfer?(value) ? value.fact : value
       value
     end
 
@@ -206,14 +219,19 @@ module Necropsy
         argument_fact = evaluate(argument)
         return argument_fact if transfer?(argument_fact)
       end
+      receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
+      invalidate_block_effects(node.block, receiver_fact, arguments) if node.block.is_a?(Prism::BlockNode)
+      invalidate_mutable_fact(receiver_fact) if mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
 
       if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
          %i[array_node hash_node string_node symbol_node].include?(node.receiver.type)
+        @frozen_facts[receiver_fact] = true
         return receiver_fact
       end
 
+      receiver_fact = current_fact(receiver_fact)
       return transparent_wrapper(node) if transparent_wrapper?(node)
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
@@ -233,7 +251,7 @@ module Necropsy
     end
 
     def concatenate_strings(receiver_fact, argument)
-      argument_fact = @value_facts[argument]
+      argument_fact = current_fact(@value_facts[argument])
       return ValueFact.unknown(:dynamic_string_concat) unless receiver_fact.exact && argument_fact&.exact
       return ValueFact.unknown(:dynamic_string_concat) unless
         [receiver_fact.kind, argument_fact.kind].all? { |kind| %i[string_set symbol_set].include?(kind) }
@@ -249,7 +267,9 @@ module Necropsy
       return ValueFact.unknown(:invalid_encoding) unless value.valid_encoding?
 
       kind = node.is_a?(Prism::SymbolNode) ? :symbol_set : :string_set
-      ValueFact.new(kind: kind, values: [value], origin: :literal)
+      fact = ValueFact.new(kind: kind, values: [value], origin: :literal)
+      @frozen_facts[fact] = true if node.is_a?(Prism::StringNode) && node.frozen?
+      fact
     end
 
     def evaluate_interpolated(node)
@@ -307,13 +327,15 @@ module Necropsy
       end
       return ValueFact.unknown(:array_budget) if elements.length > MAX_ATOMS
 
-      ValueFact.new(kind: :container, exact: true, origin: :literal_array,
-                    summary: {
-                      'type' => 'array',
-                      'size' => elements.length,
-                      'entries' => element_facts.each_with_index.to_h { |fact, index| [index.to_s, fact.to_h] },
-                      'element_fact' => join_facts(element_facts).to_h
-                    })
+      entries = element_facts.each_with_index.to_h { |fact, index| [index.to_s, fact] }
+      container = ValueFact.new(kind: :container, exact: true, origin: :literal_array,
+                                summary: {
+                                  'type' => 'array',
+                                  'size' => elements.length,
+                                  'entries' => entries.transform_values(&:to_h),
+                                  'element_fact' => join_facts(element_facts).to_h
+                                })
+      track_container(container, entries, element_facts)
     end
 
     def evaluate_hash(node)
@@ -340,14 +362,18 @@ module Necropsy
         end
 
         kind, key_value = key
-        entries.fetch(kind)[key_value] = value.to_h
+        entries.fetch(kind)[key_value] = value
       end
-      ValueFact.new(kind: :container, exact: complete, origin: :literal_hash,
-                    summary: { 'type' => 'hash', 'size' => elements.length, 'entries' => entries })
+      summary_entries = entries.transform_values { |values| values.transform_values(&:to_h) }
+      container = ValueFact.new(kind: :container, exact: complete, origin: :literal_hash,
+                                summary: { 'type' => 'hash', 'size' => elements.length, 'entries' => summary_entries })
+      track_container(container, entries, entries.values.flat_map(&:values))
     end
 
     def evaluate_callable(node)
       previous_returns = @return_facts
+      previous_invalidations = @invalidated_facts
+      @invalidated_facts = previous_invalidations.dup
       @return_facts = []
       value, = evaluate_branch(node.body)
       value = return_fact(value)
@@ -355,6 +381,7 @@ module Necropsy
                     summary: { 'return_fact' => value.to_h })
     ensure
       @return_facts = previous_returns
+      @invalidated_facts = previous_invalidations
     end
 
     def container_lookup(receiver_fact, arguments)
@@ -368,13 +395,12 @@ module Necropsy
     end
 
     def hash_lookup(receiver_fact, arguments)
-      key_fact = @value_facts[arguments.first]
+      key_fact = current_fact(@value_facts[arguments.first])
       return ValueFact.unknown(:dynamic_container_key) unless
         key_fact&.exact && %i[symbol_set string_set].include?(key_fact.kind)
 
       kind = key_fact.kind == :symbol_set ? 'symbol' : 'string'
-      entries = receiver_fact.summary&.dig('entries', kind) || {}
-      values = key_fact.values.filter_map { |key| entries[key] }.map { |entry| ValueFact.from_h(entry) }
+      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, kind) }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
       join_facts(values)
@@ -383,14 +409,30 @@ module Necropsy
     def array_lookup(receiver_fact, arguments)
       return ValueFact.unknown(:dynamic_container_key) unless arguments.length == 1
 
-      key_fact = @value_facts[arguments.first]
+      key_fact = current_fact(@value_facts[arguments.first])
       return ValueFact.unknown(:dynamic_container_key) unless key_fact&.exact && key_fact.kind == :integer_set
 
-      entries = receiver_fact.summary&.fetch('entries', {}) || {}
-      values = key_fact.values.filter_map { |key| entries[key] }.map { |entry| ValueFact.from_h(entry) }
+      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key) }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
       join_facts(values)
+    end
+
+    def track_container(fact, entries, members)
+      @container_entries[fact] = entries
+      members.each { |member| track_fact_dependency(member, fact) }
+      fact
+    end
+
+    def container_entry(fact, key, kind = nil)
+      sources = @joined_facts.fetch(fact) { [fact] }
+      entries = sources.filter_map do |source|
+        entries = @container_entries[source] || source.summary&.fetch('entries', {}) || {}
+        entries = entries.fetch(kind, {}) if kind
+        entry = entries[key]
+        entry.is_a?(Hash) ? ValueFact.from_h(entry) : entry
+      end
+      join_facts(entries) if entries.size == sources.size
     end
 
     def callable_result(receiver_fact)
@@ -402,7 +444,7 @@ module Necropsy
 
     def reflective_callable(node, receiver_fact)
       argument = Array(node.arguments&.arguments).first
-      argument_fact = @value_facts[argument]
+      argument_fact = current_fact(@value_facts[argument])
       return ValueFact.unknown(:dynamic_reflection_name) unless
         argument_fact&.exact && %i[symbol_set string_set].include?(argument_fact.kind)
 
@@ -441,6 +483,7 @@ module Necropsy
       written_names = local_writes(node)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       evaluate_children(node)
+      invalidate_mutable_fact(@value_facts[node.receiver]) if MUTATING_INDEX_NODES.include?(node.type)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       ValueFact.unknown(node.type)
     end
@@ -457,10 +500,112 @@ module Necropsy
       names = []
       until pending.empty?
         child = pending.pop
-        names << child.name if child.type.to_s.match?(/\Alocal_variable_(?:.+_)?write_node\z/)
-        pending.concat(child.child_nodes.compact)
+        consume_step!
+        names << child.name if LOCAL_WRITE.match?(child.type)
+        pending.concat(child.compact_child_nodes)
       end
       names.uniq
+    end
+
+    def invalidate_block_effects(block, call_receiver, arguments)
+      pending = [[block, 0]]
+      captures = {}
+      writes = {}
+      mutation_receivers = []
+      ambiguous_mutation = false
+      until pending.empty?
+        node, depth = pending.pop
+        consume_step!
+        next if BLOCK_SCOPE_BOUNDARIES.include?(node.type)
+
+        depth += 1 if node.is_a?(Prism::BlockNode)
+        if LOCAL_WRITE.match?(node.type) && node.depth >= depth
+          writes[node.name] = true
+        elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
+          captures[node.name] = @locals[node.name]
+        end
+
+        if mutating_node?(node) && node.receiver
+          receiver = node.receiver
+          if receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth
+            mutation_receivers << receiver.name
+          else
+            ambiguous_mutation = true
+          end
+        end
+        node.compact_child_nodes.each { |child| pending << [child, depth] }
+      end
+
+      if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
+        # A block-local receiver can alias a captured value or a yielded argument.
+        invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
+      else
+        mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) }
+      end
+      writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
+    end
+
+    def mutating_node?(node)
+      MUTATING_INDEX_NODES.include?(node.type) ||
+        (node.is_a?(Prism::CallNode) && mutating_call?(node, node.arguments&.arguments&.first))
+    end
+
+    def mutating_call?(node, selector, selector_fact = nil)
+      name = node.name
+      if SEND_CALLS.include?(name)
+        names = selector_fact&.values if selector_fact&.exact && %i[string_set symbol_set].include?(selector_fact.kind)
+        names ||= [literal_key(selector)&.last].compact
+        return names.any? { |method| mutating_method?(method.to_sym) }
+      end
+
+      mutating_method?(name)
+    end
+
+    def mutating_method?(name)
+      MUTATING_CALLS.include?(name) || (name != :! && name.end_with?('!'))
+    end
+
+    def current_fact(fact)
+      @invalidated_facts.fetch(fact, fact)
+    end
+
+    def mutable_kind?(kind)
+      %i[container string_set].include?(kind)
+    end
+
+    def track_fact_dependency(source, dependent)
+      (@fact_dependents[source] ||= []) << dependent if mutable_kind?(source.kind)
+    end
+
+    def invalidate_mutable_fact(fact)
+      return unless fact&.exact && mutable_kind?(fact.kind)
+
+      pending = @joined_facts.fetch(fact) { [fact] }.reject { |source| @frozen_facts.key?(source) }
+      until pending.empty?
+        source = pending.pop
+        next if @invalidated_facts.key?(source)
+
+        @invalidated_facts[source] = ValueFact.unknown(:mutated_receiver)
+        pending.concat(@fact_dependents[source]) if @fact_dependents.key?(source)
+      end
+    end
+
+    def invalidate_yielded_facts(pending)
+      seen = {}.compare_by_identity
+      until pending.empty?
+        fact = pending.pop
+        next unless fact && !seen.key?(fact)
+
+        consume_step!
+        seen[fact] = true
+        invalidate_mutable_fact(fact)
+        pending.concat(@joined_facts[fact]) if @joined_facts.key?(fact)
+        entries = @container_entries[fact]
+        next unless entries
+
+        members = fact.summary['type'] == 'hash' ? entries.values.flat_map(&:values) : entries.values
+        pending.concat(members)
+      end
     end
 
     def join_transfers(branches)
@@ -488,8 +633,9 @@ module Necropsy
     end
 
     def join_facts(facts)
-      facts = Array(facts).compact
+      facts = Array(facts).compact.map { |fact| current_fact(fact) }
       return ValueFact.unknown(:empty_join) if facts.empty?
+      return facts.first if facts.all? { |fact| fact.equal?(facts.first) }
 
       kinds = facts.map(&:kind).uniq
       return join_method_tables(facts) if kinds.include?(:method_table_set) || (kinds.include?(:singleton_class) && !kinds.one?)
@@ -509,7 +655,7 @@ module Necropsy
         return ValueFact.unknown(:atom_budget)
       end
 
-      ValueFact.new(
+      fact = ValueFact.new(
         kind: kinds.first,
         values: values,
         exact: true,
@@ -517,6 +663,18 @@ module Necropsy
         origin: :branch_join,
         summary: facts.map(&:summary).compact.uniq.one? ? facts.first.summary : nil
       )
+      mutable_kind?(fact.kind) ? track_joined_fact(fact, facts) : fact
+    end
+
+    def track_joined_fact(fact, inputs)
+      sources = {}.compare_by_identity
+      inputs.each do |input|
+        @joined_facts.fetch(input) { [input] }.each { |source| sources[source] = true }
+        return ValueFact.unknown(:atom_budget) if sources.size > MAX_ATOMS
+      end
+      @joined_facts[fact] = sources.keys
+      sources.each_key { |source| track_fact_dependency(source, fact) }
+      fact
     end
 
     def join_method_tables(facts)
@@ -535,7 +693,7 @@ module Necropsy
     end
 
     def reflected_constant(receiver, arguments)
-      names = @value_facts[arguments.first]
+      names = current_fact(@value_facts[arguments.first])
       return ValueFact.unknown(:dynamic_constant) unless names&.exact && %i[symbol_set string_set].include?(names.kind)
 
       literal_flag = arguments.size == 2 && %i[true_node false_node nil_node].include?(arguments.last.type)
