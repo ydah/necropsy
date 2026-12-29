@@ -201,6 +201,83 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(findings(report)).to eq('Parent.inherited' => :unreachable)
   end
 
+  it 'uses the caller receiver of Class.new(self), including inherited factories' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Parent
+        def self.inherited(child) = register
+        def self.register = :done
+        def self.factory = Class.new(self)
+      end
+      class Child < Parent
+        def self.inherited(child) = remember
+        def self.remember = :done
+      end
+      Parent.factory
+      Child.factory
+      class Unrelated; def self.inherited(child); end; end
+    RUBY
+    graph = report.graph
+    calls = graph.call_sites.select { |site| site.message == 'inherited' }
+    expect(calls.map(&:caller_id)).to include(graph.nodes.fetch('Parent.factory').graph_id)
+    expect(findings(report)).to eq('Unrelated.inherited' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'keeps self in a factory separate from unrelated inheritance hooks' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Other; def self.inherited(child); end; end
+      class Factory; def self.build = Class.new(self); end
+      Factory.build
+    RUBY
+    expect(findings(report)).to eq('Other.inherited' => :unreachable)
+  end
+
+  it 'keeps instance extend separate from an override on the class and follows explicit super arguments' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module Feature
+        def self.extended(host) = helper
+        def self.included(host) = helper
+        def self.helper = :registered
+      end
+      class Host
+        def self.extend(mod); end
+        def install = extend(Feature)
+        def self.include(*mods) = super(Feature)
+        include
+      end
+      Host.new.install
+    RUBY
+    expect(findings(report)).to eq('Host.extend' => :unreachable)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'resolves qualified ancestry through namespace aliases for instance and singleton super calls' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module NS
+        class Parent
+          def run = :ok
+          def self.open = :ok
+        end
+        module Feature
+          def add = :ok
+        end
+      end
+      AliasNS = NS
+      class Child < AliasNS::Parent
+        include AliasNS::Feature
+        def run = super
+        def self.open = super
+        def add = super
+      end
+      Child.new.run
+      Child.new.add
+      Child.open
+    RUBY
+    expect(report.graph.class_info('Child')).to have_attributes(superclass: 'NS::Parent', includes: ['NS::Feature'])
+    expect(report.findings).to be_empty
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
   it 'dispatches inherited for Class.new and parenthesized superclasses at the caller' do
     report = analyze('bin/run.rb' => <<~RUBY)
       class Parent

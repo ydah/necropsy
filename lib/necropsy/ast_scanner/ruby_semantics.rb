@@ -145,7 +145,7 @@ module Necropsy
         return unless node.respond_to?(:superclass)
 
         if node.superclass || data[:superclass_candidates].empty?
-          data[:superclass_candidates] = superclass_candidates(node, namespace, context.lexical_nesting)
+          data[:superclass_candidates] = superclass_candidates(node, namespace, context.lexical_nesting, context.flow_result)
         end
         return unless node.superclass && data[:superclass_candidates].empty?
 
@@ -160,23 +160,33 @@ module Necropsy
         )
       end
 
-      def superclass_candidates(node, namespace, nesting)
+      def superclass_candidates(node, namespace, nesting, flow = nil)
         return implicit_superclass_candidates(namespace) unless node.superclass
 
-        name = constant_name(node.superclass)
-        name ? ancestry_candidates(name, nesting) : []
+        ancestry_candidates(node.superclass, nesting, flow)
       end
 
-      def ancestry_candidates(name, nesting)
-        candidates = constant_candidates(name, nesting)
+      def ancestry_candidates(expression, nesting, flow)
+        resolved = flow&.fact_for(expression)
+        return resolved.values.dup if resolved&.exact_class_object? && resolved.values.one? && class_data.key?(resolved.values.first)
+
+        name = constant_name(expression)
+        return [] unless name
+
+        head, suffix = name.delete_prefix('::').split('::', 2)
+        return [] unless head
+
+        candidates = constant_candidates(head, name.start_with?('::') ? [] : nesting)
         key = candidates.find { |candidate| class_data.key?(candidate) || @state.constant_facts.key?(candidate) }
         fact = @state.constant_facts[key]
-        fact&.exact_class_object? && fact.values.one? ? fact.values.dup : candidates
+        candidates = fact.values.dup if fact&.exact_class_object? && fact.values.one?
+        suffix ? candidates.map { |candidate| "#{candidate}::#{suffix}" } : candidates
       end
 
       def implicit_superclass_candidates(namespace)
         return [] if namespace == 'BasicObject'
         return ['BasicObject'] if namespace == 'Object'
+        return ['Module'] if namespace == 'Class'
 
         ['Object']
       end

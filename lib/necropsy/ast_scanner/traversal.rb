@@ -156,15 +156,17 @@ module Necropsy
     end
 
     def lifecycle_receivers(argument, context)
-      return [context.owner] if argument.is_a?(Prism::SelfNode) && context.owner && context.static_ancestry
+      if argument.is_a?(Prism::SelfNode) && context.owner
+        return [context.owner] if context.static_ancestry
+        return [:self] if context.current_kind == :singleton_method || class_data.dig(context.owner, :kind) == :module
+      end
 
       fact = context.flow_result&.fact_for(argument)
       return fact.values if fact&.exact_class_object?
 
-      name = constant_name(argument)
-      return [] unless name
+      candidates = ancestry_candidates(argument, context.lexical_nesting, context.flow_result)
+      return [] if candidates.empty?
 
-      candidates = ancestry_candidates(name, context.lexical_nesting)
       [known_constant_key(candidates) || candidates.first]
     end
 
@@ -192,19 +194,24 @@ module Necropsy
         test = location.fetch(:test)
         messages = available[[receiver, test]] ||= lifecycle_hook_names(receiver, hooks, test)
         (LIFECYCLE_HOOKS.fetch(origin) & messages).each do |message|
+          metadata = {
+            'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
+            'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
+          }
+          metadata['relative_lifecycle_receiver'] = true if receiver == :self
           call_site_emitter.emit_at(
             **location,
-            role: :call, message: message, append: true, receiver_kind: :constant, receiver_name: receiver,
-            metadata: {
-              'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
-              'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
-            }
+            role: :call, message: message, append: true,
+            receiver_kind: receiver == :self ? :self : :constant, receiver_name: receiver == :self ? nil : receiver,
+            metadata: metadata
           )
         end
       end
     end
 
     def lifecycle_hook_names(receiver, hooks, test)
+      return hooks.values.flatten.filter_map { |hook| hook.name if test || !hook.test } if receiver == :self
+
       methods = []
       [receiver, *convention_ancestors(receiver, [])].each do |owner|
         methods.concat(hooks.fetch([owner, :singleton_method], []))
@@ -405,7 +412,11 @@ module Necropsy
       method_name = context.current_method_name
       if method_name
         if context.current_kind == :singleton_method && lifecycle_macro?(context.owner, method_name.to_sym)
-          @definition_macro_overrides.delete([context.relative_file, context.owner, method_name.to_sym])
+          origin = method_name.to_sym
+          defer_lifecycle_callbacks(origin, node, context, arguments(node)) if node.is_a?(Prism::SuperNode)
+          if node.is_a?(Prism::ForwardingSuperNode) || arguments(node).any? { |arg| !constant_name(arg) && !arg.is_a?(Prism::SelfNode) }
+            @definition_macro_overrides.delete([context.relative_file, context.owner, origin])
+          end
         end
         add_scanned_call_site(
           source_node: node,

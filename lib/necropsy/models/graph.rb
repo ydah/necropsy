@@ -335,7 +335,7 @@ module Necropsy
     end
 
     def direct_lookup?
-      unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true
+      unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true || metadata['relative_lifecycle_receiver'] == true
     end
 
     def public_only_reference?

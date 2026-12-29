@@ -9,6 +9,9 @@ module Necropsy
     # a context so definition and blocker state remain in their existing
     # boundaries without duplicating them here.
     class RubyDispatch
+      CORE_PARENTS = { 'Class' => 'Module', 'Module' => 'Object', 'Object' => 'BasicObject' }.freeze
+      CORE_TABLES = %w[Class Module Object Kernel BasicObject].freeze
+
       attr_reader :graph, :resolution_cache_hits, :resolution_cache_misses
 
       def initialize(graph)
@@ -26,6 +29,7 @@ module Necropsy
         @dispatch_cache = {}
         @lookup_chain_cache = {}
         @singleton_lookup_chain_cache = {}
+        @core_tables = {}
         @owner_ancestor_cache = {}
         @flow_lookup_cache = {}
         @rta_instantiated_owner_cache = {}
@@ -184,6 +188,7 @@ module Necropsy
         return physical_target_lookup(site) if physical_target_id(site)
         return initialize_method_lookup(site) if site.synthetic_initialize?
         return constructor_alias_target_lookup(site) if site.metadata['constructor_alias']
+        return relative_lifecycle_lookup(site) if site.metadata['relative_lifecycle_receiver']
         return callable_method_lookup(site) if flow_callable?(site)
 
         if (owners = flow_receiver_types(site, :instance_types))
@@ -381,13 +386,21 @@ module Necropsy
         return constructor_alias_initialize_lookup(site) if site.metadata['constructor_alias']
 
         owners = flow_receiver_types(site, :class_object)
-        owners ||= relative_constructor_owners(nodes.exact(site.caller_id)) if site.metadata['relative_constructor_receiver']
+        owners ||= relative_class_receivers(nodes.exact(site.caller_id)) if site.metadata['relative_constructor_receiver']
         owners ||= [resolved_receiver_owner(site)]
         results = owners.map { |owner| constructor_initialize_lookup(site, owner) }
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
       end
 
-      def relative_constructor_owners(caller)
+      def relative_lifecycle_lookup(site)
+        owners = relative_class_receivers(nodes.exact(site.caller_id))
+        return incomplete_method_lookup([], [], 'unknown_lifecycle_receiver') if owners.empty?
+
+        results = owners.map { |owner| canonical_receiver_lookup(site, owner, :constant, reason: 'lifecycle_callback') }
+        results.one? ? results.first : merge_flow_method_lookups(results, reason: 'relative_lifecycle_lookup')
+      end
+
+      def relative_class_receivers(caller)
         return [] unless caller&.method?
 
         owner = caller.owner
@@ -644,7 +657,7 @@ module Necropsy
           completeness_entries: [[owner, separator]]
         )
         if site.message == 'new' && !site.metadata['constructor_alias']
-          owners = relative_constructor_owners(caller)
+          owners = relative_class_receivers(caller)
           owners -= [owner] if singleton
           if owners.any?
             lookups = owners.map do |receiver|
@@ -665,7 +678,7 @@ module Necropsy
 
         caller = nodes.exact(site.caller_id)
         return unless caller&.method? || caller&.defined_via == :dynamic_define_method
-        return if site.message == 'new' && relative_constructor_owners(caller).any?
+        return if site.message == 'new' && relative_class_receivers(caller).any?
 
         candidates = candidate_nodes(site.message, domain: site.test ? :test : :runtime)
         return if candidates.empty?
@@ -721,12 +734,16 @@ module Necropsy
         current_index = entries.index([caller.owner, separator])
         return incomplete_method_lookup([], entries, 'current_implementation_not_in_lookup_chain') unless current_index
 
-        ordered_method_lookup(
+        ancestors = entries.drop(current_index + 1)
+        result = ordered_method_lookup(
           site,
-          entries.drop(current_index + 1),
+          ancestors,
           reason: 'super_next_implementation',
           completeness_entries: entries.first(current_index + 1)
         )
+        return result unless result.unknown? && ancestors.any? { |owner, _| !class_info(owner) && !CORE_TABLES.include?(owner) }
+
+        fallback_method_lookup(site, reason: 'unknown_super_ancestor')
       end
 
       def module_super_method_lookup(site, caller, separator)
@@ -824,7 +841,17 @@ module Necropsy
 
       def eligible_targets(site, targets)
         targets = targets.select { |target| target.kind == :instance_method } if site.metadata['unbound_reference'] == 'instance'
+        targets = targets.reject { |target| singleton_on_instance?(site, target) } if targets.any? && %i[self implicit].include?(site.receiver_kind)
         site.public_only_reference? ? targets.select { |target| target.visibility == :public } : targets
+      end
+
+      def singleton_on_instance?(site, target)
+        return false unless target.kind == :singleton_method && site.receiver_name == target.owner
+        return false unless %i[self implicit].include?(site.receiver_kind)
+        return false if CORE_TABLES.include?(target.owner)
+
+        caller = nodes.exact(site.caller_id)
+        caller&.kind == :instance_method && caller.owner == target.owner && class_info(target.owner)&.kind == :class
       end
 
       def apply_complete_target_constraints(site, targets)
@@ -974,7 +1001,7 @@ module Necropsy
 
       def singleton_dispatch_entries(owner, message)
         entries = singleton_lookup_entries(owner)
-        return entries unless message == 'new' && class_info(owner)&.kind == :class && definitions_for('Class#new').any?
+        return entries unless message == 'new' && !class_info('Class') && class_info(owner)&.kind == :class && definitions_for('Class#new').any?
 
         [*entries, ['Class', '#']]
       end
@@ -996,7 +1023,16 @@ module Necropsy
                  else
                    [[owner, '.']]
                  end
-        top_level ? (@singleton_lookup_chain_cache[owner] = result.freeze) : result
+        return result unless top_level
+
+        result.concat(core_instance_tables(info.kind)) if info
+        @singleton_lookup_chain_cache[owner] = result.freeze
+      end
+
+      def core_instance_tables(kind)
+        @core_tables[kind] ||= cached_lookup_chain(kind == :class ? 'Class' : 'Module').filter_map do |owner|
+          [owner, '#'] if class_info(owner)
+        end
       end
 
       def receiver_candidates(site)
@@ -1006,6 +1042,7 @@ module Necropsy
 
       def rta_candidate?(node, site)
         return false if node.visibility != :public && site.public_only_reference?
+        return false if singleton_on_instance?(site, node)
         return true unless node.kind == :instance_method
 
         caller_owner = nodes[site.caller_id]&.owner
@@ -1055,11 +1092,14 @@ module Necropsy
         return [] unless owner && seen.add?(owner)
 
         info = class_info(owner)
-        return [owner] unless info
+        return [owner] unless info || CORE_PARENTS.key?(owner)
 
-        prepends = info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) }
-        includes = info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) }
-        prepends + [owner] + includes + method_lookup_chain(info.superclass, seen)
+        prepends = info ? info.prepends.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
+        includes = info ? info.includes.reverse.flat_map { |name| method_lookup_chain(name, seen) } : []
+        includes.concat(method_lookup_chain('Kernel', seen)) if owner == 'Object' && class_info('Kernel')
+        parent = info&.superclass || CORE_PARENTS[owner]
+        parent = nil if owner == 'Object' && !info && !class_info('BasicObject')
+        prepends + [owner] + includes + method_lookup_chain(parent, seen)
       end
 
       def ancestor_chain(owner)

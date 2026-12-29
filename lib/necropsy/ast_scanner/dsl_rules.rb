@@ -43,7 +43,8 @@ module Necropsy
         local = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
         owner = local ? context.owner : module_relation_receiver(node.receiver, context)
         singleton_scope = local && context.singleton_scope
-        return if owner && !singleton_scope && definition_macro_overridden?(context, node.name, owner)
+        class_receiver = !local || (!singleton_scope && context.current_kind != :instance_method)
+        return if owner && class_receiver && definition_macro_overridden?(context, node.name, owner)
 
         defer_lifecycle_callbacks(node.name, node, context, arguments(node))
         return unless owner || context.owner
@@ -85,10 +86,11 @@ module Necropsy
           )
         end
 
-        constants = arguments(node).filter_map { |argument| constant_name(argument) }
         key = module_relation_key(node.name, singleton_scope)
-        constants.reverse_each do |constant|
-          candidates = ancestry_candidates(constant, context.lexical_nesting)
+        arguments(node).reverse_each do |argument|
+          candidates = ancestry_candidates(argument, context.lexical_nesting, context.flow_result)
+          next if candidates.empty?
+
           data[key] << candidates
           (data[:test_module_relations] ||= {}.compare_by_identity)[candidates] = true if context.test
           data[:extends] << candidates if key == :singleton_includes && node.name == :extend
