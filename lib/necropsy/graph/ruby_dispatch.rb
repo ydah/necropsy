@@ -713,9 +713,10 @@ module Necropsy
 
           container = RubyProtocols.core_container_owner(source)
           return true if container && !class_info(container)
-          return false if unproven_constructor_receiver?(source, flow_receiver_types(source, :instance_types))
 
-          return core_protocol_site(source, 'Enumerable') == source
+          source = source.with(test: true) if site.test && !source.test
+          lookup = method_lookup(source)
+          return lookup.complete? && lookup.targets.empty? && core_protocol_site(source, 'Enumerable') == source
         end
         false
       end

@@ -478,7 +478,7 @@ module Necropsy
       intercepts_missing = @test_mixin_messages.include?('method_missing')
       sites.filter_map do |site|
         next if site.test || registered.include?(site.call_site_id)
-        next unless intercepts_missing || @test_mixin_messages.include?(site.message)
+        next unless intercepts_missing || @test_mixin_messages.include?(site.message) || site.metadata['receiver_call_site_id']
 
         variant = site.with(test: true)
         targets = yield(variant)

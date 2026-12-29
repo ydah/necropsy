@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe 'Enumerable result consumption' do
-  def analyze(source)
+  def analyze(source, test: nil)
     project_source = <<~RUBY
       class Bag
         include Enumerable
@@ -10,7 +10,9 @@ RSpec.describe 'Enumerable result consumption' do
       #{source}
     RUBY
 
-    with_project(files: { 'bin/main.rb' => project_source }) do |root|
+    files = { 'bin/main.rb' => project_source }
+    files['spec/run_spec.rb'] = test if test
+    with_project(files: files) do |root|
       Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
     end
   end
@@ -87,6 +89,40 @@ RSpec.describe 'Enumerable result consumption' do
     RUBY
 
     expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Other#each').graph_id)
+  end
+
+  it 'keeps an inherited reader open to replacement results from subclasses' do
+    report = analyze(<<~RUBY)
+      class Other
+        def each = work
+        def work = :used
+      end
+      class Bag
+        def run = map.each { |value| value }
+      end
+      class Child < Bag
+        def map = Other.new
+      end
+      Child.new.run
+    RUBY
+
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).not_to include('Other#each', 'Other#work')
+  end
+
+  it 'rechecks the reader when only its producer is overridden in a test' do
+    report = analyze(<<~RUBY, test: 'module Fake; def map = Other.new; end; Bag.prepend Fake; App.run')
+      class Other
+        def each = work
+        def work = :used
+      end
+      class App
+        def self.run = Bag.new.map.each { |value| value }
+      end
+      App.run
+    RUBY
+
+    expect(report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] })
+      .to include('Other#each' => :test_only_reachable, 'Other#work' => :test_only_reachable)
   end
 
   it 'tracks a sequence of deferred reads until a terminal operation starts iteration' do
