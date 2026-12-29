@@ -43,14 +43,14 @@ module Necropsy
         private
 
         def write_or_print(value, path, root:, raw: false)
-          contents = raw ? value : JSON.pretty_generate(value)
+          contents = raw ? value : "#{JSON.pretty_generate(value)}\n"
           if path
             destination = File.expand_path(path, root)
             FileUtils.mkdir_p(File.dirname(destination))
-            File.write(destination, "#{contents}\n")
+            File.binwrite(destination, contents)
             puts "Wrote #{destination}"
           else
-            puts contents
+            $stdout.write(contents)
           end
         end
       end

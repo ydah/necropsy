@@ -35,13 +35,23 @@ module Necropsy
       original, replacement, path = source_replacement
       return '' if original == replacement
 
+      removed_start = candidate_line - 1
       removed_count = original.length - replacement.length
-      [
-        "--- a/#{path}",
-        "+++ b/#{path}",
-        "@@ -#{candidate_line},#{removed_count} +#{candidate_line},0 @@",
-        *original[candidate_line - 1, removed_count].map { |line| "-#{line}" }
-      ].join
+      removed_end = removed_start + removed_count
+      hunk_start = [removed_start - 3, 0].max
+      hunk_end = [removed_end + 3, original.length].min
+      old_count = hunk_end - hunk_start
+      new_count = old_count - removed_count
+      new_start = new_count.zero? ? hunk_start : hunk_start + 1
+
+      patch = "--- #{diff_path("a/#{path}")}\n+++ #{diff_path("b/#{path}")}\n"
+      patch << "@@ -#{hunk_start + 1},#{old_count} +#{new_start},#{new_count} @@\n"
+      (hunk_start...hunk_end).each do |index|
+        line = original.fetch(index)
+        patch << (index >= removed_start && index < removed_end ? '-' : ' ') << line
+        patch << "\n\\ No newline at end of file\n" unless line.end_with?("\n")
+      end
+      patch
     end
 
     def verify(command)
@@ -159,6 +169,13 @@ module Necropsy
       File.open(path, File::RDONLY | File::NOFOLLOW, &:readlines)
     rescue Errno::ELOOP => e
       raise Error, "candidate source is a symlink: #{e.message}"
+    end
+
+    def diff_path(path)
+      escaped = path.b.gsub(/[\x00-\x1f\x7f-\xff"\\]/n) { |byte| format('\\%03o', byte.ord) }
+      return %("#{escaped}") if escaped != path.b
+
+      path.include?(' ') ? "#{path}\t" : path
     end
 
     def candidate_line
