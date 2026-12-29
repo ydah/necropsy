@@ -139,6 +139,24 @@ RSpec.describe 'Collection iteration arguments' do
     expect(runtime_methods(report)).to include('Bag#each')
   end
 
+  [
+    'class Enumerator::Chain; def first = super; end; [].chain(Bag.new.map).first',
+    'class Enumerator; def first = to_a[0]; end; [].chain(Bag.new).first',
+    'class Enumerator::Lazy; def first = force[0]; end; [].chain(Bag.new).lazy.first',
+    'class Enumerator::Chain; alias read each; def each(&b) = read(&b); end; [].chain(Bag.new.map).first',
+    'module M; def each(&b) = super; end; Enumerator::Chain.prepend M; [].chain(Bag.new).first',
+    'class Array; def zip(*args) = args.map(&:to_a); end; [1].zip(Bag.new)',
+    'class Array; def chain(*) = super; end; [].chain(Bag.new).first'
+  ].each do |expression|
+    it "retains the inputs of a potentially delegating override in #{expression}" do
+      report = analyze(expression)
+      candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+
+      expect(candidates).not_to include('Bag#each')
+      expect(candidates).to include('Unrelated#each')
+    end
+  end
+
   it 'uses the reopened chain table without traversing its inputs' do
     report = analyze(<<~RUBY)
       class Enumerator::Chain

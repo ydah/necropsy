@@ -159,6 +159,11 @@ module Necropsy
       @call_sites_by_message.fetch(message.to_s, [])
     end
 
+    def call_sites_for_caller(caller_id)
+      @call_sites_by_caller ||= call_sites.group_by(&:caller_id).each_value(&:freeze).freeze
+      @call_sites_by_caller.fetch(caller_id, [])
+    end
+
     def apply_result(result, refresh: true)
       Graph::Transaction.apply(self, result, refresh: refresh)
     end
@@ -594,6 +599,7 @@ module Necropsy
         next unless resolution_ledger.register_call_site(site)
 
         @call_sites_by_message = nil
+        @call_sites_by_caller = nil
         reset_dispatch if site.receiver_kind == :super && site.message == 'new'
       end
     end

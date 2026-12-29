@@ -8,12 +8,11 @@ module Necropsy
 
     def self.record_unrooted_units(graph:, reachability:)
       reached = (reachability.runtime_alive + reachability.external_alive).to_set
-      root_calls = graph.call_sites.group_by(&:caller_id)
       units = graph.nodes.values.filter_map do |node|
         next unless node.file_root? && !node.test
         next if reached.include?(node.graph_id)
 
-        calls = root_calls.fetch(node.graph_id, [])
+        calls = graph.call_sites_for_caller(node.graph_id)
         next if calls.empty?
 
         {

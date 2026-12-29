@@ -191,11 +191,13 @@ RSpec.describe Necropsy::CallGraph do
     graph = graph_with(nodes: [node('Sample#run')], call_sites: [first, second])
     result = analyzer_result(derived_call_sites: [second.with(line: 2), third, fourth, third.with(line: 3)])
     expect(graph.call_sites_for_message('render')).to eq([first, second])
+    expect(graph.call_sites_for_caller('Sample#run')).to eq([first, second])
 
     2.times { graph.apply_result(result) }
 
     expect(graph.call_sites).to eq([first, second, third, fourth])
     expect(graph.call_sites_for_message('render')).to eq([first, second, third, fourth])
+    expect(graph.call_sites_for_caller('Sample#run')).to eq([first, second, third, fourth])
   end
 
   it 'registers derived calls without reading scanned call site IDs again' do

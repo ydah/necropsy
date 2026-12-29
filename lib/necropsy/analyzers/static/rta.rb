@@ -210,16 +210,23 @@ module Necropsy
             if site.metadata.key?('collection_argument_sizes')
               consumed << [site, :consumed] unless deferred
               escapes = site.metadata['enumerator_escaped'] || site.metadata['enumerator_consumption_unknown'] ||
-                        (site.metadata['collection_argument_source_ids'] && !graph.core_collection_operation(site))
+                        (deferred && !graph.core_collection_operation(site))
               escaped << [site, :escaped] if escapes
             end
-            next if deferred || !site.metadata['receiver_call_site_id'] || !graph.core_collection_operation(site)
+            next if deferred || !site.metadata['receiver_call_site_id']
 
             source = graph.unique_call_site(site.metadata['receiver_call_site_id'])
+            next unless source
+
+            unless graph.core_collection_operation(site)
+              escaped << [source, :escaped] if may_forward_iteration?(graph, graph.method_lookup(site))
+              next
+            end
+
             limit = site.metadata['collection_iteration_limit']
             limit ||= 1 if site.message == 'first' && site.metadata.dig('arguments', 'positional_count')&.zero?
             arity = site.metadata.dig('arguments', 'positional_count') if site.message == 'each'
-            consumed << [source, :consumed, limit, arity] if source
+            consumed << [source, :consumed, limit, arity]
           end
           # The largest request subsumes smaller reads of the same iterator.
           consumed.sort_by! { |_, _, limit| limit || Float::INFINITY }
@@ -229,20 +236,29 @@ module Necropsy
         def visit_collection_iteration(graph, queue, expanded, demands, site, state, limit, arity)
           return if site.metadata['empty_iteration']
 
+          id = site.call_site_id
+          parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
           native = graph.core_collection_operation(site)
           unless native
-            site.metadata['collection_argument_source_ids']&.each_value do |source_id|
-              source = graph.unique_call_site(source_id)
-              queue << [source, :escaped] if source
-            end
+            return unless may_forward_iteration?(graph, graph.method_lookup(site))
+
+            queue << [parent, :escaped] if parent
+            return unless site.metadata.key?('collection_argument_sizes')
+
+            append_collection_arguments(graph, queue, expanded[id], activation_site(site, :escaped), :escaped, native, Float::INFINITY, nil)
             return
           end
 
-          id = site.call_site_id
-          parent = graph.unique_call_site(site.metadata['receiver_call_site_id']) if site.metadata['receiver_call_site_id']
-          iteration = activation_site(site, state)
           if site.metadata.key?('collection_argument_sizes')
-            return unless collection_inputs_iterate?(graph, expanded[id], iteration, native, parent, arity)
+            iteration = activation_site(site, state)
+            input_state = collection_input_state(graph, expanded[id], iteration, native, parent, arity, state)
+            return unless input_state
+
+            if state != input_state
+              state = input_state
+              iteration = activation_site(site, state)
+              limit = Float::INFINITY
+            end
 
             expanded[id].concat(implicit_sites(iteration, graph: graph)) unless native == 'Array' && site.message == 'zip'
             append_collection_arguments(graph, queue, expanded[id], iteration, state, native, limit, arity)
@@ -259,21 +275,29 @@ module Necropsy
           queue << [parent, state, parent_limit, arity]
         end
 
-        def collection_inputs_iterate?(graph, expanded, site, native, parent, arity)
+        def may_forward_iteration?(graph, lookup)
+          lookup.targets.any? { |target| target.defined_via == :alias_method || graph.call_sites_for_caller(target.graph_id).any? }
+        end
+
+        def collection_input_state(graph, expanded, site, native, parent, arity, state)
           if site.message == 'chain'
             override = derived_protocol_site(site, 'each', :collection_result, index: 1)
-            if graph.method_lookup(override).reason != 'core_enumerator'
+            lookup = graph.method_lookup(override)
+            if lookup.reason != 'core_enumerator'
               expanded << override
-              return false
+              return :escaped if may_forward_iteration?(graph, lookup)
+
+              return
             end
-            return !arity.to_i.positive? || !%w[Array Hash].include?(native)
+            return if arity.to_i.positive? && %w[Array Hash].include?(native)
+
+            return state
           end
 
           size = site.metadata['collection_receiver_size'] || parent&.metadata&.fetch('collection_receiver_size', nil)
-          return false if size&.zero?
-          return true if native == 'Array'
+          return if size&.zero?
 
-          !Array(site.metadata['collection_argument_sizes']).include?(false)
+          state if native == 'Array' || !Array(site.metadata['collection_argument_sizes']).include?(false)
         end
 
         def append_collection_arguments(graph, queue, expanded, site, state, native, limit, arity)
