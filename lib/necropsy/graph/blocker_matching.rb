@@ -9,6 +9,9 @@ module Necropsy
     ].freeze
     private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
 
+    DISPATCH_BLOCKER_KINDS = %i[dynamic_ancestry unsupported_refinement variable_eval].freeze
+    private_constant :DISPATCH_BLOCKER_KINDS
+
     def blockers
       @blockers.dup
     end
@@ -40,6 +43,7 @@ module Necropsy
     def initialize_blocker_indexes
       @blocker_keys = Set.new
       @blocker_keys_by_object = {}.compare_by_identity
+      @dispatch_blocker_scopes = {}
       @blockers_by_message = Hash.new { |hash, key| hash[key] = [] }
       @exact_blockers_by_scope = Hash.new do |scopes, kind|
         scopes[kind] = Hash.new { |values, value| values[value] = [] }
@@ -57,7 +61,9 @@ module Necropsy
         @blocker_keys.delete(key) if key
       end
       @blockers = retained
+      previous_ancestry = @dispatch_blocker_scopes[:dynamic_ancestry]
       rebuild_blocker_indexes(validate_retained: validate_retained)
+      @dispatch.reset! if previous_ancestry != @dispatch_blocker_scopes[:dynamic_ancestry]
     end
 
     def rebuild_blocker_indexes(validate_retained: true)
@@ -82,6 +88,7 @@ module Necropsy
     end
 
     def index_blocker(blocker)
+      index_dispatch_blocker(blocker) if DISPATCH_BLOCKER_KINDS.include?(blocker.kind)
       kind = blocker.scope_kind.to_sym
       match = blocker_scope_match(blocker)
       if match == :glob
@@ -95,6 +102,27 @@ module Necropsy
         else
           exact_scope_values(blocker).each { |value| @exact_blockers_by_scope[kind][value] << blocker }
         end
+      end
+    end
+
+    def index_dispatch_blocker(blocker)
+      owners = case blocker.scope_kind
+               when :global then [nil]
+               when :owner then exact_scope_values(blocker)
+               else return
+               end
+      scopes = (@dispatch_blocker_scopes[blocker.kind] ||= {})
+      runtime = blocker.caller_domain == :runtime
+      owners.each { |owner| scopes[owner] ||= runtime }
+    end
+
+    def dispatch_blocked?(owners, test:, kinds: DISPATCH_BLOCKER_KINDS)
+      kinds.any? do |kind|
+        scopes = @dispatch_blocker_scopes[kind]
+        next false unless scopes
+
+        # A nil owner represents global scope. Only tests may use non-runtime entries.
+        scopes[nil] || (test && scopes.key?(nil)) || owners.any? { |owner| scopes[owner] || (test && scopes.key?(owner)) }
       end
     end
 
@@ -383,26 +411,13 @@ module Necropsy
     def method_tables(blocker, owner, kind)
       relationship = blocker.metadata['method_table_self']
       tables = if relationship
-                 other_method_tables(owner, kind, relationship)
+                 @dispatch.other_method_tables(owner, kind, relationship)
                else
                  []
                end
       return tables if blocker.kind == :dynamic_unbound_method && blocker.message
 
       [[owner, kind], *tables]
-    end
-
-    def other_method_tables(owner, kind, relationship)
-      instance_singleton = relationship == 'instance_singleton_class'
-      if relationship == 'singleton_method' || (instance_singleton && class_info(owner)&.kind == :class)
-        return descendants_of(owner).filter_map { |receiver| [receiver, kind] unless receiver == owner }
-      end
-      return [] unless class_info(owner)&.kind == :module
-
-      class_infos.each_key.with_object([]) do |receiver, tables|
-        tables << [receiver, instance_singleton ? :constant : kind] if singleton_lookup_entries(receiver).include?([owner, '#'])
-        tables << [receiver, :instance] if instance_singleton && receiver != owner && cached_lookup_chain(receiver).include?(owner)
-      end
     end
 
     def method_table_matches?(blocker, node, owner, receiver_kind)

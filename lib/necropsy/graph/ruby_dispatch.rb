@@ -29,7 +29,7 @@ module Necropsy
         @owner_ancestor_cache = {}
         @flow_lookup_cache = {}
         @rta_instantiated_owner_cache = {}
-        @dynamic_ancestry_cache = {}
+        @other_method_tables = {}
         @constructor_super_calls = nil
         @singleton_module_hosts = {}
       end
@@ -48,10 +48,6 @@ module Necropsy
 
       def instantiated_classes
         graph.instantiated_classes
-      end
-
-      def blockers
-        graph.blockers
       end
 
       def ambiguity_limit
@@ -93,6 +89,10 @@ module Necropsy
         return [] unless info
 
         (info.prepends + info.includes + info.extends).uniq
+      end
+
+      def other_method_tables(owner, kind, relationship)
+        @other_method_tables[[owner, kind, relationship]] ||= build_other_method_tables(owner, kind, relationship).freeze
       end
 
       def candidate_nodes(message, domain: nil)
@@ -228,6 +228,22 @@ module Necropsy
       end
 
       private
+
+      def build_other_method_tables(owner, kind, relationship)
+        instance_singleton = relationship == 'instance_singleton_class'
+        if relationship == 'singleton_method' || (instance_singleton && class_info(owner)&.kind == :class)
+          return descendants_of(owner).filter_map { |receiver| [receiver, kind] unless receiver == owner }
+        end
+        return [] unless class_info(owner)&.kind == :module
+
+        entry = [owner, '#']
+        tables = []
+        class_infos.each_key do |receiver|
+          tables << [receiver, instance_singleton ? :constant : kind] if singleton_lookup_entries(receiver).include?(entry)
+          tables << [receiver, :instance] if instance_singleton && receiver != owner && cached_lookup_chain(receiver).include?(owner)
+        end
+        tables
+      end
 
       def direct_subclasses
         @direct_subclasses ||= begin
@@ -466,13 +482,7 @@ module Necropsy
       end
 
       def constructor_mutation_blocker?(owner, entries, site)
-        owners = [owner, *entries.map(&:first)].to_set
-        blockers.any? do |blocker|
-          next false unless %i[dynamic_ancestry unsupported_refinement variable_eval].include?(blocker.kind)
-          next false unless blocker.caller_domain == :runtime || site.test
-
-          blocker.scope_kind == :global || (blocker.scope_kind == :owner && owners.include?(blocker.scope_value))
-        end
+        graph.send(:dispatch_blocked?, [owner, *entries.map(&:first)], test: site.test)
       end
 
       def flow_callable?(site)
@@ -846,17 +856,7 @@ module Necropsy
 
       def dynamic_ancestry_uncertain?(site, owners: receiver_candidates(site))
         owners = [nodes.exact(site.caller_id)&.owner].compact if owners.empty?
-        key = [site.test ? :test : :runtime, owners.sort]
-        return @dynamic_ancestry_cache[key] if @dynamic_ancestry_cache.key?(key)
-
-        @dynamic_ancestry_cache[key] = blockers.any? do |blocker|
-          next false unless blocker.kind == :dynamic_ancestry
-          next false unless blocker.caller_domain == :runtime || site.test
-          next true if blocker.scope_kind == :global
-          next false unless blocker.scope_kind == :owner
-
-          Array(blocker.scope_value).map(&:to_s).intersect?(owners)
-        end
+        graph.send(:dispatch_blocked?, owners, test: site.test, kinds: [:dynamic_ancestry])
       end
 
       def dynamic_ancestry_candidates(site, targets)
