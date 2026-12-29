@@ -58,17 +58,39 @@ module Necropsy
 
       attr_reader :graph, :reachability
 
-      def activate_load_units(production)
+      def activate_load_units(production, &enqueue_target)
+        return activate_rootless_units(&enqueue_target) if production.empty?
+
         visited_files = Set.new
         production.each_key do |definition_id|
           definition = graph.nodes.exact(definition_id)
           next unless definition.method? && visited_files.add?(definition.file)
 
           unit = graph.nodes["file:#{definition.file}"]
-          next unless unit&.kind == :block_entry && unit.defined_via == :file && !unit.test && !reachable?(unit.graph_id)
+          next unless file_unit?(unit) && !reachable?(unit.graph_id)
 
-          yield unit, { 'file' => unit.file, 'line' => definition.line, 'load_unit_definition_id' => unit.graph_id }, definition
+          enqueue_target.call(unit, load_origin(unit, definition), definition)
         end
+      end
+
+      def activate_rootless_units
+        visited = Set.new
+        graph.call_sites.each do |site|
+          next if site.test || presence_reference?(site.metadata)
+
+          unit = graph.nodes.exact(site.caller_id)
+          next unless file_unit?(unit) && visited.add?(unit.graph_id)
+
+          yield unit, load_origin(unit, unit)
+        end
+      end
+
+      def file_unit?(node)
+        node&.kind == :block_entry && node.defined_via == :file && !node.test
+      end
+
+      def load_origin(unit, target)
+        { 'file' => unit.file, 'line' => target.line, 'load_unit_definition_id' => unit.graph_id }
       end
 
       def activate_targets(blockers, pending)
@@ -142,8 +164,10 @@ module Necropsy
         return if graph.dynamic_alive?(callee_id) || graph.matching_blockers(callee_id).any?
 
         load_unit_id = metadata['load_unit_definition_id']
-        reason = if load_unit_id
+        reason = if load_unit_id && target.method?
                    "May be called when #{target.file} is loaded to define #{target.symbol_id}"
+                 elsif load_unit_id
+                   "May be called when #{target.file} is loaded"
                  elsif callee_id == target.graph_id
                    'Class#new may invoke this initializer through an unresolved receiver'
                  else
