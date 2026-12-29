@@ -361,7 +361,7 @@ RSpec.describe 'core Ruby method lookup conformance' do
     expect(result.rejected_targets).to eq([])
   end
 
-  it 'does not reject visibility or arity when method_missing exists anywhere in the lookup chain' do
+  it 'keeps the original target and the missing hook when visibility is uncertain in a dynamic chain' do
     caller = node('Caller#run', owner: 'Caller', name: 'run')
     target = node('Host#secret', owner: 'Host', name: 'secret', visibility: :private)
     method_missing = node('Fallback#method_missing', owner: 'Fallback', name: 'method_missing')
@@ -386,7 +386,7 @@ RSpec.describe 'core Ruby method lookup conformance' do
     result = graph.method_lookup(site)
 
     expect(result).to be_partial
-    expect(result.targets).to eq([target])
+    expect(result.targets).to contain_exactly(target, method_missing)
     expect(result.rejected_targets).to eq([])
   end
 

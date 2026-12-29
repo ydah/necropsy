@@ -368,6 +368,7 @@ module Necropsy
           'caller_id' => context.current_caller_id,
           'owner_scope' => [context.owner],
           'receiver_kind' => separator == '.' ? 'constant' : 'instance',
+          'visibility' => visibility.to_s,
           'file' => context.relative_file,
           'line' => source_node.location.start_line,
           'message' => name,

@@ -98,10 +98,10 @@ module Necropsy
       register_incomplete_source_blockers
       scan_result.semantic_blockers.each { |blocker| add_blocker(blocker) }
       retain_known_instantiated_classes
-      test_undefinitions = @undefinitions.filter_map { |message, entries| message if entries.any? { |blocker| blocker.caller_domain == :test } }
-      if test_undefinitions.any? || @class_infos.each_value.any?(&:test_relations)
+      test_changes = @method_changes.filter_map { |message, entries| message if entries.any? { |blocker| blocker.caller_domain == :test } }
+      if test_changes.any? || @class_infos.each_value.any?(&:test_relations)
         @test_dispatch = Graph::RubyDispatch.new(self, test: true)
-        @test_mixin_messages = @test_dispatch.test_mixin_messages.merge(test_undefinitions)
+        @test_mixin_messages = @test_dispatch.test_mixin_messages.merge(test_changes)
       end
       @evidence_ledger = Graph::EvidenceLedger.new(self)
     end

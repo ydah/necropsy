@@ -603,7 +603,8 @@ module Necropsy
       end
 
       def constructor_mutation_blocker?(owner, entries, site)
-        graph.send(:dispatch_blocked?, [owner, *entries.map(&:first)], test: site.test)
+        graph.possibly_unavailable?(site, entries, message: 'new') ||
+          graph.send(:dispatch_blocked?, [owner, *entries.map(&:first)], test: site.test)
       end
 
       def flow_callable?(site)
@@ -885,19 +886,20 @@ module Necropsy
       def ordered_method_lookup(site, entries, reason:, completeness_entries: [], force_partial: false)
         entries = Array(entries)
         targets = nil
-        if graph.possibly_undefined?(site, entries)
-          alternative = method_missing_lookup(site, entries, reason, completeness_entries, true, undefined: true)
-        end
+        unavailable = graph.possibly_unavailable?(site, entries) { private_dispatch_restricted?(site) }
         protocol = RubyProtocols.owner(site.message)
         target_index = entries.index do |owner, separator|
           targets = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
-          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site) && !alternative
+          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site) && !unavailable
             return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
           end
 
           targets.any?
         end
-        return incomplete_method_lookup(Array(targets) | alternative.targets, entries, 'possible_undef_method') if alternative
+        if unavailable || (target_index && targets.any? { |target| possibly_inaccessible?(site, target) })
+          missing = method_missing_lookup(site, entries, reason, completeness_entries, true, unavailable: true)
+          return incomplete_method_lookup(Array(targets) | missing.targets, entries, 'possible_method_missing') if missing
+        end
 
         unless target_index
           if %w[== != ===].include?(site.message) && !dynamic_ancestry_uncertain?(site) &&
@@ -933,14 +935,14 @@ module Necropsy
         )
       end
 
-      def method_missing_lookup(site, entries, reason, completeness_entries, force_partial, undefined: false)
-        return if site.unbound_reference? || (site.synthetic_initialize? && !undefined)
+      def method_missing_lookup(site, entries, reason, completeness_entries, force_partial, unavailable: false)
+        return if site.unbound_reference? || (site.synthetic_initialize? && !unavailable)
 
         missing_index = entries.index do |owner, separator|
           definitions_for("#{owner}#{separator}method_missing").any?
         end
         return unless missing_index
-        return if !undefined && site.message == 'new' && entries.any? { |name, sep| sep == '.' && class_info(name)&.kind == :class }
+        return if !unavailable && site.message == 'new' && entries.any? { |name, sep| sep == '.' && class_info(name)&.kind == :class }
 
         entry = entries.fetch(missing_index)
         targets = definitions_for("#{entry.first}#{entry.last}method_missing")
@@ -1004,6 +1006,13 @@ module Necropsy
         [accepted, rejected]
       end
 
+      def possibly_inaccessible?(site, target)
+        case target.visibility
+        when :private then private_dispatch_restricted?(site)
+        when :protected then protected_visibility_outcome(site, target) != :allow
+        end
+      end
+
       def visibility_rejection_reason(site, target)
         return 'protected_visibility' if protected_visibility_outcome(site, target) == :reject
 
@@ -1038,10 +1047,14 @@ module Necropsy
       end
 
       def private_target_rejected?(site, target)
-        return false unless target.visibility == :private
+        target.visibility == :private && private_dispatch_restricted?(site)
+      end
+
+      def private_dispatch_restricted?(site)
         return true if site.public_only_reference?
         return false if site.unbound_reference?
         return false if site.metadata['implicit_private_dispatch'] == true
+        return true if site.metadata['original_message'] == 'public_send'
         return false if %i[implicit self super].include?(site.receiver_kind)
 
         original = site.metadata['original_message'] || site.metadata[:original_message]

@@ -16,9 +16,10 @@ module Necropsy
       @blockers.dup
     end
 
-    def possibly_undefined?(site, entries)
-      @undefinitions[site.message]&.any? do |blocker|
+    def possibly_unavailable?(site, entries, message: site.message)
+      @method_changes[message]&.any? do |blocker|
         next unless site.test || blocker.caller_domain == :runtime
+        next if blocker.kind == :visibility_activation && block_given? && !yield
 
         owners = Array(blocker.metadata['owner_scope'])
         kind = blocker.metadata['receiver_kind']
@@ -35,7 +36,7 @@ module Necropsy
       blocker, key = canonical_blocker(blocker)
       return blocker unless @blocker_keys.add?(key)
 
-      reset_dispatch if %i[dynamic_ancestry undef_method].include?(blocker.kind)
+      reset_dispatch if blocker.kind == :dynamic_ancestry || method_change?(blocker)
       @blockers << blocker
       @blocker_keys_by_object[blocker] = key
       index_blocker(blocker)
@@ -84,7 +85,7 @@ module Necropsy
     end
 
     def initialize_blocker_indexes
-      @undefinitions = {}
+      @method_changes = {}
       @blocker_keys = Set.new
       @blocker_keys_by_object = {}.compare_by_identity
       @dispatch_blocker_scopes = {}
@@ -107,7 +108,7 @@ module Necropsy
       end
       @blockers = retained
       rebuild_blocker_indexes(validate_retained: validate_retained)
-      reset_dispatch if removed.any? { |blocker| %i[dynamic_ancestry undef_method].include?(blocker.kind) }
+      reset_dispatch if removed.any? { |blocker| blocker.kind == :dynamic_ancestry || method_change?(blocker) }
     end
 
     def rebuild_blocker_indexes(validate_retained: true)
@@ -131,8 +132,15 @@ module Necropsy
       end
     end
 
+    def method_change?(blocker)
+      case blocker.kind
+      when :undef_method, :remove_method then true
+      when :visibility_activation then blocker.message && blocker.metadata['visibility'] != 'public'
+      end
+    end
+
     def index_blocker(blocker)
-      (@undefinitions[blocker.message] ||= []) << blocker if blocker.kind == :undef_method
+      (@method_changes[blocker.message] ||= []) << blocker if method_change?(blocker)
       index_dispatch_blocker(blocker) if DISPATCH_BLOCKER_KINDS.include?(blocker.kind)
       kind = blocker.scope_kind.to_sym
       match = blocker_scope_match(blocker)

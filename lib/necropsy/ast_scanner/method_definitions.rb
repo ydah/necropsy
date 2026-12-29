@@ -330,7 +330,8 @@ module Necropsy
           record_semantic_blocker(
             :visibility_activation, node, context, 'The visibility modifier targets one of several classes',
             scope_owner: site.metadata.fetch('receiver_candidates'), receiver_kind: :constant,
-            details: { 'message' => arguments(node).one? ? literal_argument(node, index: 0) : nil }
+            details: { 'message' => arguments(node).one? ? literal_argument(node, index: 0) : nil,
+                       'visibility' => node.name.to_s.delete_suffix('_class_method') }
           )
           return handled_call
         end
