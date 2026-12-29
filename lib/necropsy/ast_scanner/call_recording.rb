@@ -16,9 +16,11 @@ module Necropsy
     def build_call_site(node, context, message_override: nil)
       message = node.name&.to_s
       dynamic = false
-      receiver = classify_receiver(node.receiver, context)
-      metadata = { 'original_message' => message, 'receiver_candidates' => receiver[:candidates] }
       receiver_fact = context.flow_result&.fact_for(node.receiver)
+      constructor_receiver = class_object_receiver(receiver_fact) if node.name == :new
+      receiver = constructor_receiver || classify_receiver(node.receiver, context)
+      metadata = { 'original_message' => message, 'receiver_candidates' => receiver[:candidates] }
+      metadata['receiver_value_fact'] = receiver_fact.to_h if constructor_receiver && receiver_fact.values.size > 1
       if receiver_fact&.from_unbound_method?
         receiver = { kind: :instance, name: receiver_fact.summary['bound'] ? 'Method' : 'UnboundMethod' }
         metadata['receiver_candidates'] = [receiver[:name]]
@@ -116,11 +118,19 @@ module Necropsy
     def record_instantiation(node, context)
       return record_factory_instantiation(node, context) unless %i[new []].include?(node.name)
 
-      receiver = class_receiver(node.receiver, context)
+      receiver_fact = context.flow_result&.fact_for(node.receiver)
+      constructor_receiver = class_object_receiver(receiver_fact) if node.name == :new
+      receiver = constructor_receiver || class_receiver(node.receiver, context)
       return unless receiver[:kind] == :constant
 
       Array(receiver[:candidates] || receiver[:name]).each { |name| instantiated_classes << name }
-      record_initialize_call(node, context, receiver)
+      record_initialize_call(node, context, receiver, constructor_receiver ? receiver_fact : nil)
+    end
+
+    def class_object_receiver(fact)
+      return unless fact&.kind == :class_object && fact.exact && !fact.nilable && !fact.values.empty?
+
+      { kind: :constant, name: fact.values.first, candidates: fact.values }
     end
 
     def class_receiver(expression, context)
@@ -131,9 +141,12 @@ module Necropsy
       { kind: :constant, name: context.owner, candidates: [context.owner] }
     end
 
-    def record_initialize_call(node, context, receiver)
+    def record_initialize_call(node, context, receiver, receiver_fact)
       return unless node.name == :new
 
+      metadata = { 'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
+                   'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'arguments' => call_arguments(node) }
+      metadata['receiver_value_fact'] = receiver_fact.to_h if receiver_fact && receiver_fact.values.size > 1
       add_scanned_call_site(
         source_node: node,
         context: context,
@@ -142,8 +155,7 @@ module Necropsy
         receiver_kind: :instance,
         receiver_name: receiver[:name],
         dynamic: false,
-        metadata: { 'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
-                    'implicit_from' => 'new', 'arguments' => call_arguments(node) }
+        metadata: metadata
       )
     end
 

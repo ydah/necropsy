@@ -4,6 +4,9 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Follow constructors through class aliases, local variables and frozen
+  literal registries. Keep dispatch conservative when a custom `new` can
+  return an object of a different class.
 - Protect definitions used by the four `method_defined?` predicates, including
   overrides that hide inherited methods of a different visibility.
 - Resolve class and module constants on demand, respecting lexical nesting,

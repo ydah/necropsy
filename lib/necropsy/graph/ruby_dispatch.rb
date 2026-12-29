@@ -124,14 +124,15 @@ module Necropsy
       end
 
       def resolve_call_site(site, rta: false)
-        return method_lookup(site).targets if !rta || site.unbound_lookup?
+        return method_lookup(site).targets if !rta || site.unbound_lookup? || synthetic_initialize?(site)
 
         rta_candidates_for_receiver(site).select { |node| rta_candidate?(node, site) }
       end
 
       def cha_method_lookup(site)
         primary = method_lookup(site)
-        return primary if primary.complete? || site.unbound_lookup?
+        return primary if primary.complete? || site.unbound_lookup? || synthetic_initialize?(site)
+        return primary if primary.reason == 'constructor_result_unproven'
 
         lookups = case site.receiver_kind
                   when :constant
@@ -149,11 +150,13 @@ module Necropsy
       end
 
       def residual_scope_for(site)
-        if site.receiver_kind == :unknown || overridden_unbound_lookup?(site)
+        owners = flow_receiver_types(site, :instance_types)
+        unknown_receiver = owners.nil? && site.receiver_kind == :unknown
+        if unknown_receiver || overridden_unbound_lookup?(site) || unproven_constructor_receiver?(site, owners)
           return UnknownScope.new(scope_kind: :message, scope_value: site.message, match: :exact)
         end
 
-        owners = receiver_candidates(site)
+        owners ||= receiver_candidates(site)
         owners = [nodes.exact(site.caller_id)&.owner].compact if owners.empty?
         return UnknownScope.new(scope_kind: :message, scope_value: site.message, match: :exact) if owners.empty?
 
@@ -163,9 +166,20 @@ module Necropsy
       def method_lookup(site)
         return fallback_method_lookup(site, reason: 'dynamic_message') if site.dynamic
         return physical_target_lookup(site) if physical_target_id(site)
-        return unproven_initialize_lookup(site) if unproven_initialize_dispatch?(site)
+        return initialize_method_lookup(site) if synthetic_initialize?(site)
         return callable_method_lookup(site) if flow_callable?(site)
-        return flow_instance_method_lookup(site) if flow_instance_types(site)
+
+        if (owners = flow_receiver_types(site, :instance_types))
+          return fallback_method_lookup(site, reason: 'constructor_result_unproven') if unproven_constructor_receiver?(site, owners)
+
+          return flow_instance_method_lookup(site, owners)
+        end
+        if site.message == 'new' && (owners = flow_receiver_types(site, :class_object))
+          return merge_flow_method_lookups(
+            owners.map { |owner| canonical_receiver_lookup(site, owner, :constant, reason: 'singleton_lookup') },
+            reason: 'flow_constructor_lookup'
+          )
+        end
         return incomplete_method_lookup([], [], 'flow_unknown_receiver') if site.metadata['flow_unknown_receiver']
 
         case site.receiver_kind
@@ -173,7 +187,7 @@ module Necropsy
           owner = resolved_receiver_owner(site)
           ordered_method_lookup(
             site,
-            singleton_lookup_entries(owner),
+            singleton_dispatch_entries(owner, site.message),
             reason: 'singleton_lookup',
             completeness_entries: [[owner, '.']]
           )
@@ -195,6 +209,8 @@ module Necropsy
       end
 
       def retain_rta_candidates(candidates, site)
+        return candidates & method_lookup(site).targets if synthetic_initialize?(site)
+
         candidates.select { |node| rta_candidate?(node, site) }
       end
 
@@ -229,8 +245,8 @@ module Necropsy
         nodes.definitions_for(symbol_id)
       end
 
-      def canonical_receiver_lookup(site, owner, kind)
-        entries = kind == :constant ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
+      def canonical_receiver_lookup(site, owner, kind, reason: "cha_#{kind}_lookup")
+        entries = kind == :constant ? singleton_dispatch_entries(owner, site.message) : instance_lookup_entries(owner)
         separator = kind == :constant ? '.' : '#'
         scoped_site = site.with(
           receiver_kind: kind,
@@ -240,23 +256,16 @@ module Necropsy
         ordered_method_lookup(
           scoped_site,
           entries,
-          reason: "cha_#{kind}_lookup",
+          reason: reason,
           completeness_entries: [[owner, separator]]
         )
       end
 
-      def flow_instance_method_lookup(site)
-        cache_key = [site.call_site_id, flow_instance_types(site)]
+      def flow_instance_method_lookup(site, owners)
+        cache_key = [site.call_site_id, owners]
         return @flow_lookup_cache[cache_key] if @flow_lookup_cache.key?(cache_key)
 
-        results = flow_instance_types(site).map do |owner|
-          ordered_method_lookup(
-            site,
-            instance_lookup_entries(owner),
-            reason: 'flow_instance_lookup',
-            completeness_entries: [[owner, '#']]
-          )
-        end
+        results = owners.map { |owner| canonical_receiver_lookup(site, owner, :instance, reason: 'flow_instance_lookup') }
         result = results.first if results.one?
         return @flow_lookup_cache[cache_key] = result if result
 
@@ -279,10 +288,10 @@ module Necropsy
         )
       end
 
-      def merge_flow_method_lookups(results)
+      def merge_flow_method_lookups(results, reason: 'flow_instance_lookup')
         targets = results.flat_map(&:targets).uniq(&:graph_id).sort_by(&:graph_id)
         chain = results.flat_map(&:lookup_chain).uniq
-        return incomplete_method_lookup(targets, chain, 'flow_instance_lookup_incomplete') unless results.all?(&:complete?)
+        return incomplete_method_lookup(targets, chain, "#{reason}_incomplete") unless results.all?(&:complete?)
 
         accepted_ids = targets.to_set(&:graph_id)
         rejections = results.flat_map(&:rejected_targets).reject do |rejection|
@@ -293,41 +302,46 @@ module Necropsy
           status: :complete,
           rejected_targets: rejections,
           lookup_chain: chain,
-          reason: 'flow_instance_lookup'
+          reason: reason
         )
       end
 
-      def flow_instance_types(site)
+      def flow_receiver_types(site, kind)
         fact = site.metadata['receiver_value_fact'] || site.metadata[:receiver_value_fact]
         return nil unless fact.is_a?(Hash)
-        return nil unless hash_value(fact, 'kind').to_s == 'instance_types'
+        return nil unless hash_value(fact, 'kind').to_s == kind.to_s
         return nil unless hash_value(fact, 'exact')
 
         values = Array(hash_value(fact, 'values')).map(&:to_s).reject(&:empty?).uniq.sort
-        return nil if values.empty?
-        return nil unless values.all? { |owner| constructor_dispatch_exact?(owner, site) }
-
-        values
+        values unless values.empty?
       end
 
-      def unproven_initialize_dispatch?(site)
-        metadata = site.metadata
-        return false unless hash_value(metadata, 'implicit_from').to_s == 'new'
-
-        !constructor_dispatch_exact?(resolved_receiver_owner(site), site)
+      def unproven_constructor_receiver?(site, owners)
+        owners&.any? { |owner| !constructor_dispatch_exact?(owner, site) }
       end
 
-      def unproven_initialize_lookup(site)
-        owner = resolved_receiver_owner(site)
-        incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven')
+      def synthetic_initialize?(site)
+        site.message == 'initialize' && hash_value(site.metadata, 'implicit_from').to_s == 'new'
+      end
+
+      def initialize_method_lookup(site)
+        owners = flow_receiver_types(site, :class_object) || [resolved_receiver_owner(site)]
+        results = owners.map do |owner|
+          if constructor_dispatch_exact?(owner, site)
+            canonical_receiver_lookup(site, owner, :instance, reason: 'instance_lookup')
+          else
+            incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven')
+          end
+        end
+        results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
       end
 
       def constructor_dispatch_exact?(owner, site)
         info = class_info(owner)
-        return false unless info && !info.dynamic
-        return false if dynamic_ancestry_uncertain?(site)
+        return false unless info&.kind == :class && !info.dynamic
+        return false if dynamic_ancestry_uncertain?(site, owners: [owner])
 
-        entries = singleton_lookup_entries(owner)
+        entries = singleton_dispatch_entries(owner, 'new')
         return false if dynamic_lookup_chain?(entries)
         return false if entries.any? { |candidate, separator| definitions_for("#{candidate}#{separator}new").any? }
 
@@ -443,7 +457,7 @@ module Necropsy
         return fallback_method_lookup(site, reason: 'unknown_self_owner') unless owner
 
         singleton = caller&.kind == :singleton_method || !caller&.method?
-        entries = singleton ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
+        entries = singleton ? singleton_dispatch_entries(owner, site.message) : instance_lookup_entries(owner)
         separator = singleton ? '.' : '#'
         result = ordered_method_lookup(
           site,
@@ -465,7 +479,11 @@ module Necropsy
         info = class_info(caller.owner)
         return module_super_method_lookup(site, caller, separator) if info&.kind == :module && separator == '#'
 
-        entries = separator == '.' ? singleton_lookup_entries(caller.owner) : instance_lookup_entries(caller.owner)
+        entries = if separator == '.'
+                    singleton_dispatch_entries(caller.owner, site.message)
+                  else
+                    instance_lookup_entries(caller.owner)
+                  end
         current_index = entries.index([caller.owner, separator])
         return incomplete_method_lookup([], entries, 'current_implementation_not_in_lookup_chain') unless current_index
 
@@ -599,6 +617,7 @@ module Necropsy
 
       def protected_visibility_outcome(site, target)
         return :allow unless target.visibility == :protected
+        return :allow if synthetic_initialize?(site)
 
         original = site.metadata['original_message'] || site.metadata[:original_message]
         return :reject if original.to_s == 'public_send' || site.public_only_reference?
@@ -698,8 +717,7 @@ module Necropsy
         entries.any? { |owner, _separator| class_info(owner)&.dynamic }
       end
 
-      def dynamic_ancestry_uncertain?(site)
-        owners = receiver_candidates(site)
+      def dynamic_ancestry_uncertain?(site, owners: receiver_candidates(site))
         owners = [nodes.exact(site.caller_id)&.owner].compact if owners.empty?
         key = [site.test ? :test : :runtime, owners.sort]
         return @dynamic_ancestry_cache[key] if @dynamic_ancestry_cache.key?(key)
@@ -728,6 +746,13 @@ module Necropsy
 
       def instance_lookup_entries(owner)
         cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
+      end
+
+      def singleton_dispatch_entries(owner, message)
+        entries = singleton_lookup_entries(owner)
+        return entries unless message == 'new' && class_info(owner)&.kind == :class && definitions_for('Class#new').any?
+
+        [*entries, ['Class', '#']]
       end
 
       def singleton_lookup_entries(owner, seen = Set.new)
@@ -761,6 +786,10 @@ module Necropsy
 
         caller_owner = nodes[site.caller_id]&.owner
         return true if site.receiver_kind == :super
+        if node.symbol_id == 'Class#new' && %i[constant self implicit].include?(site.receiver_kind)
+          return receiver_candidates(site).any? { |owner| class_info(owner)&.kind == :class }
+        end
+
         return dispatched_instance_owner(caller_owner, site.message) == node.owner if %i[self implicit].include?(site.receiver_kind)
 
         return true if node.owner == caller_owner

@@ -12,21 +12,22 @@ module Necropsy
           graph.call_sites.each do |site|
             lookup = graph.method_lookup(site)
             candidates = lookup.targets
-            fallback = %w[dynamic_message unknown_receiver unknown_self_owner self_lookup_fallback].include?(
-              lookup.reason
-            )
+            fallback = %w[
+              dynamic_message unknown_receiver unknown_self_owner self_lookup_fallback constructor_result_unproven
+            ].include?(lookup.reason)
             site_edges = edge_evidences_for(site, candidates, fallback, lookup)
             edge_evidences.concat(site_edges)
+            scope = graph.residual_scope_for(site)
             resolutions << resolution_record(
               site,
               candidates,
               site_edges,
               status: lookup.status,
               rejected_targets: lookup.rejected_targets,
-              unknown_scope: graph.residual_scope_for(site)
+              unknown_scope: scope
             )
             record_unresolved_uncertainty(graph, site, lookup, uncertainties)
-            blocker = unresolved_blocker(graph, site, lookup)
+            blocker = unresolved_blocker(graph, site, lookup, scope)
             blockers << blocker if blocker
           end
 
@@ -99,7 +100,7 @@ module Necropsy
             "Unknown receiver for #{site.message} at #{site.file}:#{site.line}; dispatch may be ambiguous"
         end
 
-        def unresolved_blocker(graph, site, lookup)
+        def unresolved_blocker(graph, site, lookup, scope)
           return if lookup.targets.any? || lookup.complete?
 
           domain = site.test ? :test : :runtime
@@ -108,24 +109,15 @@ module Necropsy
           return unless limit_exceeded || site.receiver_kind == :unknown
 
           reason_code = limit_exceeded ? :ambiguity_limit_exceeded : :unknown_receiver
-          scope_kind, scope_value = blocker_scope(graph, site)
           Blocker.new(
             kind: :unknown_dispatch,
-            scope_kind: scope_kind,
-            scope_value: scope_value,
+            scope_kind: scope.scope_kind,
+            scope_value: scope.scope_value,
             source: :name_resolution,
             reason: blocker_reason(site, candidate_count, reason_code),
             suggested_action: :review_receiver_flow,
             metadata: blocker_metadata(graph, site, candidate_count, reason_code)
           )
-        end
-
-        def blocker_scope(graph, site)
-          return [:message, site.message] if site.receiver_kind == :unknown
-
-          owners = receiver_hints(site)
-          owners = [graph.nodes[site.caller_id]&.owner].compact if owners.empty?
-          owners.empty? ? [:message, site.message] : [:owner, owners.sort]
         end
 
         def blocker_reason(site, candidate_count, reason_code)

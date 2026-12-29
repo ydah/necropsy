@@ -38,7 +38,9 @@ RSpec.describe 'frozen literal flow' do
         expect(lookup).to be_complete
         expect(lookup.targets.map(&:symbol_id)).to eq([target])
       end
-      expect(report.findings.map { |finding| finding.node.symbol_id }).to contain_exactly('Other#execute', 'Slow#perform')
+      expect(report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }).to eq(
+        'Other#execute' => :unreachable, 'Slow#perform' => :unreachable
+      )
     end
   end
 
