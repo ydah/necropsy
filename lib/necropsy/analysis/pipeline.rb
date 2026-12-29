@@ -31,7 +31,6 @@ module Necropsy
         reachability = measure_phase('reachability_engine') { Reachability::Engine.new(graph).call }
         measure_phase('load_graph') { LoadGraph.record_unrooted_units(graph: graph, reachability: reachability) }
         findings = score(graph, reachability, project)
-        findings = apply_reference_barrier(graph, project, reachability, findings)
         final_source_snapshot = measure_phase('source_snapshot_verification') { project.fresh_source_snapshot }
 
         build_report(
@@ -95,21 +94,14 @@ module Necropsy
         end
       end
 
-      def score(graph, reachability, project, phase: 'scoring')
-        measure_phase(phase) do
-          Confidence::Scorer.new(graph: graph, reachability: reachability, project: project, clock: clock).findings
-        end
-      end
-
-      def apply_reference_barrier(graph, project, reachability, findings)
-        previous_count = graph.blockers.length
+      def score(graph, reachability, project)
+        scorer = Confidence::Scorer.new(graph: graph, reachability: reachability, project: project, clock: clock)
+        nodes = measure_phase('candidate_selection') { scorer.unreached_nodes }
         measure_phase('reference_barrier') do
-          ReferenceBarrier.new(graph: graph, project: project, ignored_paths: ignored_reference_paths).apply(findings)
+          ReferenceBarrier.new(graph: graph, project: project, ignored_paths: ignored_reference_paths).apply(nodes)
         end
         measure_phase('uncertain_callers') { UncertainCallers.new(graph: graph, reachability: reachability).call }
-        return findings if graph.blockers.length == previous_count
-
-        score(graph, reachability, project, phase: 'reference_rescoring')
+        measure_phase('scoring') { scorer.findings(nodes) }
       end
 
       def build_report(graph:, project:, reachability:, findings:, source_snapshot:, final_source_snapshot:)

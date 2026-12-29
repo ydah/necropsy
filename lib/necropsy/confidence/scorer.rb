@@ -29,14 +29,17 @@ module Necropsy
         @clock = clock
       end
 
-      def findings
+      def unreached_nodes
+        graph.method_nodes.reject do |node|
+          node.test || rails_generated?(node) || reachability.runtime_paths.key?(node.graph_id) ||
+            reachability.external_paths.key?(node.graph_id) || graph.dynamic_alive?(node.graph_id)
+        end
+      end
+
+      def findings(nodes = unreached_nodes)
         @source_lines = {}
-        graph.method_nodes.filter_map do |node|
-          next if node.test
+        nodes.filter_map do |node|
           next unless graph.analyze_source?(node.file)
-          next if rails_generated?(node)
-          next if reachability.runtime_paths.key?(node.graph_id) || reachability.external_paths.key?(node.graph_id)
-          next if graph.dynamic_alive?(node.graph_id)
 
           blockers = graph.matching_blockers(node)
           classification = classification_for(node, blockers)

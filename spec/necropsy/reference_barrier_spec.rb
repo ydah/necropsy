@@ -114,6 +114,48 @@ RSpec.describe Necropsy::ReferenceBarrier do
     end
   end
 
+  [
+    'Job.public_method_defined?(:job_run)',
+    'class Other; def check(job) = job.job_run; end',
+    'class Job; def job_run = second_step; private def second_step = :ok; end'
+  ].each do |declaration|
+    it "checks scheduler references even when #{declaration} already protects the entry point" do
+      files = {
+        'lib/job.rb' => "class Job; def job_run = execute_step; private def execute_step = :ok; end\n#{declaration}",
+        'bin/start.rb' => "require_relative '../lib/job'",
+        'config/jobs.yml' => "handler: job_run\n"
+      }
+      with_project(files: files) do |root|
+        report = Necropsy.analyze(root: root)
+        jobs = report.findings.select { |finding| finding.node.symbol_id == 'Job#job_run' }
+        helpers = report.findings.select { |finding| finding.node.name.end_with?('_step') }
+
+        expect(jobs).not_to be_empty
+        expect(jobs.map(&:blockers)).to all(include(have_attributes(kind: :unparsed_external_reference)))
+        expect(helpers.size).to eq(jobs.size)
+        expect(helpers.map(&:blockers)).to all(include(have_attributes(kind: :uncertain_caller)))
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
+    end
+  end
+
+  it 'protects analyzed helpers of a scheduler entry defined in the reference scope' do
+    files = {
+      'lib/actions.rb' => 'class Job; private def execute_step = 1; private def unused = 2; end',
+      'app/job.rb' => 'class Job; def job_run = execute_step; end',
+      'config/jobs.yml' => "handler: job_run\n"
+    }
+    with_project(files: files, config: { paths: { analyze: ['lib/**'], reference: ['**/*'] } }) do |root|
+      report = Necropsy.analyze(root: root)
+      findings = report.findings.to_h { |finding| [finding.node.name, finding] }
+
+      expect(findings.keys).to contain_exactly('execute_step', 'unused')
+      expect(findings.fetch('execute_step').blockers).to include(have_attributes(kind: :uncertain_caller))
+      expect(findings.fetch('unused')).to be_actionable
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
   it 'requires strong context for common short method names' do
     files = {
       'lib/common_target.rb' => <<~RUBY,

@@ -44,7 +44,7 @@ RSpec.describe Necropsy::PerformanceProfiler do
     )
   end
 
-  it 'counts dispatch lookups and times derived state, load analysis, reference rescoring and health' do
+  it 'counts dispatch lookups and measures selection, reference checks and one final scoring pass' do
     files = {
       'lib/example.rb' => 'class Example; def run; helper; helper; end; def helper; end; def send_digest; end; end',
       'config/jobs.yml' => "handler: send_digest\n"
@@ -53,9 +53,11 @@ RSpec.describe Necropsy::PerformanceProfiler do
       profile = Necropsy.analyze(root: root, profile: true).performance_profile
 
       expect(profile.fetch('counts')).to include('resolution_cache_hits' => 1, 'resolution_cache_misses' => 1)
-      expect(profile.fetch('phases').map { |phase| phase.fetch('name') }).to include(
-        'refresh_derived_state', 'load_graph', 'reference_rescoring', 'analysis_health'
+      phases = profile.fetch('phases').map { |phase| phase.fetch('name') }
+      expect(phases).to include(
+        'refresh_derived_state', 'load_graph', 'candidate_selection', 'reference_barrier', 'scoring', 'analysis_health'
       )
+      expect(phases.grep(/scoring/)).to eq(['scoring'])
     end
   end
 

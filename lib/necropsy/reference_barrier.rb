@@ -30,10 +30,8 @@ module Necropsy
       @monotonic_clock = monotonic_clock || -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
     end
 
-    def apply(findings)
-      @candidates = findings.filter_map do |finding|
-        finding.node if finding.blockers.all?(&:declaration_dependency?)
-      end.sort_by(&:graph_id)
+    def apply(nodes)
+      @candidates = nodes.sort_by(&:graph_id)
       @candidate_index = build_candidate_index
       @non_token_index = build_non_token_index
       @non_token_pattern = build_non_token_pattern
