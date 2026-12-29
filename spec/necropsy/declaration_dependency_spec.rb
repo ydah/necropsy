@@ -35,6 +35,18 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
     expect(finding(report)).to be_actionable
   end
 
+  ['undef work', 'undef_method :work', 'remove_method :work'].each do |directive|
+    it "protects private method targets of #{directive} only on the affected table" do
+      report = analyze("private def work = :unused\n  def self.work = :other\n  #{directive}",
+                       extra: { 'lib/other.rb' => "class Other\n  def work = :unused\nend\n" },
+                       call: "require_relative '../lib/other'")
+
+      expect(finding(report)).not_to be_actionable
+      expect(finding(report, 'Tool.work')).to be_actionable
+      expect(finding(report, 'Other#work')).to be_actionable
+    end
+  end
+
   it 'links an explicit module function to its definition in a reopened module' do
     report = analyze('def work = :ok', call: "require_relative '../lib/copy'\nTool.work",
                                        extra: { 'lib/copy.rb' => "module Tool\n  module_function :work\nend\n" })

@@ -5,7 +5,7 @@ module Necropsy
     VISIBILITY_INDEPENDENT_BLOCKERS = %i[
       analyzer_failure duplicate_definition parse_incomplete rails_route_health reference_scan_incomplete
       reference_scope_incomplete source_discovery_incomplete uncertain_caller unparsed_external_reference
-      dynamic_singleton_definition unsound_rta_pruning visibility_activation declaration_dependency
+      dynamic_singleton_definition unsound_rta_pruning
     ].freeze
     private_constant :VISIBILITY_INDEPENDENT_BLOCKERS
 
@@ -342,9 +342,12 @@ module Necropsy
       when :symbol
         values.include?(node.symbol_id)
       when :message
-        return true unless blocker.kind == :visibility_activation && blocker.metadata['receiver_kind']
+        return true unless blocker.declaration_dependency? && blocker.metadata['receiver_kind']
 
-        Array(blocker.metadata['owner_scope']).any? do |owner|
+        owners = Array(blocker.metadata['owner_scope'])
+        return true if owners.empty?
+
+        owners.any? do |owner|
           class_info(owner)&.dynamic || blocker_owner_matches?(blocker, node, owner)
         end
       when :global
@@ -406,7 +409,7 @@ module Necropsy
     end
 
     def blocker_visibility_matches?(blocker, node)
-      return true if VISIBILITY_INDEPENDENT_BLOCKERS.include?(blocker.kind.to_sym)
+      return true if blocker.declaration_dependency? || VISIBILITY_INDEPENDENT_BLOCKERS.include?(blocker.kind.to_sym)
 
       metadata = blocker.metadata
       receiver_kind = (metadata['receiver_kind'] || metadata[:receiver_kind])&.to_sym
@@ -471,8 +474,8 @@ module Necropsy
 
     def blocker_owner_matches?(blocker, node, owner)
       receiver_kind = (blocker.metadata['receiver_kind'] || blocker.metadata[:receiver_kind])&.to_sym
-      if %i[dynamic_dispatch dynamic_unbound_method method_presence declaration_dependency].include?(blocker.kind) ||
-         (blocker.kind == :visibility_activation && receiver_kind)
+      if %i[dynamic_dispatch dynamic_unbound_method method_presence].include?(blocker.kind) ||
+         (blocker.declaration_dependency? && receiver_kind)
         return method_tables(blocker, owner, receiver_kind).any? do |table_owner, kind|
           method_table_matches?(blocker, node, table_owner, kind)
         end

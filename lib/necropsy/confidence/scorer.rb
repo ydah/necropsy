@@ -75,7 +75,7 @@ module Necropsy
         components = [score_component("base(#{classification})", score, 'Base classification score')]
 
         if blockers.any?
-          declarations, dispatches = blockers.partition { |blocker| blocker.kind == :declaration_dependency }
+          declarations, dispatches = blockers.partition(&:declaration_dependency?)
           components << score_component('matching_blocker', 0.0, 'A blocker applies to this definition')
           reasons.concat(declarations.map(&:reason).uniq)
           if dispatches.any?

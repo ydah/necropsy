@@ -303,6 +303,10 @@ module Necropsy
       metadata['message'] || metadata[:message] || (scope_value if %i[message symbol].include?(scope_kind.to_sym))
     end
 
+    def declaration_dependency?
+      %i[declaration_dependency visibility_activation remove_method undef_method dynamic_method_removal].include?(kind.to_sym)
+    end
+
     def caller_domain
       (metadata['caller_domain'] || metadata[:caller_domain] || :runtime).to_sym
     end
