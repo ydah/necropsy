@@ -186,12 +186,19 @@ bundle exec necropsy patch --root . --report tmp/head.json \
 git apply --check tmp/removal.patch
 ```
 
-`patch` and `verify` check the reported definition against the current source
-and parse the result of the proposed deletion. For `def Target.run` and
-`class << Target`, they also recheck the constants that identify `Target`.
-Changing an alias in another file can invalidate the report even when the
-method body is unchanged. If you ran `analyze` with `--config`, pass the same
-file to `patch` and `verify` so they check the same paths.
+`patch` and `verify` require an unblocked review or verified candidate.
+Keep reports and generated patches under `tmp/` to keep them out of the
+source snapshot. When a report includes a snapshot, the commands check it
+against the current files before proposing an edit or running tests. Rerun
+analysis if the inputs changed. For older reports without a snapshot, the
+commands can check the definition and declarations but may miss new callers.
+Pass the same `--config` file you used for `analyze`.
+
+Both commands recheck the definition, its owner and declarations in other
+files, then parse the proposed edit. For example, `alias run work`,
+`private :work` and `module_function :work` require `work` to exist when Ruby
+loads the file. A `declaration_dependency` diagnostic points to that use
+even if no call reaches the method body.
 
 The commands accept standalone
 `def` statements, including inline visibility modifiers, and literal

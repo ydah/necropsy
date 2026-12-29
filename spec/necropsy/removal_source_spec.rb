@@ -12,12 +12,93 @@ RSpec.describe Necropsy::RemovalWorkflow, 'source validation' do
     end
   end
 
-  def workflow_for(source)
+  def workflow_for(source, finding: {}, snapshot: false)
     File.write(source_path, source)
-    node = Necropsy.analyze(root: @root).graph.method_nodes.find { |method| method.name == 'dead' }
+    report = Necropsy.analyze(root: @root)
+    node = report.graph.method_nodes.find { |method| method.name == 'dead' }
     report_path = File.join(@root, 'report.json')
-    File.write(report_path, JSON.generate('findings' => [{ 'node' => node.to_h, 'classification' => 'unreachable' }]))
+    payload = { 'findings' => [{ 'node' => node.to_h, 'classification' => 'unreachable' }.merge(finding)] }
+    payload['source_snapshot'] = report.source_snapshot if snapshot
+    File.write(report_path, JSON.generate(payload))
     described_class.new(report_path: report_path, candidate: node.graph_id, root: @root)
+  end
+
+  ['module_function :dead', 'alias_method :copy, :dead', 'private :dead', 'undef dead', 'remove_method :dead'].each do |directive|
+    it "rejects a new #{directive} in another file even without a report snapshot" do
+      original = "module Sample\n  def dead = :unused\nend\n"
+      workflow = workflow_for(original)
+      File.write(File.join(@root, 'extra.rb'), "module Sample\n  #{directive}\nend\n")
+
+      expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /candidate source/)
+      expect { workflow.verify([RbConfig.ruby, '-e', 'File.write(ARGV.first, "")', marker]) }
+        .to raise_error(Necropsy::Error, /candidate source/)
+      expect(File).not_to exist(marker)
+      expect(File.read(source_path)).to eq(original)
+    end
+  end
+
+  it 'allows unrelated visibility declarations at the same location in a different file' do
+    workflow = workflow_for(source)
+    File.write(File.join(@root, 'extra.rb'), <<~RUBY)
+      class Other
+        def dead = :other
+        private :dead
+      end
+      class Sample
+        def self.dead = :other
+        private_class_method :dead
+      end
+    RUBY
+
+    expect(workflow.patch_preview).to include('-  def dead; :unused; end')
+  end
+
+  it 'checks the analyzed snapshot for new callers before patching or running verification' do
+    workflow = workflow_for(source, snapshot: true)
+    expect(workflow.patch_preview).to include('-  def dead; :unused; end')
+    expect(workflow.verify([RbConfig.ruby, '-e', 'exit 0'])).to include('passed' => true)
+    File.write(File.join(@root, 'run.rb'), "Sample.new.dead\n")
+
+    expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /snapshot/)
+    expect { workflow.verify([RbConfig.ruby, '-e', 'File.write(ARGV.first, "")', marker]) }
+      .to raise_error(Necropsy::Error, /snapshot/)
+    expect(File).not_to exist(marker)
+  end
+
+  it 'recognizes an empty redirected report file without ignoring other changed references' do
+    File.write(File.join(@root, 'report.json'), '')
+    template = File.join(@root, 'page.erb')
+    File.write(template, 'old')
+    workflow = workflow_for(source, snapshot: true)
+
+    expect(workflow.patch_preview).to include('-  def dead; :unused; end')
+    expect(workflow.verify([RbConfig.ruby, '-e', 'exit 0'])).to include('passed' => true)
+    File.write(template, 'new')
+    expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /snapshot/)
+  end
+
+  it 'does not accept a snapshot that changed during analysis' do
+    workflow_for(source, snapshot: true)
+    path = File.join(@root, 'report.json')
+    report = JSON.parse(File.read(path))
+    report['source_snapshot']['verification']['status'] = 'mismatch'
+    File.write(path, JSON.generate(report))
+    workflow = described_class.new(report_path: path, candidate: 'Sample#dead', root: @root)
+
+    expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /snapshot/)
+  end
+
+  [{ 'classification' => 'blocked' }, { 'classification' => 'test_only_reachable' },
+   { 'actionability' => 'diagnostic' }, { 'analysis_completeness' => 'partial' },
+   { 'blockers' => [{ 'kind' => 'dynamic_dispatch' }] }].each do |finding|
+    it "keeps plans available but rejects removal for #{finding.inspect}" do
+      workflow = workflow_for(source, finding: finding)
+      expect(workflow.plan).to include('candidate')
+      expect { workflow.patch_preview }.to raise_error(Necropsy::Error, /review candidate/)
+      expect { workflow.verify([RbConfig.ruby, '-e', 'File.write(ARGV.first, "")', marker]) }
+        .to raise_error(Necropsy::Error, /review candidate/)
+      expect(File).not_to exist(marker)
+    end
   end
 
   {

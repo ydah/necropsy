@@ -122,6 +122,15 @@ module Necropsy
       @source_snapshot ||= build_source_snapshot
     end
 
+    def snapshot_before_output(path, file_count:)
+      return source_snapshot unless cache_files.include?(path) && !scan_files.include?(path)
+
+      # Shell redirection creates an empty output file before analysis starts.
+      return build_source_snapshot(empty_file: path) if file_count == cache_files.length
+
+      build_source_snapshot(files: cache_files - [path])
+    end
+
     def fresh_source_snapshot
       self.class.new(root: root, config: config).source_snapshot
     end
@@ -226,24 +235,26 @@ module Necropsy
 
     private
 
-    def build_source_snapshot
-      files = cache_files.sort_by { |file| relative_path(file) }
+    def build_source_snapshot(files: cache_files, empty_file: nil)
+      files = files.sort_by { |file| relative_path(file) }
       return unavailable_source_snapshot('file_limit', files: files.length) if files.length > SOURCE_SNAPSHOT_MAX_FILES
 
-      total_bytes = files.sum { |file| File.size(file) }
+      total_bytes = files.sum { |file| file == empty_file ? 0 : File.size(file) }
       return unavailable_source_snapshot('byte_limit', files: files.length, bytes: total_bytes) if total_bytes > SOURCE_SNAPSHOT_MAX_BYTES
 
       digest = Digest::SHA256.new
-      files.each { |file| digest_source_file(digest, file) }
+      files.each { |file| digest_source_file(digest, file, empty: file == empty_file) }
       { 'status' => 'complete', 'sha256' => digest.hexdigest, 'files' => files.length, 'bytes' => total_bytes }
     rescue SystemCallError, IOError, ArgumentError => e
       unavailable_source_snapshot('read_error', error: e.class.name)
     end
 
-    def digest_source_file(digest, file)
+    def digest_source_file(digest, file, empty:)
       relative = relative_path(file).b
-      expected_bytes = File.size(file)
+      expected_bytes = empty ? 0 : File.size(file)
       digest << [relative.bytesize].pack('Q>') << relative << [expected_bytes].pack('Q>')
+      return if empty
+
       actual_bytes = 0
       File.open(file, 'rb') do |io|
         while (chunk = io.read(SOURCE_DIGEST_CHUNK_BYTES))

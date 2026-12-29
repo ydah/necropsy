@@ -19,6 +19,7 @@ module Necropsy
       validate_report!
       @candidate = find_candidate(candidate)
       @root = File.expand_path(root)
+      @report_path = File.expand_path(report_path).delete_prefix(File.join(@root, ''))
       @config_path = config_path
       @timeout_seconds = normalize_timeout(timeout_seconds)
     end
@@ -122,6 +123,8 @@ module Necropsy
     def source_replacement(root: @root)
       node = @candidate.fetch('node')
       path = safe_source_path(root, node.fetch('file'))
+      raise Error, 'removal requires an unblocked review candidate' unless review_candidate?
+
       lines = read_source_lines(path)
       first = Integer(node.fetch('line'))
       last = Integer(node.fetch('end_line', first))
@@ -143,6 +146,13 @@ module Necropsy
       [lines, replacement, node.fetch('file')]
     rescue KeyError, ArgumentError, TypeError, EncodingError, SystemCallError => e
       raise Error, "Could not build removal patch: #{e.message}"
+    end
+
+    def review_candidate?
+      %w[unreachable unused].include?(@candidate['classification']) &&
+        %w[review_candidate verified_candidate].include?(@candidate.fetch('actionability', 'review_candidate')) &&
+        @candidate.fetch('analysis_completeness', 'complete') == 'complete' &&
+        @candidate.fetch('blockers', []) == []
     end
 
     def removal_statement(statements, first, last)
@@ -205,25 +215,32 @@ module Necropsy
       root = File.realpath(root)
       config = Configuration.load(root: root, path: @config_path)
       project = Project.new(root: root, config: config)
-      constant_files = project.scan_files if constant_receiver?(parsed, first)
-      scan = AstScanner.new(project: project, files: [path]).scan(parsed_files: { path => parsed }, constant_files: constant_files)
-      matches = scan.nodes.select { |node| node.method? && node.line == first && node.end_line == last }
-      current = matches.first if scan.file_statuses[project.relative_path(path)] == :complete && matches.one?
-      return if current && matches_report_definition?(current, report_node)
+      validate_snapshot!(project) if @report.key?('source_snapshot')
+      relative = project.relative_path(path)
+      scan = AstScanner.new(project: project, files: project.scan_files | [path]).scan(parsed_files: { path => parsed })
+      matches = scan.nodes.select { |node| node.method? && node.file == relative && node.line == first && node.end_line == last }
+      current = matches.first if scan.file_statuses[relative] == :complete && matches.one?
+      unless current && matches_report_definition?(current, report_node)
+        raise Error, 'candidate source no longer matches the reported definition and range. Rerun analysis.'
+      end
 
-      raise Error, 'candidate source no longer matches the reported definition and range. Rerun analysis.'
+      graph = CallGraph.new(scan)
+      %i[runtime test].each do |domain|
+        dependency = graph.matching_blockers(current, caller_domain: domain).find(&:declaration_dependency?)
+        raise Error, "candidate source is required by a declaration. #{dependency.reason}" if dependency
+      end
     end
 
-    def constant_receiver?(parsed, line)
-      parsed.value.breadth_first_search do |node|
-        next unless line.between?(node.location.start_line, node.location.end_line)
-
-        receiver = case node
-                   when Prism::DefNode then node.receiver
-                   when Prism::SingletonClassNode then node.expression
-                   end
-        receiver.is_a?(Prism::ConstantReadNode) || receiver.is_a?(Prism::ConstantPathNode)
+    def validate_snapshot!(project)
+      snapshot = @report['source_snapshot']
+      if snapshot.is_a?(Hash) && snapshot['status'] == 'complete'
+        verification = snapshot['verification']
+        verified = !snapshot.key?('verification') || (verification.is_a?(Hash) && verification['status'] == 'match')
+        current = project.snapshot_before_output(File.expand_path(@report_path, project.root), file_count: snapshot['files'])
+        return if verified && current['status'] == 'complete' && current['sha256'] == snapshot['sha256']
       end
+
+      raise Error, 'candidate source snapshot is unavailable or no longer matches. Rerun analysis.'
     end
 
     def matches_report_definition?(current, report_node)
