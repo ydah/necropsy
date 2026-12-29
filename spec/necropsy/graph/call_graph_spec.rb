@@ -562,6 +562,48 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph).to have_received(:blocker_matches_node?).once
   end
 
+  it 'checks only exact symbol candidates for same-named methods and preserves domain and visibility' do
+    predicate = node(
+      'Billing::Override#active?', owner: 'Billing::Override', definition_id: 'def:v1:predicate', visibility: :private
+    )
+    writer = node('Billing::Writer.[]=', owner: 'Billing::Writer', kind: :singleton_method)
+    unrelated = node('Shipping::Override#active?', owner: 'Shipping::Override')
+    graph = graph_with(nodes: [predicate, writer, unrelated])
+    symbols = [predicate.symbol_id, writer.symbol_id.to_sym]
+    matching = unresolved_blocker(message: 'active?', scope_kind: :symbol, scope_value: symbols, receiver_kind: :implicit)
+    explicit = matching.with(metadata: matching.metadata.merge('original_message' => 'public_send'))
+    test_only = matching.with(metadata: matching.metadata.merge('caller_domain' => 'test'))
+    other = scope_blocker(:symbol, 'Elsewhere#active?')
+    [matching, explicit, test_only, other].each { |blocker| graph.add_blocker(blocker) }
+    allow(graph).to receive(:blocker_matches_node?).and_call_original
+
+    expect(graph.matching_blockers(predicate)).to eq([matching])
+    expect(graph.matching_blockers(writer)).to eq([matching, explicit])
+    expect(graph.matching_blockers(predicate, caller_domain: :test)).to eq([test_only])
+    expect(graph.matching_blockers(unrelated)).to be_empty
+    expect(graph).not_to have_received(:blocker_matches_node?).with(other, anything)
+    expect(graph).not_to have_received(:blocker_matches_node?).with(matching, unrelated)
+  end
+
+  it 'preserves the order of exact symbol and message blockers through removal and reinsertion' do
+    target = node('Target#call', owner: 'Target')
+    graph = graph_with(nodes: [target])
+    definition = scope_blocker(:definition, target.graph_id)
+    first = scope_blocker(:symbol, target.symbol_id)
+    message = scope_blocker(:message, target.name)
+    last = first.with(scope_value: [target.symbol_id, target.symbol_id])
+    [definition, first, message, last].each { |blocker| graph.add_blocker(blocker) }
+
+    expect(graph.matching_blockers(target)).to eq([first, message, last, definition])
+
+    graph.send(:remove_blockers_matching, validate_retained: false) { |blocker| blocker == first }
+    expect(graph.matching_blockers(target)).to eq([message, last, definition])
+    graph.send(:remove_blockers_matching) { |blocker| blocker == message }
+    graph.add_blocker(first)
+
+    expect(graph.matching_blockers(target)).to eq([last, first, definition])
+  end
+
   it 'deduplicates the same producer and call site with a constant-time key index' do
     target = node('Target#call', owner: 'Target', name: 'call')
     graph = graph_with(nodes: [target])

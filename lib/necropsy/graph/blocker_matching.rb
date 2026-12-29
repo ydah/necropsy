@@ -72,6 +72,7 @@ module Necropsy
       @blocker_keys_by_object = {}.compare_by_identity
       @dispatch_blocker_scopes = {}
       @blockers_by_message = Hash.new { |hash, key| hash[key] = [] }
+      @message_blocker_order = {}.compare_by_identity
       @exact_blockers_by_scope = Hash.new do |scopes, kind|
         scopes[kind] = Hash.new { |values, value| values[value] = [] }
       end
@@ -121,7 +122,8 @@ module Necropsy
       if match == :glob
         @glob_blockers_by_scope[kind] << blocker
       else
-        messages = blocker_index_messages(blocker).compact
+        messages = blocker_index_messages(blocker)
+        @message_blocker_order[blocker] = @message_blocker_order.length if kind == :symbol || messages.any?
         if messages.any?
           messages.each { |message| @blockers_by_message[message] << blocker }
         elsif kind == :owner
@@ -154,8 +156,11 @@ module Necropsy
     end
 
     def blocker_candidates(node)
-      candidates = []
-      candidates.concat(@blockers_by_message.fetch(node.name, []))
+      messages = @blockers_by_message.fetch(node.name, [])
+      symbols = @exact_blockers_by_scope[:symbol].fetch(node.symbol_id, [])
+      candidates = messages + symbols
+      # These two indexes previously shared a bucket, so keep their insertion order.
+      candidates.sort_by! { |blocker| @message_blocker_order.fetch(blocker) } if messages.any? && symbols.any?
       candidates.concat(exact_scope_blocker_candidates(node))
       candidates.concat(unmessaged_owner_blocker_candidates(node))
       candidates.concat(glob_scope_blocker_candidates(node))
@@ -165,7 +170,6 @@ module Necropsy
     def exact_scope_blocker_candidates(node)
       candidates = []
       candidates.concat(@exact_blockers_by_scope[:definition].fetch(node.graph_id, []))
-      candidates.concat(@exact_blockers_by_scope[:symbol].fetch(node.symbol_id, []))
       candidates.concat(@exact_blockers_by_scope[:message].fetch(node.name, []))
       namespace_scope_values(node.owner).each do |namespace|
         candidates.concat(@exact_blockers_by_scope[:namespace].fetch(namespace, []))
@@ -193,20 +197,15 @@ module Necropsy
     end
 
     def blocker_index_messages(blocker)
-      return Array(blocker.scope_value).compact.map(&:to_s) if blocker.scope_kind.to_sym == :message
-      return [blocker.message&.to_s] unless blocker.scope_kind.to_sym == :symbol
-
-      Array(blocker.scope_value).map { |symbol_id| logical_method_name(symbol_id) }.uniq
+      case blocker.scope_kind.to_sym
+      when :symbol then []
+      when :message then exact_scope_values(blocker)
+      else [blocker.message&.to_s].compact
+      end
     end
 
     def exact_scope_values(blocker)
       Array(blocker.scope_value).compact.map(&:to_s)
-    end
-
-    def logical_method_name(symbol_id)
-      value = symbol_id.to_s
-      separator = value.index(/[.#]/)
-      separator ? value[(separator + 1)..] : value
     end
 
     def blocker_key(blocker)
