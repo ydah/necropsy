@@ -214,6 +214,8 @@ module Necropsy
     def visit_call_children(node, context, visit_receiver: true, visit_arguments: true, visit_block: true)
       visit(node.receiver, context) if visit_receiver && node.receiver
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
+      return if visit_block && node.name == :each && visit_definition_loop(node, context)
+
       visit(node.block, context) if node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
     end
 

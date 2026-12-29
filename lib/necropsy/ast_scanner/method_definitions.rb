@@ -4,12 +4,72 @@ module Necropsy
   class AstScanner
     private
 
-    def handle_define_method(node, context)
+    def visit_definition_loop(node, context)
+      return unless node.receiver.is_a?(Prism::ArrayNode) && arguments(node).empty? && node.block.is_a?(Prism::BlockNode)
+      return unless context.owner && context.static_ancestry && context.current_caller_id == context.root_id
+
+      elements = node.receiver.elements
+      return unless elements.size.between?(1, FlowInterpreter::MAX_ATOMS)
+      return unless elements.all? { |item| literal_name?(item) && item.type == elements.first.type && item.unescaped.valid_encoding? }
+
+      block = node.block
+      return unless block.parameters.is_a?(Prism::BlockParametersNode) && block.parameters.locals.empty?
+
+      parameters = block.parameters.parameters
+      parameter = parameters&.requireds&.first
+      return unless parameter.is_a?(Prism::RequiredParameterNode) && parameters.compact_child_nodes.one?
+      return unless block.body.is_a?(Prism::StatementsNode) && block.body.body.one?
+
+      call = block.body.body.first
+      return unless call.is_a?(Prism::CallNode) && !call.receiver && %i[define_method define_singleton_method].include?(call.name)
+      return if context.singleton_scope && call.name == :define_singleton_method
+
+      argument = arguments(call).first
+      return unless arguments(call).one? && argument.is_a?(Prism::LocalVariableReadNode) && argument.name == parameter.name
+
+      selectors = captured_selectors(call.block, parameter.name)
+      return unless selectors
+
+      handler = call.name == :define_method ? method(:handle_define_method) : method(:handle_define_singleton_method)
+      kind = elements.first.is_a?(Prism::SymbolNode) ? :symbol_set : :string_set
+      nested = context.dup
+      nested.static_ancestry = false
+      elements.each do |item|
+        fact = ValueFact.new(kind: kind, values: [item.unescaped], origin: :literal)
+        nested.flow_result = FlowResult.new(value_facts: selectors.transform_values { fact })
+        handler.call(call, nested, method_name: item.unescaped)
+      end
+    end
+
+    def captured_selectors(block, name)
+      return unless block.is_a?(Prism::BlockNode) && !block.locals.include?(name)
+
+      selectors = {}.compare_by_identity
+      pending = block.compact_child_nodes
+      until pending.empty?
+        node = pending.pop
+        case node
+        when Prism::BlockNode, Prism::LambdaNode, Prism::DefNode, Prism::ClassNode, Prism::ModuleNode, Prism::SingletonClassNode
+          return
+        when Prism::CallNode
+          argument = arguments(node).first
+          if DYNAMIC_SENDS.include?(node.name) && argument.is_a?(Prism::LocalVariableReadNode) && argument.name == name && argument.depth == 1
+            selectors[argument] = true
+          end
+        else
+          return if node.respond_to?(:name) && node.name == name && !selectors.key?(node)
+        end
+        pending.concat(node.compact_child_nodes)
+      end
+      selectors
+    end
+
+    def handle_define_method(node, context, method_name: nil)
       return false unless node.name == :define_method
       return false unless context.owner
 
       block = node.block
-      method_name = literal_argument(node, index: 0)
+      method_name ||= literal_argument(node, index: 0)
       unless method_name
         record_semantic_blocker(
           :dynamic_definition,
@@ -36,26 +96,16 @@ module Necropsy
       )
       record_module_function_copy(node, context, definition) if context.module_function
 
-      if block.is_a?(Prism::BlockNode)
-        block_context = context.dup
-        block_context.current_caller_id = definition.graph_id
-        block_context.current_method_name = method_name
-        block_context.current_kind = kind
-        block_context.singleton_scope = false
-        block_context.visibility = :public
-        block_context.module_function = false
-        block_context.static_ancestry = false
-        visit(block.body, block_context)
-      end
+      visit_definition_block(block, context, definition)
       handled_call
     end
 
-    def handle_define_singleton_method(node, context)
+    def handle_define_singleton_method(node, context, method_name: nil)
       return false unless node.name == :define_singleton_method
 
       block = node.block
       owner = definition_owner_for_call(node, context)
-      method_name = literal_argument(node, index: 0)
+      method_name ||= literal_argument(node, index: 0)
       unless owner && method_name
         record_semantic_blocker(
           :dynamic_singleton_definition,
@@ -81,19 +131,24 @@ module Necropsy
         name: method_name,
         visibility: :public
       )
-      if block.is_a?(Prism::BlockNode)
-        block_context = context.dup
-        block_context.owner = owner
-        block_context.current_caller_id = definition.graph_id
-        block_context.current_method_name = method_name
-        block_context.current_kind = :singleton_method
-        block_context.singleton_scope = false
-        block_context.visibility = :public
-        block_context.module_function = false
-        block_context.static_ancestry = false
-        visit(block.body, block_context)
-      end
+      visit_definition_block(block, context, definition)
       handled_call
+    end
+
+    def visit_definition_block(block, context, definition)
+      return unless block.is_a?(Prism::BlockNode)
+
+      block_context = context.dup
+      block_context.owner = definition.owner
+      block_context.current_caller_id = definition.graph_id
+      block_context.current_method_name = definition.name
+      block_context.current_kind = definition.kind
+      block_context.singleton_scope = false
+      block_context.visibility = :public
+      block_context.module_function = false
+      block_context.static_ancestry = false
+      visit_default_parameters(block.parameters.parameters, block_context) if block.parameters.is_a?(Prism::BlockParametersNode)
+      visit(block.body, block_context)
     end
 
     def handle_eval(node, context)
