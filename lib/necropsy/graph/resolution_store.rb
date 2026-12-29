@@ -217,6 +217,7 @@ module Necropsy
         'line' => site.line,
         'scope_match' => scope.match.to_s
       }.merge(call_site_visibility_metadata(site))
+      metadata['possible_iteration'] = true if site.metadata['possible_iteration']
       apply_context_visibility!(metadata, :unrestricted) if scope.scope_kind == :symbol && site.metadata['implicit_private_dispatch']
       metadata['message'] = site.message unless scope.scope_kind == :message
       metadata

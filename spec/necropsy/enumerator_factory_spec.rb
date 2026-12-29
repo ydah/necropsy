@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe 'Enumerator factories' do
-  def analyze(source, test: nil)
+  def analyze(source, test: nil, scheduler: nil)
     code = <<~RUBY
       class Bag
         include Enumerable
@@ -20,6 +20,7 @@ RSpec.describe 'Enumerator factories' do
     RUBY
     files = { 'bin/run.rb' => code }
     files['spec/run_spec.rb'] = test if test
+    files['config/jobs.yml'] = "handler: #{scheduler}\n" if scheduler
     with_project(files: files) do |root|
       Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
     end
@@ -227,6 +228,46 @@ RSpec.describe 'Enumerator factories' do
     RUBY
     expect(candidates(report)).not_to include('Bag#pending', 'Bag#work')
     expect(runtime_methods(report)).to contain_exactly('Bag#entries_for')
+  end
+
+  it 'keeps an iterator target eligible when the only producer is unreachable' do
+    report = analyze('class Bag; def unused = enum_for(:rows); end; Bag.new')
+
+    expect(candidates(report)).to include('Bag#unused', 'Bag#rows')
+    expect(runtime_methods(report)).to be_empty
+  end
+
+  it 'keeps the possible target when tests call the production factory' do
+    report = analyze('class Bag; def staged = enum_for(:rows); end', test: 'Bag.new.staged.next')
+
+    expect(candidates(report)).not_to include('Bag#staged', 'Bag#rows')
+    expect(runtime_methods(report)).to be_empty
+  end
+
+  it 'keeps the whole deferred path when a scheduler can reach the producer' do
+    report = analyze(<<~RUBY, scheduler: 'start_task')
+      class Bag
+        def start_task = prepare
+        private def prepare = enum_for(:pending)
+        private def pending = yield(work)
+        private def work = 1
+      end
+    RUBY
+
+    expect(candidates(report)).not_to include('Bag#start_task', 'Bag#prepare', 'Bag#pending', 'Bag#work')
+    expect(runtime_methods(report)).to be_empty
+  end
+
+  it 'retains the target of an independent uncertain call even if a producer is unreachable' do
+    report = analyze(<<~RUBY, scheduler: 'start_task')
+      class Bag
+        def unused = enum_for(:rows)
+        def start_task = rows {}
+      end
+    RUBY
+
+    expect(candidates(report)).not_to include('Bag#rows')
+    expect(candidates(report)).to include('Bag#unused')
   end
 
   it 'keeps iteration in tests out of runtime reachability' do

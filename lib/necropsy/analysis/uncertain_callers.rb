@@ -9,8 +9,17 @@ module Necropsy
       end
 
       def call
-        propagate_uncertainty
+        origins = propagate_uncertainty
         protect_module_function_sources
+        graph.remove_uninvoked_iterations do |blocker|
+          caller_id = dispatch_caller(blocker)
+          producer = graph.nodes.exact(caller_id)
+          next false unless producer&.method? && graph.analyze_source?(producer.file)
+          next false if reachable?(caller_id) || reachability.test_paths.key?(caller_id) || origins.key?(caller_id)
+          next false if graph.dynamic_alive?(caller_id) || graph.matching_blockers(producer).any?
+
+          graph.methods_in_blocker_scope(blocker).none? { |target| origins.key?(target.graph_id) }
+        end
       end
 
       private
@@ -48,8 +57,8 @@ module Necropsy
         dispatches = blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
         constructors = graph.call_sites_for_message('new').select { |site| unknown_constructor_call?(site) }.group_by(&:caller_id)
         unrooted_loads = graph.observation.dig('unrooted_load_units', 'count') != 0
-        return unless unrooted_loads || references.any? || bodies.any? || dispatches.each_key.any? { |id| reachable?(id) } ||
-                      constructors.each_key.any? { |id| reachable?(id) }
+        return {} unless unrooted_loads || references.any? || bodies.any? || dispatches.each_key.any? { |id| reachable?(id) } ||
+                         constructors.each_key.any? { |id| reachable?(id) }
 
         production = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
         seeds = dispatches.filter_map { |caller_id, blockers| blockers if production.key?(caller_id) }.flatten(1)
@@ -98,6 +107,7 @@ module Necropsy
             add_blocker(callee_id, caller_id, *origin) unless reachable?(callee_id)
           end
         end
+        origins
       end
 
       def activate_bodies(definitions, pending, &)

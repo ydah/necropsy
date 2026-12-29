@@ -62,6 +62,16 @@ module Necropsy
       blocker_method_candidates(blocker).select { |node| node.method? && blocker_scope_matches_node?(blocker, node) }
     end
 
+    def remove_uninvoked_iterations
+      return unless @blockers.any? { |blocker| blocker.metadata['possible_iteration'] }
+
+      remove_blockers_matching(validate_retained: false) do |blocker|
+        blocker.metadata['possible_iteration'] && blocker.metadata['resolution_store'] &&
+          blocker.source == 'rta' && blocker.kind == :unknown_dispatch && blocker.scope_kind == :symbol &&
+          blocker.caller_domain == :runtime && yield(blocker)
+      end
+    end
+
     private
 
     def blocker_method_candidates(blocker)
