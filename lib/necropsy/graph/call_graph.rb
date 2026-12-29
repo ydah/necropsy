@@ -140,7 +140,7 @@ module Necropsy
           reason: reason,
           evidence: evidence
         )
-        entry_points << entry unless entry_points.include?(entry)
+        store.add_entry_point(entry)
       end
     end
 

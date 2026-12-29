@@ -67,6 +67,49 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph.entry_points.map(&:node_id)).to eq(['Sample#run'])
   end
 
+  it 'preserves entry point order and compares evidence by value' do
+    graph = graph_with(nodes: [node('Sample#run'), node('Sample#stop')])
+
+    graph.add_entry_point('Sample#run', :main_script, evidence: { 'count' => 1 })
+    graph.add_entry_point('Sample#stop', :main_script)
+    graph.add_entry_point('Sample#run', :main_script, evidence: { 'count' => 1.0 })
+    graph.add_entry_point('Sample#run', :main_script, domain: :external, evidence: { 'count' => 1 })
+    graph.add_entry_point('Sample#run', :main_script, evidence: { 'count' => 2 })
+
+    roots = graph.entry_points.map { |entry| [entry.node_id, entry.domain, entry.evidence['count']] }
+    expected = [
+      ['Sample#run', :runtime, 1],
+      ['Sample#stop', :runtime, nil],
+      ['Sample#run', :external, 1],
+      ['Sample#run', :runtime, 2]
+    ]
+    expect(roots).to eql(expected)
+  end
+
+  it 'deduplicates against a modified entry point array from a frozen store' do
+    graph = graph_with(nodes: [node('Sample#run'), node('Sample#stop')])
+    graph.add_entry_point('Sample#run', :main_script)
+    entries = graph.store.freeze.entry_points
+    entries[0] = Necropsy::Root.new('Sample#stop', :main_script)
+
+    graph.add_entry_point('Sample#stop', :main_script)
+    graph.add_entry_point('Sample#run', :main_script)
+
+    expect(graph.entry_points).to equal(entries)
+    expect(entries.map(&:node_id)).to eq(['Sample#stop', 'Sample#run'])
+  end
+
+  it 'deduplicates entry points after applying an analyzer result' do
+    graph = graph_with(nodes: [node('Sample#run'), node('Sample#stop')])
+    graph.add_entry_point('Sample#run', :main_script)
+    graph.apply_result(analyzer_result)
+
+    graph.add_entry_point('Sample#run', :main_script)
+    graph.add_entry_point('Sample#stop', :main_script)
+
+    expect(graph.entry_points.map(&:node_id)).to eq(['Sample#run', 'Sample#stop'])
+  end
+
   it 'applies analyzer results only for known graph nodes' do
     caller = node('Sample#caller', name: 'caller')
     callee = node('Sample#callee', name: 'callee')
