@@ -22,19 +22,24 @@ module Necropsy
     end
 
     def index_accessor_override(node, receiver, nesting, file)
-      owner = if !receiver || receiver.is_a?(Prism::SelfNode)
-                nesting.first
-              elsif (name = constant_name(receiver))
-                resolve_candidate_group(constant_candidates(name, nesting))
-              end
+      local = !receiver || receiver.is_a?(Prism::SelfNode)
+      owner = local ? nesting.first : constant_name(receiver)
       return unless owner
 
       forwarding = node.body&.breadth_first_search do |child|
         child.is_a?(Prism::ForwardingSuperNode) || (child.is_a?(Prism::SuperNode) && arguments(child).any? { |arg| !literal_name?(arg) })
       end
-      declarations = (@accessor_overrides[node.name] ||= {})
-      key = receiver ? "#{owner}." : "#{owner}#"
-      (declarations[key] ||= []) << [file, node.location.start_offset, forwarding ? :forward : :custom]
+      declaration = [file, node.location.start_offset, forwarding ? :forward : :custom]
+      (@accessor_overrides[node.name] ||= []) << [owner, local ? nil : nesting, receiver ? '.' : '#', declaration]
+    end
+
+    def resolve_accessor_overrides
+      @accessor_overrides.transform_values! do |entries|
+        entries.each_with_object({}) do |(owner, nesting, separator, declaration), tables|
+          owner = constant_namespace(constant_fact_for(owner, nesting)) if nesting
+          (tables["#{owner}#{separator}"] ||= []) << declaration if owner
+        end
+      end
     end
 
     def accessor_override(node, context, owner)

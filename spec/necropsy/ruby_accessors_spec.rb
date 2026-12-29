@@ -155,6 +155,42 @@ RSpec.describe 'Ruby accessor declarations' do
     end
   end
 
+  ['def Host.attr_reader(name) = name', 'class << Host; def attr_reader(name) = name; end'].each do |definition|
+    it "resolves the owner of #{definition} after indexing later files" do
+      files = {
+        'bin/run.rb' => <<~RUBY,
+          require_relative '../lib/host'
+          module App
+            #{definition}
+            Host.attr_reader :token
+          end
+        RUBY
+        'lib/host.rb' => 'class Host; end'
+      }
+      with_project(files: files) do |root|
+        expect(definitions(scan_project(root))).to eq([['Host.attr_reader', :public]])
+        expect(Necropsy.analyze(root: root).findings).to be_empty
+      end
+    end
+  end
+
+  it 'uses the real class for singleton definitions through constant aliases' do
+    source = <<~RUBY
+      class Host; end
+      Target = Host
+      def Target.attr(name) = name
+      class << Target
+        def attr_reader(name) = name
+      end
+      Host.attr :token
+      Target.attr_reader :label
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      expect(definitions(scan_project(root)).map(&:first)).to eq(%w[Host.attr Host.attr_reader])
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
   it 'tracks private accessor overrides inside singleton-class statements' do
     source = <<~RUBY
       class Host

@@ -282,6 +282,8 @@ module Necropsy
         return [context.owner, context.current_kind == :instance_method ? :instance : :constant]
       end
 
+      return [singleton_class_owner(node.receiver, context), :constant] if constant_name(node.receiver)
+
       receiver = classify_receiver(node.receiver, context)
       receiver.values_at(:name, :kind)
     end

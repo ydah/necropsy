@@ -479,7 +479,7 @@ module Necropsy
       name = constant_name(expression)
       return unless name
 
-      resolve_candidate_group(constant_candidates(name, context.lexical_nesting))
+      constant_namespace(constant_fact_for(name, context.lexical_nesting))
     end
   end
 end

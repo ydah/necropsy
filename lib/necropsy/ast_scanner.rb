@@ -179,6 +179,7 @@ module Necropsy
     def scan(parsed_files: {})
       ordered_files = files.sort_by { |file| project.relative_path(file) }
       collect_constant_facts(ordered_files, parsed_files)
+      resolve_accessor_overrides
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
       record_lifecycle_callbacks
       record_convention_callbacks
