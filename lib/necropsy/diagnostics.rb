@@ -29,11 +29,22 @@ module Necropsy
       external_path = reachability.witness(graph_id, kind: :external)
       return with_source_incompleteness(alive_payload(node, external_path, :external)) if external_path
 
-      finding = finding_for(graph_id)
+      finding = report.finding_for_definition(graph_id)
       return with_source_incompleteness(dead_payload(node, finding)) if finding&.classification == :blocked
 
       test_path = reachability.witness(graph_id, kind: :test)
       return with_source_incompleteness(alive_payload(node, test_path, :test)) if test_path
+
+      observed_evidences = graph.alive_evidences(graph_id)
+      if observed_evidences.any?
+        payload = {
+          'status' => 'alive',
+          'kind' => 'observed',
+          'node' => node.to_h,
+          'evidences' => observed_evidences.map(&:to_h)
+        }
+        return with_source_incompleteness(payload)
+      end
 
       with_source_incompleteness(dead_payload(node, finding))
     end
@@ -45,7 +56,7 @@ module Necropsy
 
       node = lookup.node
 
-      finding = finding_for(node.graph_id)
+      finding = report.finding_for_definition(node.graph_id)
       return with_source_incompleteness({ 'status' => 'alive', 'node' => node.to_h }) unless finding
 
       payload = {
@@ -125,7 +136,7 @@ module Necropsy
       step
     end
 
-    def dead_payload(node, finding = finding_for(node.graph_id))
+    def dead_payload(node, finding)
       blockers = finding ? finding.blockers : graph.matching_blockers(node)
       {
         'status' => finding&.classification == :blocked ? 'blocked' : 'dead',
@@ -135,10 +146,6 @@ module Necropsy
         'uncertainties' => graph.uncertainties(node.graph_id),
         'blockers' => blockers.map(&:to_h)
       }
-    end
-
-    def finding_for(node_id)
-      report.findings.find { |candidate| candidate.node.graph_id == node_id }
     end
 
     def nearest_alive(node_id)
@@ -219,19 +226,21 @@ module Necropsy
                  when 'why_not' then WhyNotRenderer.new(payload).render
                  when 'ambiguous' then render_ambiguous(payload)
                  when 'not_found' then render_missing(payload)
-                 else "#{node_reference(payload['node'])} is alive and has no dead-code finding."
                  end
       append_source_incompleteness(rendered, payload)
     end
 
     def render_alive(payload)
+      return "#{node_reference(payload.fetch('node'))} is alive and has no dead-code finding." unless payload.key?('kind')
+
       lines = ["Alive (#{payload.fetch('kind')}): #{node_reference(payload.fetch('node'))}"]
-      payload.fetch('path').each_with_index do |step, index|
+      payload.fetch('path', []).each_with_index do |step, index|
         suffix = step['entry_reason'] ? " entry=#{step['entry_reason']}" : ''
         suffix += " domain=#{step['root_domain']}" if step['root_domain']
         lines << "  #{index}. #{node_reference(step.fetch('node'))}#{suffix}"
         Array(step.dig('edge', 'evidences')).each { |evidence| lines << render_evidence(evidence) }
       end
+      payload.fetch('evidences', []).each { |evidence| lines << render_evidence(evidence) }
       lines.join("\n")
     end
 

@@ -31,7 +31,9 @@ RSpec.describe Necropsy::Diagnostics do
     Necropsy::Report.new(root: '/repo', graph: graph, findings: [dead_finding], reachability: reachability)
   end
 
-  it 'explains an alive node with its shortest evidenced path' do
+  it 'explains an observed and statically reachable node with its shortest evidenced path' do
+    graph.add_alive(alive.id, evidence(analyzer: :coverage, kind: :alive))
+
     payload = diagnostics.why(alive.id)
 
     expect(payload).to include('status' => 'alive', 'kind' => 'runtime')
@@ -42,6 +44,27 @@ RSpec.describe Necropsy::Diagnostics do
       'callee' => include('symbol_id' => alive.symbol_id, 'definition_id' => alive.definition_id)
     )
     expect(diagnostics.render(payload)).to include('Alive (runtime)', 'via name_resolution', 'exe/tool:3')
+  end
+
+  it 'shows the runtime evidence for an observed definition without a path' do
+    observed_evidence = evidence(analyzer: :coverage, kind: :alive, details: 'Coverage marked Sample#alive as executed')
+    observed_graph = graph_with(nodes: [alive])
+    observed_graph.add_alive(alive.id, observed_evidence)
+    observed_report = Necropsy::Report.new(
+      root: '/repo', graph: observed_graph, findings: [], reachability: Necropsy::Reachability::Engine.new(observed_graph).call
+    )
+    observed_diagnostics = described_class.new(observed_report)
+
+    payload = observed_diagnostics.why(alive.id)
+
+    expect(payload).to include(
+      'status' => 'alive',
+      'kind' => 'observed',
+      'node' => alive.to_h,
+      'evidences' => [include('analyzer' => 'coverage', 'kind' => 'alive', 'details' => observed_evidence.details)]
+    )
+    expect(payload).not_to have_key('path')
+    expect(observed_diagnostics.render(payload)).to include('Alive (observed)', 'via coverage', observed_evidence.details)
   end
 
   it 'explains external reachability with root domain and provenance' do
@@ -142,6 +165,15 @@ RSpec.describe Necropsy::Diagnostics do
 
     expect(payload).to include('status' => 'not_found')
     expect(payload.fetch('suggestions')).to include(alive.id)
+  end
+
+  it 'renders an alive definition with no finding and preserves the compact JSON payload' do
+    payload = diagnostics.explain(alive.id)
+
+    expect(JSON.parse(diagnostics.render(payload, format: :json))).to eq(
+      'status' => 'alive', 'node' => alive.to_h
+    )
+    expect(diagnostics.render(payload)).to eq('Sample#alive [Sample#alive] is alive and has no dead-code finding.')
   end
 
   it 'renders score components as human and JSON explanations' do
