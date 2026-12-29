@@ -123,6 +123,134 @@ RSpec.describe 'qualified constant receivers' do
     expect(findings(analyze(source))).to include('Worker#perform' => :blocked)
   end
 
+  {
+    'an included mixin' => [nil, 'include Jobs'],
+    'a prepended mixin' => [nil, 'prepend Jobs'],
+    'a mixin prepended to an ancestor' => ['prepend Jobs', nil]
+  }.each do |description, (base_relation, caller_relation)|
+    it "keeps an unqualified receiver when #{description} can shadow the superclass constant" do
+      source = <<~RUBY
+        class Worker
+          def self.perform = :worker
+          def self.other = :unused
+        end
+        class Original
+          def self.perform = :original
+        end
+        module Jobs
+          JOB = Worker
+        end
+        class Base
+          #{base_relation}
+          JOB = Original
+        end
+        class Caller < Base
+          #{caller_relation}
+          def self.run
+            klass = JOB
+            klass.perform
+          end
+        end
+      RUBY
+
+      sandbox = Module.new
+      sandbox.module_eval(source)
+      expect(sandbox::Caller.run).to eq(:worker)
+      report = analyze(source)
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to eq(['Worker.other'])
+    end
+  end
+
+  it 'resolves an unqualified local constant before looking in a mixin' do
+    source = <<~RUBY
+      class Worker
+        def self.perform = :worker
+      end
+      class Original
+        def self.perform = :unused
+      end
+      module Jobs
+        JOB = Original
+      end
+      class Base
+        JOB = Original
+      end
+      class Caller < Base
+        prepend Jobs
+        JOB = Worker
+        def self.run
+          klass = JOB
+          klass.perform
+        end
+      end
+    RUBY
+
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run).to eq(:worker)
+    expect(findings(analyze(source))).to eq('Original.perform' => :unreachable)
+  end
+
+  {
+    'a conditional write' => 'JOB = Worker if true',
+    'a case arm' => 'case true; when true; JOB = Worker; end',
+    'a multiple assignment' => 'JOB, OTHER = Worker, nil',
+    'a compound assignment' => 'JOB &&= Worker'
+  }.each do |description, write|
+    it "keeps an unqualified receiver after #{description}" do
+      source = <<~RUBY
+        class Worker
+          def self.perform = :worker
+          def self.other = :unused
+        end
+        class Original
+          def self.perform = :original
+        end
+        JOB = Original
+        class Caller
+          #{write}
+          def self.run
+            klass = JOB
+            klass.perform
+          end
+        end
+      RUBY
+
+      sandbox = Module.new
+      sandbox.module_eval(source)
+      expect(sandbox::Caller.run).to eq(:worker)
+      report = analyze(source)
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to eq(['Worker.other'])
+    end
+  end
+
+  it 'does not assume a conditional class declaration shadows an existing constant' do
+    source = <<~RUBY
+      class Worker
+        def self.perform = :worker
+        def self.other = :unused
+      end
+      class Caller
+        if false
+          class Worker
+            def self.perform = :nested
+          end
+        end
+        JOB = Worker
+        def self.run
+          klass = JOB
+          klass.perform
+        end
+      end
+    RUBY
+
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run).to eq(:worker)
+    report = analyze(source)
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to eq(['Worker.other'])
+  end
+
   it 'uses the first lexical binding of the qualifier and supports an explicit top-level qualifier' do
     source = <<~RUBY
       module Registry
