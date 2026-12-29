@@ -81,7 +81,8 @@ module Necropsy
         visited_files = Set.new
         production.each_key do |definition_id|
           definition = graph.nodes.exact(definition_id)
-          next unless definition.method? && visited_files.add?(definition.file)
+          next if definition.file_root?
+          next unless visited_files.add?(definition.file)
 
           unit = graph.nodes["file:#{definition.file}"]
           next unless file_unit?(unit) && !reachable?(unit.graph_id)

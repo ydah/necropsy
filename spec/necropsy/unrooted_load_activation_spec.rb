@@ -99,6 +99,24 @@ RSpec.describe 'unrooted file activation' do
     end
   end
 
+  it 'considers the file loaded when its only production root is a Rails callback block' do
+    source = <<~RUBY
+      class Work
+        def self.execute = :active
+        def self.spare = :unused
+      end
+      def helper = Work.execute
+      class Controller < ApplicationController
+        before_action { helper }
+      end
+    RUBY
+    report = analyze({ 'app/controllers/controller.rb' => source }, frameworks: ['rails'])
+
+    expect(findings(report).fetch('Work.execute')).to have_attributes(classification: :blocked)
+    expect(findings(report).fetch('Work.spare')).to be_actionable
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Work.execute').graph_id)
+  end
+
   it 'protects a private load-time helper in an external API file' do
     source = <<~RUBY_SOURCE
       class API
