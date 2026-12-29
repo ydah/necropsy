@@ -11,7 +11,9 @@ module Necropsy
       def call
         dispatches = graph.blockers.select { |blocker| unresolved_invocation?(blocker) }.group_by { |blocker| dispatch_caller(blocker) }
         constructors = graph.call_sites_for_message('new').select { |site| unknown_constructor_call?(site) }.group_by(&:caller_id)
-        return unless dispatches.each_key.any? { |id| reachable?(id) } || constructors.each_key.any? { |id| reachable?(id) }
+        unrooted_loads = graph.observation.dig('unrooted_load_units', 'count') != 0
+        return unless unrooted_loads || dispatches.each_key.any? { |id| reachable?(id) } ||
+                      constructors.each_key.any? { |id| reachable?(id) }
 
         production = Reachability::Engine.new(graph).production_paths { |evidence| invocation_edge?(evidence) }
         seeds = dispatches.filter_map { |caller_id, blockers| blockers if production.key?(caller_id) }.flatten(1)
@@ -19,17 +21,19 @@ module Necropsy
         origins = {}
         pending = {}
         constructor_shapes = Set.new
-        enqueue_target = lambda do |node, metadata|
+        enqueue_target = lambda do |node, metadata, target = node|
           callee_id = node.graph_id
           next if node.test || origins.key?(callee_id) || production.key?(callee_id)
 
-          origins[callee_id] = [node, metadata]
+          origins[callee_id] = [target, metadata]
           queue << callee_id
         end
         activate_targets(seeds, pending, &enqueue_target)
         constructors.each do |caller_id, sites|
           activate_initializers(sites, constructor_shapes, &enqueue_target) if production.key?(caller_id)
         end
+
+        activate_load_units(production, &enqueue_target) if unrooted_loads
 
         head = 0
         while head < queue.length
@@ -53,6 +57,19 @@ module Necropsy
       private
 
       attr_reader :graph, :reachability
+
+      def activate_load_units(production)
+        visited_files = Set.new
+        production.each_key do |definition_id|
+          definition = graph.nodes.exact(definition_id)
+          next unless definition.method? && visited_files.add?(definition.file)
+
+          unit = graph.nodes["file:#{definition.file}"]
+          next unless unit&.kind == :block_entry && unit.defined_via == :file && !unit.test && !reachable?(unit.graph_id)
+
+          yield unit, { 'file' => unit.file, 'line' => definition.line, 'load_unit_definition_id' => unit.graph_id }, definition
+        end
+      end
 
       def activate_targets(blockers, pending)
         with_site, without_site = blockers.partition { |blocker| blocker.metadata.key?('call_site_id') }
@@ -124,7 +141,10 @@ module Necropsy
       def add_blocker(callee_id, caller_id, target, metadata)
         return if graph.dynamic_alive?(callee_id) || graph.matching_blockers(callee_id).any?
 
-        reason = if callee_id == target.graph_id
+        load_unit_id = metadata['load_unit_definition_id']
+        reason = if load_unit_id
+                   "May be called when #{target.file} is loaded to define #{target.symbol_id}"
+                 elsif callee_id == target.graph_id
                    'Class#new may invoke this initializer through an unresolved receiver'
                  else
                    "May be called through #{target.symbol_id}, a possible target of unresolved dispatch"
@@ -135,8 +155,8 @@ module Necropsy
                             scope_value: callee_id,
                             source: :reachability,
                             reason: reason,
-                            suggested_action: :review_receiver_flow,
-                            metadata: metadata.slice('caller_id', 'call_site_id', 'file', 'line').merge(
+                            suggested_action: load_unit_id ? :review_load_paths : :review_receiver_flow,
+                            metadata: metadata.slice('caller_id', 'call_site_id', 'file', 'line', 'load_unit_definition_id').merge(
                               'target_definition_id' => target.graph_id, 'via_definition_id' => caller_id
                             )
                           ))
