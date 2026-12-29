@@ -11,17 +11,19 @@ module Necropsy
       # shortcut: extracts helper tokens without validating the pattern, use a parser if validation is needed
       NODE_PATTERN_HELPER_TOKENS = %r{
         ".*?" | /(?:\\/|[^/])*(?<!\\)/[imxo]* | :[\w+@*/?!<>=~|%^&-]+ |
-        \#(?:[A-Z:][a-zA-Z_:]+\.[a-z][a-zA-Z0-9_]*[!?]?|([a-z][a-zA-Z0-9_]*[!?]?)) |
+        \#(?:([A-Z:][a-zA-Z_:]+)\.)?([a-z][a-zA-Z0-9_]*[!?]?) |
         \#[^\n]*
       }x
-      private_constant :NODE_PATTERN_MACRO_OWNERS, :NODE_PATTERN_HELPER_TOKENS
+      NODE_PATTERN_RECEIVER = /\A(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*\z/
+      private_constant :NODE_PATTERN_MACRO_OWNERS, :NODE_PATTERN_HELPER_TOKENS, :NODE_PATTERN_RECEIVER
 
       def initialize(scanner)
         @scanner = scanner
       end
 
       %i[
-        add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record constant_candidates constant_name
+        add_definition add_generated_methods add_scanned_call_site arguments callback_names class_record
+        constant_candidates constant_fact_for constant_name
         convention_ancestors custom_validator_names definition_macro_overridden? delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
         literal_argument literal_name? literal_value method_kind_and_separator project record_delegate_target
@@ -283,11 +285,25 @@ module Necropsy
           return
         end
 
-        pattern.unescaped.scan(NODE_PATTERN_HELPER_TOKENS).flatten.compact.uniq.each do |message|
+        seen = Set.new
+        nesting = [context.owner]
+        pattern.unescaped.scan(NODE_PATTERN_HELPER_TOKENS) do |receiver, message|
+          next unless message && seen.add?([receiver, message])
+
+          candidates = nesting
+          if receiver
+            next unless NODE_PATTERN_RECEIVER.match?(receiver)
+
+            # RuboCop compiles the method with string class_eval in the declaring owner.
+            fact = constant_fact_for(receiver, nesting)
+            next unless fact.exact_class_object? && known_constant_key(fact.values)
+
+            candidates = fact.values
+          end
           add_scanned_call_site(
             source_node: pattern, context: matcher_context, role: :call,
-            message: message, receiver_kind: :implicit, receiver_name: context.owner,
-            metadata: { 'original_message' => message, 'receiver_candidates' => [context.owner] }
+            message: message, receiver_kind: receiver ? :constant : :implicit, receiver_name: candidates.first,
+            metadata: { 'original_message' => message, 'receiver_candidates' => candidates }
           )
         end
       end

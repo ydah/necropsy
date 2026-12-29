@@ -69,6 +69,81 @@ RSpec.describe 'RuboCop node pattern methods' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'treats a generated event handler as a RuboCop callback' do
+    source = <<~RUBY
+      class Checker < RuboCop::Cop::Base
+        def_node_matcher :on_send, '#allowed?'
+        def_node_search :after_block, '#found?'
+        private def allowed?(node) = true
+        private def found?(node) = true
+      end
+    RUBY
+    root = create_project(files: { 'lib/cop.rb' => source }, config: { frameworks: ['rubocop'] })
+    report = Necropsy.analyze(root: root)
+    expect(report.reachability.runtime_alive).to include(
+      *%w[on_send after_block allowed? found?].map { |name| report.graph.nodes.fetch("Checker##{name}").graph_id }
+    )
+  end
+
+  it 'resolves qualified matcher predicates from the generated method namespace' do
+    source = <<~RUBY
+      module Matcher
+        module_function
+
+        def allowed?(node) = downstream(node)
+        def downstream(node) = node
+        def absolute?(node) = node
+      end
+      module Rules
+        module Matcher
+          def self.allowed?(node) = node
+          def self.explicit?(node) = node
+        end
+        class Checker < RuboCop::Cop::Base
+          module Tools
+            def self.allowed?(node) = node
+          end
+
+          def_node_matcher :candidate?, <<~PATTERN
+            (send {#Matcher.allowed? #::Matcher.absolute? #Rules::Matcher.explicit? #Tools.allowed?} :=== _)
+          PATTERN
+          def on_send(node) = candidate?(node)
+          private def allowed?(node) = node
+        end
+      end
+    RUBY
+    root = create_project(files: { 'lib/cop.rb' => source }, config: { frameworks: ['rubocop'] })
+    report = Necropsy.analyze(root: root)
+    graph = report.graph
+    matcher = graph.nodes.fetch('Rules::Checker#candidate?')
+    sites = graph.call_sites.select { |site| site.caller_id == matcher.graph_id }
+
+    expect(sites).to all(have_attributes(receiver_kind: :constant, file: matcher.file, line: matcher.line))
+    expect(sites.map { |site| [site.receiver_name, site.message] }).to contain_exactly(
+      ['Matcher', 'allowed?'], ['Matcher', 'absolute?'], ['Rules::Matcher', 'explicit?'], ['Rules::Checker::Tools', 'allowed?']
+    )
+    alive = %w[Matcher.allowed? Matcher.downstream Matcher.absolute? Rules::Matcher.explicit? Rules::Checker::Tools.allowed?]
+    expect(report.reachability.runtime_alive).to include(*alive.map { |name| graph.nodes.fetch(name).graph_id })
+    dead = %w[Rules::Matcher.allowed? Rules::Checker#allowed?].map { |name| graph.nodes.fetch(name).graph_id }
+    expect(report.reachability.runtime_alive & dead).to be_empty
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'skips qualified-looking text in large regexp literals, strings and comments, and rejects malformed receivers' do
+    regexp_contents = '#Matcher.regexp? ' * 8_192
+    scan = scan_source(<<~RUBY)
+      module Matcher; end
+      class Checker < RuboCop::Cop::Base
+        def_node_matcher :candidate?, <<~'PATTERN'
+          (str {/#{regexp_contents}\\/#Matcher.regexp?/ "#Matcher.quoted?" #Matcher.allowed?}) # see #Matcher.comment?
+        PATTERN
+        def_node_matcher :invalid?, '#Matcher::.allowed?'
+      end
+    RUBY
+
+    expect(scan.call_sites).to contain_exactly(have_attributes(message: 'allowed?', receiver_kind: :constant, receiver_name: 'Matcher'))
+  end
+
   it 'protects possible private predicates and their callees when a used matcher pattern is dynamic' do
     source = <<~RUBY
       class Checker < RuboCop::Cop::Base

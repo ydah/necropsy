@@ -155,7 +155,7 @@ module Necropsy
 
         definition_frameworks = case definition.defined_via
                                 when :def then frameworks
-                                when :alias_method, :define_method, :define_singleton_method then rubocop
+                                when :alias_method, :define_method, :define_singleton_method, *NODE_PATTERN_MACROS then rubocop
                                 else next
                                 end
         next if definition_frameworks.empty?
