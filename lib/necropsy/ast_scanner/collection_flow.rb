@@ -43,7 +43,8 @@ module Necropsy
 
       def record_join(result, inputs)
         return unless inputs.any? do |value|
-          value.origin == 'call_result' || value.exact_instance_types? || value.exact_class_object? || @joins&.key?(value)
+          value.origin == 'call_result' || value.exact_instance_types? || value.exact_class_object? ||
+          value.kind == :container || @joins&.key?(value)
         end
 
         (@joins ||= {}.compare_by_identity)[result] = inputs
@@ -75,7 +76,31 @@ module Necropsy
 
       def record_syntax_read(node, fact, &emit)
         key = source_key(node, fact)
+        (@possible_reads ||= []) << fact if captured_read?(node) && fact&.kind == :container
         (@syntax_reads ||= []) << [key, captured_read?(node), emit] if key
+      end
+
+      def possible_read(node, context)
+        key = contained_key(node, context.flow_result&.fact_for(node))
+        (@possible_reads ||= []) << key if key
+      end
+
+      def record_block_result(block, context)
+        possible_read(block.body.body.last, context) if block.body.is_a?(Prism::StatementsNode)
+      end
+
+      def record_container(node, context)
+        flow = context.flow_result
+        container = flow&.fact_for(node) || node
+        node.elements.each do |element|
+          value = element.is_a?(Prism::AssocNode) ? element.value : element
+          key = contained_key(value, flow&.fact_for(value))
+          next unless key
+
+          @contents ||= {}.compare_by_identity
+          (@contents[container] ||= []) << key
+        end
+        (@possible_reads ||= []) << container if context.current_method_name && flow&.return_fact.equal?(container)
       end
 
       def record_arguments(node, context, site = nil)
@@ -107,6 +132,10 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
+        if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
+           !PASSIVE_READS.include?(site&.message)
+          (@possible_reads ||= []) << (receiver_fact || node.receiver)
+        end
         if site && ENUMERATOR_READS.include?(site.message)
           possible = possible_instances(receiver_fact)
           site.metadata['possible_collection_receiver'] = possible if possible
@@ -159,6 +188,12 @@ module Necropsy
       end
 
       private
+
+      def contained_key(node, fact)
+        return fact || node if fact&.kind == :container || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
+
+        source_key(node, fact)
+      end
 
       def source_key(node, fact)
         return fact if fact&.origin == 'call_result' || @joins&.key?(fact)
@@ -261,6 +296,7 @@ module Necropsy
 
       def mark_chain(key, flag, uncertain: false)
         while key
+          @contents&.delete(key)&.each { |member| mark_chain(member, 'enumerator_escaped') }
           if (inputs = alternatives(key))
             inputs.each { |input| mark_chain(input, flag, uncertain: true) }
             break

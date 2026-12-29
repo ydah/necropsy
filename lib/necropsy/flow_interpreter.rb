@@ -79,6 +79,8 @@ module Necropsy
                 evaluate_declaration(node)
               when Prism::ParenthesesNode
                 evaluate(node.body)
+              when Prism::BeginNode
+                node.rescue_clause || node.ensure_clause ? evaluate_unsupported(node) : evaluate(node.statements)
               when Prism::IfNode
                 evaluate_if(node)
               when Prism::CaseNode
@@ -89,6 +91,10 @@ module Necropsy
                 evaluate_when(node)
               when Prism::AndNode, Prism::OrNode
                 evaluate_logical(node)
+              when Prism::LocalVariableAndWriteNode, Prism::LocalVariableOrWriteNode
+                current = @locals.fetch(node.name) { nil_fact }
+                evaluate_unsupported(node)
+                @locals[node.name] = uncertain_join(node.type, [current, @value_facts[node.value]].compact)
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode

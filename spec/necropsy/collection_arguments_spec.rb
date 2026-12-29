@@ -68,6 +68,9 @@ RSpec.describe 'Collection iteration arguments' do
     '[].chain(Bag.new).size',
     '[].chain(Bag.new.map).inspect',
     '[].chain(*[Bag.new.map])',
+    'items = [Bag.new.map]; items.size',
+    'items = [Bag.new.map]; [].chain(*items)',
+    'items = [Bag.new.map]; [].chain(*items).first(0)',
     '[].chain(*[[1], Bag.new]).first',
     'items = [Bag.new]; [].zip(*items)',
     'items = [Bag.new]; items.clear; [1].zip(*items)',
@@ -201,6 +204,30 @@ RSpec.describe 'Collection iteration arguments' do
   it 'does not attach a captured collection to a shadowing block parameter' do
     report = analyze('bag = Bag.new; [[]].each { |bag| [].chain(bag).first }')
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Bag#each')
+  end
+
+  [
+    'items = [Bag.new.map]; items.first.first',
+    'items = [Bag.new.map]; 1.times { [].chain(*items).first }',
+    'items = [].chain(Bag.new.map); [items].sample.first',
+    'items = [].chain(Bag.new.map); [items].shift.first',
+    'items = [].chain(Bag.new.map); a, b = items, nil; a.first',
+    'items = [].chain(Bag.new.map); other = nil; other ||= items; other.first',
+    'items = begin; [].chain(Bag.new.map); end; items.first',
+    'items = [].chain(Bag.new.map); closure = -> { items }; closure.call.first',
+    'items = [].chain(Bag.new.map); [1].map { items }.first.first',
+    '[1].map { [].chain(Bag.new.map) }.first.first',
+    '[[].chain(Bag.new.map)].each(&:first)',
+    '{x: [].chain(Bag.new.map)}.values.first.first',
+    'def self.read = [[].chain(Bag.new.map)]; read.last.first',
+    'def self.read; yield [].chain(Bag.new.map); end; read(&:first)'
+  ].each do |expression|
+    it "follows the iterator passed through #{expression}" do
+      candidates = analyze(expression).actionable_candidates.map { |finding| finding.node.symbol_id }
+
+      expect(candidates).not_to include('Bag#each')
+      expect(candidates).to include('Unrelated#each')
+    end
   end
 
   [

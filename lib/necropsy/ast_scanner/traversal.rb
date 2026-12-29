@@ -55,6 +55,15 @@ module Necropsy
         visit_def(node, context)
       when Prism::CallNode
         visit_call(node, context)
+      when Prism::YieldNode
+        @collection_flow.record_arguments(node, context)
+        visit_children(node, context)
+      when Prism::ArrayNode, Prism::HashNode
+        @collection_flow.record_container(node, context)
+        visit_children(node, context)
+      when Prism::LambdaNode
+        @collection_flow.record_block_result(node, context)
+        visit_children(node, context)
       when Prism::AliasMethodNode
         visit_alias_method_node(node, context)
       when Prism::UndefNode
@@ -68,6 +77,7 @@ module Necropsy
         record_syntax_call(node.value, context, 'to_hash', 'keyword_splat')
         visit_children(node, context)
       when Prism::MultiWriteNode
+        @collection_flow.possible_read(node.value, context)
         record_syntax_call(node.value, context, 'to_ary', 'multiple_assignment')
         visit_children(node, context)
       when Prism::SuperNode, Prism::ForwardingSuperNode
@@ -477,6 +487,9 @@ module Necropsy
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
       return if visit_block && node.name == :each && visit_definition_loop(node, context)
 
+      if visit_block && node.block.is_a?(Prism::BlockNode) && !(node.name == :times && node.receiver.is_a?(Prism::IntegerNode))
+        @collection_flow.record_block_result(node.block, context)
+      end
       if visit_block && node.block.is_a?(Prism::BlockNode) && context.current_kind == :singleton_method && (guard = method_name_guard(node))
         context = context.dup
         context.method_name_guard = guard
