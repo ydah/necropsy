@@ -364,7 +364,6 @@ module Necropsy
 
     def evaluate_array(node)
       elements = node.elements
-      return ValueFact.unknown(:array_splat) if node.contains_splat?
 
       element_facts = elements.map do |element|
         fact = evaluate(element)
@@ -372,6 +371,7 @@ module Necropsy
 
         fact
       end
+      return ValueFact.unknown(:array_splat) if node.contains_splat?
       return ValueFact.unknown(:array_budget) if elements.length > MAX_ATOMS
 
       entries = element_facts.each_with_index.to_h { |fact, index| [index.to_s, fact] }

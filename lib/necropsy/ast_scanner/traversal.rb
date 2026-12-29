@@ -61,6 +61,15 @@ module Necropsy
         kind = context.singleton_scope ? :constant : :instance
         record_method_change(node, context, :undef_method, node.names, Array(context.owner), kind)
         visit_children(node, context)
+      when Prism::SplatNode
+        record_syntax_call(node.expression, context, 'to_a', 'splat')
+        visit_children(node, context)
+      when Prism::AssocSplatNode
+        record_syntax_call(node.value, context, 'to_hash', 'keyword_splat')
+        visit_children(node, context)
+      when Prism::MultiWriteNode
+        record_syntax_call(node.value, context, 'to_ary', 'multiple_assignment')
+        visit_children(node, context)
       when Prism::SuperNode, Prism::ForwardingSuperNode
         visit_super(node, context)
       when Prism::SingletonClassNode
@@ -79,9 +88,11 @@ module Necropsy
     def visit_generic_node(node, context)
       return visit_children(node, context) unless ANCESTRY_CONTROL_FLOW_TYPES.include?(node.type)
 
-      if node.is_a?(Prism::CaseNode) && node.predicate
+      if node.is_a?(Prism::ForNode)
+        record_syntax_call(node.collection, context, 'each', 'for')
+      elsif node.is_a?(Prism::CaseNode) && node.predicate
         node.conditions.each do |clause|
-          clause.conditions.each { |condition| record_case_comparison(condition, context) }
+          clause.conditions.each { |condition| record_syntax_call(condition, context, '===', 'when') }
         end
       end
       nested_context = context.dup
@@ -89,35 +100,62 @@ module Necropsy
       visit_children(node, nested_context)
     end
 
-    def record_case_comparison(condition, context)
-      return if condition.is_a?(Prism::SplatNode)
+    def record_syntax_call(operand, context, message, operation)
+      return if !operand || operand.is_a?(Prism::SplatNode)
 
-      fact = context.flow_result&.fact_for(condition)
+      fact = context.flow_result&.fact_for(operand)
       if fact&.exact_instance_types? || fact&.exact_class_object?
         owners = fact.values.select { |owner| class_data.key?(owner) }
-        return if owners.empty?
-
         kind = fact.kind == :instance_types ? :instance : :constant
-        value_fact = fact.to_h.merge('values' => owners)
       else
-        receiver = classify_receiver(condition, context)
-        return unless class_data.key?(receiver[:name])
-
-        owners = [receiver[:name]]
+        receiver = classify_receiver(operand, context)
+        owners = class_data.key?(receiver[:name]) ? [receiver[:name]] : []
         kind = receiver[:kind]
-        value_fact = receiver[:value_fact]
       end
 
+      if owners.empty?
+        return unless %w[each to_a].include?(message)
+
+        return @collection_flow.record_syntax_read(operand, fact) do
+          emit_syntax_call(operand, context, message, operation, :unknown, [], nil)
+        end
+      end
+
+      if kind == :instance && (type = RubyProtocols::CONVERSION_TYPES[message])
+        owners.reject! { |owner| native_container?(owner, type) }
+        return if owners.empty?
+      end
+      value_fact = receiver ? receiver[:value_fact] : fact.to_h.merge('values' => owners)
+      emit_syntax_call(operand, context, message, operation, kind, owners, value_fact)
+    end
+
+    def native_container?(owner, type)
+      seen = Set.new
+      while owner && seen.add?(owner)
+        return true if owner == type
+
+        parents = class_data.dig(owner, :superclass_candidates)
+        break if !parents || parents.empty?
+
+        owner = resolve_candidate_group(parents)
+      end
+      false
+    end
+
+    def emit_syntax_call(operand, context, message, operation, kind, owners, value_fact)
       metadata = {
-        'original_message' => '===', 'implicit_from' => 'when', 'implicit_private_dispatch' => true,
-        'receiver_candidates' => owners,
-        'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
+        'original_message' => message, 'implicit_from' => operation, 'receiver_candidates' => owners,
+        'arguments' => { 'complete' => true, 'positional_count' => operation == 'when' ? 1 : 0, 'keywords' => [] }
       }
+      metadata['implicit_private_dispatch'] = true unless operation == 'for'
+      metadata['block_kind'] = 'literal' if operation == 'for'
       metadata['receiver_value_fact'] = value_fact if value_fact
-      add_scanned_call_site(
-        source_node: condition, context: context, role: :call, message: '===',
+      site = scanned_call_site(
+        source_node: operand, context: context, role: :call, message: message,
         receiver_kind: kind, receiver_name: owners.first, metadata: metadata
       )
+      call_sites << site
+      site
     end
 
     def visit_namespace(node, context)

@@ -124,6 +124,12 @@ module Necropsy
         def implicit_sites(site, graph: nil)
           return [] if site.metadata['symbol_reference'] && site.metadata['original_message'] == 'respond_to?'
 
+          if graph && site.metadata['implicit_from'] && RubyProtocols::CONVERSION_TYPES.key?(site.message)
+            hooks = conversion_hooks(graph, site)
+            hooks.concat(declared_protocol_sites(graph, site, 'Enumerable', 'each')) if site.message == 'to_a'
+            return hooks
+          end
+
           summaries = []
           if enumerable_protocol?(site)
             owner = RubyProtocols.core_container_owner(site)
@@ -158,6 +164,18 @@ module Necropsy
         end
 
         private
+
+        def conversion_hooks(graph, site)
+          lookup = graph.method_lookup(site)
+          names = ['respond_to?']
+          unless %w[core_protocol core_enumerator].include?(lookup.reason) || lookup.targets.any? { |target| target.name == site.message }
+            names << 'respond_to_missing?'
+          end
+          names.filter_map do |name|
+            hook = derived_protocol_site(site, name, :same_receiver)
+            hook if graph.method_lookup(hook).targets.any? { |target| target.name == name }
+          end
+        end
 
         def collection_iterations(graph)
           return [{}, {}] unless graph.call_sites.any? { |site| site.metadata.key?('collection_argument_sizes') }

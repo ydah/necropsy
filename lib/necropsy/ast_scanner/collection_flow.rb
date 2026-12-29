@@ -40,6 +40,11 @@ module Necropsy
         @escaped[key] = true if key
       end
 
+      def record_syntax_read(node, fact, &emit)
+        key = source_key(node, fact)
+        (@syntax_reads ||= []) << [key, captured_read?(node), emit] if key
+      end
+
       def record_arguments(node, context, site = nil)
         arguments = node.arguments&.arguments || []
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
@@ -76,6 +81,9 @@ module Necropsy
         return if @sources.empty?
 
         link_lazy_transforms if @lazy.any?
+        @syntax_reads&.each do |key, captured, emit|
+          @reads << [key, emit.call, captured] if @sources.key?(key)
+        end
         if @incomplete.any?
           @sources.each_value do |source, _, flow|
             source.metadata['enumerator_consumption_unknown'] = true if @incomplete[flow]
