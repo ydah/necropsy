@@ -220,7 +220,7 @@ module Necropsy
         'line' => site.line,
         'scope_match' => scope.match.to_s
       }.merge(call_site_visibility_metadata(site))
-      metadata['message'] = site.message unless %i[message symbol].include?(scope.scope_kind)
+      metadata['message'] = site.message unless scope.scope_kind == :message
       metadata
     end
 

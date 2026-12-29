@@ -30,6 +30,7 @@ module Necropsy
         @flow_lookup_cache = {}
         @rta_instantiated_owner_cache = {}
         @other_method_tables = {}
+        @virtual_self_scopes = {}
         @constructor_super_calls = nil
         @initializer_receivers = nil
         @singleton_module_hosts = {}
@@ -162,6 +163,9 @@ module Necropsy
       end
 
       def residual_scope_for(site)
+        virtual_scope = virtual_self_scope(site)
+        return virtual_scope if virtual_scope
+
         owners = flow_receiver_types(site, :instance_types)
         unknown_receiver = owners.nil? && site.receiver_kind == :unknown
         if unknown_receiver || overridden_unbound_lookup?(site) || unproven_constructor_receiver?(site, owners)
@@ -224,6 +228,7 @@ module Necropsy
       def retain_rta_candidates(candidates, site)
         return candidates & method_lookup(site).targets if site.direct_lookup?
 
+        candidates &= method_lookup(site).targets if virtual_self_scope(site)
         candidates.select { |node| rta_candidate?(node, site) }
       end
 
@@ -246,13 +251,36 @@ module Necropsy
         end
         return [] unless class_info(owner)&.kind == :module
 
-        entry = [owner, '#']
-        tables = []
-        class_infos.each_key do |receiver|
-          tables << [receiver, instance_singleton ? :constant : kind] if singleton_lookup_entries(receiver).include?(entry)
-          tables << [receiver, :instance] if instance_singleton && receiver != owner && cached_lookup_chain(receiver).include?(owner)
+        module_receiver_tables(owner).filter_map do |receiver, table_kind|
+          if table_kind == :constant
+            [receiver, instance_singleton ? :constant : kind]
+          elsif instance_singleton
+            [receiver, :instance]
+          end
         end
-        tables
+      end
+
+      def module_receiver_tables(owner)
+        queue = [[owner, :instance]]
+        seen = Set.new(queue)
+        head = 0
+        while head < queue.length
+          receiver, kind = queue.fetch(head)
+          head += 1
+          children = direct_subclasses.fetch(receiver, []).map { |child| [child, kind] }
+          children.concat(direct_mixin_tables.fetch(receiver, [])) if kind == :instance
+          children.each { |table| queue << table if seen.add?(table) }
+        end
+        queue.drop(1)
+      end
+
+      def direct_mixin_tables
+        @direct_mixin_tables ||= Hash.new { |tables, name| tables[name] = [] }.tap do |tables|
+          class_infos.each_value do |info|
+            (info.includes + info.prepends).uniq.each { |name| tables[name] << [info.id, :instance] }
+            (info.singleton_includes + info.singleton_prepends).uniq.each { |name| tables[name] << [info.id, :constant] }
+          end
+        end
       end
 
       def direct_subclasses
@@ -596,7 +624,7 @@ module Necropsy
 
       def rta_candidates_for_receiver(site)
         exact = method_lookup(site).targets
-        return exact unless exact.empty?
+        return exact if !exact.empty? || virtual_self_scope(site)
 
         candidate_nodes(site.message, domain: site.test ? :test : :runtime)
       end
@@ -625,10 +653,56 @@ module Necropsy
             return merge_flow_method_lookups([result, *lookups], reason: 'relative_constructor_lookup')
           end
         end
-        return result unless result.unknown?
-        return result if singleton
+        return incomplete_method_lookup(result.targets, result.lookup_chain, 'virtual_self_lookup') if virtual_self_scope(site)
+        return result if !result.unknown? || singleton
 
         fallback_method_lookup(site, reason: 'self_lookup_fallback')
+      end
+
+      def virtual_self_scope(site)
+        return unless %i[self implicit].include?(site.receiver_kind)
+        return if site.dynamic || site.direct_lookup? || physical_target_id(site)
+
+        caller = nodes.exact(site.caller_id)
+        return unless caller&.method?
+        return if site.message == 'new' && relative_constructor_owners(caller).any?
+
+        candidates = candidate_nodes(site.message, domain: site.test ? :test : :runtime)
+        return if candidates.empty?
+
+        key = [caller.owner, caller.kind, site.message, site.test]
+        @virtual_self_scopes.fetch(key) do
+          @virtual_self_scopes[key] = build_virtual_self_scope(caller, candidates, site.message)
+        end
+      end
+
+      def build_virtual_self_scope(caller, candidates, message)
+        singleton = caller.kind == :singleton_method
+        kind = singleton ? :constant : :instance
+        relationship = singleton ? 'singleton_method' : 'instance_singleton_class'
+        tables = other_method_tables(caller.owner, kind, relationship)
+        return if tables.empty?
+
+        symbols = candidates.to_set(&:symbol_id)
+        own_target = first_virtual_target(caller.owner, kind, message, symbols)
+        return if own_target && symbols.one?
+
+        alternatives = tables.filter_map do |receiver, table_kind|
+          target = first_virtual_target(receiver, table_kind, message, symbols)
+          target unless target == own_target
+        end
+        return if alternatives.empty?
+
+        UnknownScope.new(scope_kind: :symbol, scope_value: alternatives, match: :exact)
+      end
+
+      def first_virtual_target(owner, kind, message, symbols)
+        entries = kind == :constant ? singleton_dispatch_entries(owner, message) : instance_lookup_entries(owner)
+        entries.each do |candidate, separator|
+          symbol = "#{candidate}#{separator}#{message}"
+          return symbol if symbols.include?(symbol)
+        end
+        nil
       end
 
       def super_method_lookup(site)
