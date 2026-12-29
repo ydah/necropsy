@@ -42,6 +42,23 @@ RSpec.describe 'implicit and unknown method tables' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'keeps the result of an overridden constructor uncertain inside instance_eval' do
+    source = <<~RUBY
+      class Factory
+        def self.new = Caller.new
+        def work = :unused
+      end
+      class Caller
+        def self.run = Factory.new.instance_eval { work }
+        def work = :actual
+      end
+    RUBY
+    sandbox = Module.new
+    sandbox.module_eval(source)
+    expect(sandbox::Caller.run).to eq(:actual)
+    expect(findings(analyze(source))['Caller#work']).not_to eq(:unreachable)
+  end
+
   it 'uses the eval receiver in parameter defaults but the new instance in method bodies' do
     source = <<~RUBY
       class Caller

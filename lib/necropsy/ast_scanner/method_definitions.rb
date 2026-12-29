@@ -467,7 +467,7 @@ module Necropsy
           scope_owner: nil, details: { 'message' => name, 'owner_scope' => owners }
         )
       end
-      handled_call
+      handled_call(block: true)
     end
 
     def visit_alias_method_node(node, context)

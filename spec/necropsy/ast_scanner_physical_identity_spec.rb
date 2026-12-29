@@ -474,6 +474,20 @@ RSpec.describe Necropsy::AstScanner do
     end
   end
 
+  it 'visits the block of a custom remover on an unresolved receiver' do
+    source = <<~RUBY
+      class Registry
+        def remove_method(name) = yield
+        def process(table) = table.remove_method(:legacy) { helper }
+        def helper = :ok
+      end
+      Registry.new.process(Registry.new)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      expect(Necropsy.analyze(root: root).findings).to be_empty
+    end
+  end
+
   it 'records unresolved removal names even when the method table is unknown' do
     with_project(files: { 'lib/drop.rb' => 'class Store; def drop(table, name) = table.remove_method(name); end' }) do |root|
       result = scan_project(root)

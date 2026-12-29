@@ -12,7 +12,9 @@ module Necropsy
       def classify_receiver(receiver, context)
         if !receiver || receiver.is_a?(Prism::SelfNode)
           if %i[constant instance].include?(context.current_kind)
-            return { kind: context.current_kind, name: context.owner, candidates: [context.owner], eval_self: true }
+            target = { kind: context.current_kind, name: context.owner, candidates: [context.owner], eval_self: true }
+            target[:value_fact] = ValueFact.instance_types(target[:candidates]).to_h if context.current_kind == :instance
+            return target
           end
 
           return { kind: receiver ? :self : :implicit, name: context.owner, candidates: [context.owner].compact }
