@@ -37,8 +37,15 @@ module Necropsy
           original_call_site_ids = graph.call_sites.to_set(&:call_site_id)
           derived_sites = sites.reject { |site| original_call_site_ids.include?(site.call_site_id) }
           instantiated_metadata = instantiated_classes_metadata(graph)
-          analyses = sites.map do |site|
+          resolutions = []
+          edge_evidences = sites.flat_map do |site|
             targets = rta_candidates(graph, site)
+            if site.metadata['possible_iteration'] && targets.any?
+              scope = UnknownScope.new(scope_kind: :symbol, scope_value: targets.map(&:symbol_id).uniq.sort, match: :exact)
+              resolutions << resolution_record(site, [], [], unknown_scope: scope)
+              next []
+            end
+
             site_edges = targets.filter_map do |candidate|
               # In rank-only mode CHA/name resolution already materialize the
               # same conservative edge. Keep the RTA resolution record, but
@@ -62,13 +69,8 @@ module Necropsy
                 )
               )
             end
-            [site, targets, site_edges]
-          end
-          edge_evidences = analyses.flat_map(&:last)
-          analyses_by_call_site_id = analyses.to_h { |site, targets, edges| [site.call_site_id, [targets, edges]] }
-          resolutions = sites.map do |site|
-            targets, edges = analyses_by_call_site_id.fetch(site.call_site_id)
-            resolution_record(site, targets, edges, unknown_scope: graph.residual_scope_for(site))
+            resolutions << resolution_record(site, targets, site_edges, unknown_scope: graph.residual_scope_for(site))
+            site_edges
           end
 
           AnalyzerResult.new(
@@ -182,6 +184,9 @@ module Necropsy
               'derived_from_call_site_id' => site.call_site_id,
               'derived_via' => 'rta_implicit'
             ).tap do |metadata|
+              if message == 'each' && site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']
+                metadata['possible_iteration'] = true
+              end
               if (arity = PROTOCOL_ARITIES[message])
                 metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] }
               end
@@ -222,7 +227,8 @@ module Necropsy
         def enumerable_protocol?(site)
           return false unless RubyProtocols::ENUMERABLE_MESSAGES.include?(site.message)
 
-          site.metadata['enumerator_consumed'] || site.metadata['enumerator_consumption_unknown'] || !RubyProtocols.deferred_enumerator?(site)
+          site.metadata['enumerator_consumed'] || site.metadata['enumerator_consumption_unknown'] ||
+            site.metadata['enumerator_escaped'] || !RubyProtocols.deferred_enumerator?(site)
         end
 
         def comparison_protocol?(site)

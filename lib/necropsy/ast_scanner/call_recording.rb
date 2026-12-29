@@ -37,7 +37,9 @@ module Necropsy
       compact_receiver_fact = compact_receiver_fact(receiver_fact)
       metadata['receiver_value_fact'] = compact_receiver_fact if compact_receiver_fact
       argument_facts = arguments(node).map do |argument|
-        compact_receiver_fact(context.flow_result&.fact_for(argument))
+        fact = context.flow_result&.fact_for(argument)
+        record_enumerator_escape(argument, fact)
+        compact_receiver_fact(fact)
       end
       metadata['argument_value_facts'] = argument_facts if argument_facts.any?
       load_reference = load_reference_metadata(node)
@@ -64,14 +66,21 @@ module Necropsy
         metadata: metadata
       )
       if ENUMERATOR_READS.include?(message)
-        record_enumerator(node, context.flow_result, site, receiver_fact)
+        record_enumerator(node, context, site, receiver_fact)
       elsif receiver_fact&.origin == 'call_result' && %w[extend singleton_class define_singleton_method instance_eval instance_exec].include?(message)
         (@open_enumerators ||= {}.compare_by_identity)[receiver_fact] = true
       end
       site
     end
 
-    def record_enumerator(node, flow, site, receiver_fact)
+    def record_enumerator_escape(node, fact)
+      key = fact if fact&.origin == 'call_result'
+      key ||= node if !fact && node.is_a?(Prism::CallNode)
+      (@enumerator_escapes ||= {}.compare_by_identity)[key] = true if key
+    end
+
+    def record_enumerator(node, context, site, receiver_fact)
+      flow = context.flow_result
       receiver = receiver_fact&.origin == 'call_result' ? receiver_fact : node.receiver
       deferred = RubyProtocols.deferred_enumerator?(site)
       if deferred && !site.metadata['finite_dynamic_dispatch']
@@ -79,6 +88,7 @@ module Necropsy
         key = result&.origin == 'call_result' ? result : node
         bounded_flow = flow if flow&.issues&.include?('step_budget')
         (@enumerator_sources ||= {}.compare_by_identity)[key] = [site, receiver, bounded_flow]
+        record_enumerator_escape(node, result) if context.current_method_name && result && flow.return_fact.equal?(result)
       end
       return unless enumerator_reader?(site, node)
 
@@ -105,18 +115,23 @@ module Necropsy
         end
       end
       @enumerator_reads&.each do |fact, reader, captured|
-        source, previous = @enumerator_sources&.[](fact)
+        source, = @enumerator_sources&.[](fact)
         next unless source
 
-        reader.metadata['receiver_call_site_id'] = source.call_site_id unless captured || @open_enumerators&.[](fact)
-        next if RubyProtocols.deferred_enumerator?(reader)
-
-        while source && !source.metadata['enumerator_consumed']
-          source.metadata['enumerator_consumed'] = true
-          source, previous = @enumerator_sources[previous]
-        end
+        uncertain = captured || @open_enumerators&.[](fact) || @enumerator_escapes&.[](fact)
+        reader.metadata['receiver_call_site_id'] = source.call_site_id unless uncertain
+        mark_enumerator_chain(fact, 'enumerator_consumed') unless RubyProtocols.deferred_enumerator?(reader)
       end
-      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = nil
+      @enumerator_escapes&.each_key { |key| mark_enumerator_chain(key, 'enumerator_escaped') } if @enumerator_sources
+      @enumerator_sources = @enumerator_reads = @unresolved_enumerator_reads = @open_enumerators = @enumerator_escapes = nil
+    end
+
+    def mark_enumerator_chain(key, flag)
+      source, previous = @enumerator_sources[key]
+      while source && !source.metadata[flag]
+        source.metadata[flag] = true
+        source, previous = @enumerator_sources[previous]
+      end
     end
 
     def finite_message_names(node, context)

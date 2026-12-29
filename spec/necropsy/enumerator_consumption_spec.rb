@@ -217,6 +217,63 @@ RSpec.describe 'Enumerable result consumption' do
     expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Enumerable#work').graph_id)
   end
 
+  {
+    'a return value' => 'def self.take = Bag.new.map; take.first',
+    'a returned alias' => 'def self.take; saved = Bag.new.map; return saved; end; take.peek',
+    'an argument' => 'def self.take(e) = e.next; take(Bag.new.map)',
+    'an argument alias' => 'def self.take(e) = e.first; saved = Bag.new.map; take(saved)',
+    'a chain passed to another method' => 'def self.take(e) = e.next; take(Bag.new.map.with_index)',
+    'a stored value' => 'def self.save; @e = Bag.new.map; nil; end; save; @e.first'
+  }.each do |label, source|
+    it "keeps the original iterator when #{label} may be consumed outside its scope" do
+      report = analyze(source)
+
+      expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).not_to include('Bag#each')
+      expect(iterations(report).map { |site| site.metadata['implicit_from'] }).to eq(['map'])
+    end
+  end
+
+  it 'keeps an extension introduced by another method through an iterator argument' do
+    report = analyze(<<~RUBY)
+      module Reader
+        def first = work
+        def work = 1
+      end
+      def self.prepare(target) = target.extend(Reader)
+      iterator = Bag.new.map
+      prepare(iterator)
+      iterator.first
+    RUBY
+
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+      .not_to include('Reader#first', 'Reader#work')
+  end
+
+  it 'keeps an unreturned and unused local iterator unconsumed' do
+    report = analyze('def self.run; e = Bag.new.map; nil; end; run')
+
+    expect(iterations(report)).to be_empty
+  end
+
+  it 'protects escaped receivers and their private helpers without claiming they ran' do
+    report = analyze(<<~RUBY)
+      class Secret
+        include Enumerable
+        private def each = yield(work)
+        private def work = 1
+      end
+      class Builder
+        def self.iterator = Secret.new.map
+      end
+      Builder.iterator
+    RUBY
+
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Secret#each').graph_id)
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
+      .not_to include('Secret#each', 'Secret#work')
+    expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to include('Bag#each')
+  end
+
   it 'binds a module function reader to the producer in the same copied body' do
     report = analyze(<<~RUBY)
       class Other

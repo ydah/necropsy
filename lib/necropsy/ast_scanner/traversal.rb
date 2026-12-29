@@ -65,7 +65,11 @@ module Necropsy
       when Prism::SingletonClassNode
         visit_singleton_class(node, context)
       when Prism::ConstantWriteNode, Prism::ConstantPathWriteNode
+        record_enumerator_escape(node.value, context.flow_result&.fact_for(node.value))
         visit_constant_write(node, context)
+      when Prism::InstanceVariableWriteNode, Prism::ClassVariableWriteNode, Prism::GlobalVariableWriteNode
+        record_enumerator_escape(node.value, context.flow_result&.fact_for(node.value))
+        visit_children(node, context)
       else
         visit_generic_node(node, context)
       end
@@ -455,7 +459,7 @@ module Necropsy
       body_context.current_method_name = method_name
       body_context.current_kind = purpose == :dynamic_define_method ? :instance_method : :block_entry
       body_context.static_ancestry = false
-      body_context.flow_result = nil
+      body_context.flow_result = purpose == :dynamic_singleton_method ? flow_result_for(body, context.lexical_nesting) : nil
       visit_default_parameters(parameters, body_context)
       visit(body, body_context)
       synthetic
