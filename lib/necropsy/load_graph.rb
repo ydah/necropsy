@@ -54,6 +54,12 @@ module Necropsy
 
     def apply_site(site)
       reference = site.metadata.fetch('load_reference')
+      if (suffix = reference['source_directory_suffix'])
+        path = source_directory_path(site, suffix)
+        return apply_dynamic_site(site, reference) unless path
+
+        reference = reference.merge('literal' => true, 'path' => path)
+      end
       return apply_dynamic_site(site, reference) unless reference['literal']
 
       targets, strategy = resolve_literal(site, reference)
@@ -82,6 +88,8 @@ module Necropsy
 
     def resolve_literal(site, reference)
       path = reference.fetch('path')
+      return [roots_for(source_candidates(path)), 'source_directory'] if reference['source_directory_suffix']
+
       if reference.fetch('kind') == 'require_relative'
         candidates = relative_candidates(File.dirname(site.file), path)
         return [roots_for(candidates), 'require_relative']
@@ -89,6 +97,22 @@ module Necropsy
 
       candidates = require_candidates(path)
       [roots_for(candidates), reference.fetch('kind') == 'autoload' ? 'autoload_lib_path' : 'require_lib_path']
+    end
+
+    def source_directory_path(site, suffix)
+      return if source_directory_override?
+
+      safe_relative_path("#{File.dirname(site.file)}#{suffix}")
+    rescue Encoding::CompatibilityError
+      nil
+    end
+
+    def source_directory_override?
+      return @source_directory_override if defined?(@source_directory_override)
+
+      @source_directory_override = graph.nodes_by_name.key?('__dir__') || graph.blockers.any? do |blocker|
+        blocker.scope_kind == :message && blocker.scope_value == '__dir__'
+      end
     end
 
     def relative_candidates(base, path)
@@ -134,7 +158,7 @@ module Necropsy
     end
 
     def load_evidence(site, target, reference, strategy)
-      exact = strategy == 'require_relative'
+      exact = strategy == 'require_relative' || (strategy == 'source_directory' && reference['kind'] != 'autoload')
       Evidence.new(
         analyzer: :load_graph,
         kind: :load_edge,
@@ -158,6 +182,7 @@ module Necropsy
 
     def load_assumption(strategy)
       return 'dynamic_load_may_select_any_scanned_load_unit' if strategy == 'dynamic_conservative'
+      return 'autoload_constant_is_referenced' if strategy == 'source_directory'
 
       'lib_is_on_the_ruby_load_path'
     end

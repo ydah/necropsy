@@ -77,10 +77,14 @@ module Necropsy
 
     def handle_define_method(node, context, method_name: nil)
       return false unless node.name == :define_method
-      return false unless context.owner
 
       block = node.block
       method_name ||= literal_argument(node, index: 0)
+      unless context.owner
+        record_unowned_definition(node, context, method_name) if method_name
+        return false
+      end
+
       unless method_name
         purpose = context.singleton_scope ? :dynamic_define_singleton_method : :dynamic_define_method
         details = unresolved_body_details(block, context, purpose, nil, context.owner)
@@ -430,16 +434,27 @@ module Necropsy
     end
 
     def visit_alias_method_node(node, context)
-      return visit_children(node, context) unless context.owner
-
       names = [node.new_name, node.old_name]
       return visit_children(node, context) unless names.all? { |name| literal_name?(name) || name.is_a?(Prism::InterpolatedSymbolNode) }
 
       new_name, old_name = names.map { |name| name.unescaped.to_s if literal_name?(name) }
+      unless context.owner
+        record_unowned_definition(node, context, new_name) if new_name
+        record_dynamic_alias_target(context, node, old_name) if old_name
+        return visit_children(node, context)
+      end
+
       return record_alias_method(context, node, new_name, old_name) if new_name && old_name
 
       record_dynamic_alias_target(context, node, old_name)
       visit_children(node, context)
+    end
+
+    def record_unowned_definition(node, context, name)
+      record_semantic_blocker(
+        :dynamic_definition, node, context, 'Method definition has no statically known owner',
+        receiver_kind: :implicit, details: { 'message' => name }
+      )
     end
 
     def record_dynamic_alias_target(context, node, old_name)

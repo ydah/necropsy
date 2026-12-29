@@ -79,7 +79,23 @@ module Necropsy
       return unless load_primitive_receiver?(node)
 
       path = literal_argument(node, index: argument_index)
-      { 'kind' => node.name.to_s, 'literal' => !path.nil?, 'path' => path }.compact
+      suffix = source_directory_load_suffix(arguments(node)[argument_index]) unless path
+      { 'kind' => node.name.to_s, 'literal' => !path.nil?, 'path' => path, 'source_directory_suffix' => suffix }.compact
+    end
+
+    def source_directory_load_suffix(argument)
+      return unless argument.is_a?(Prism::InterpolatedStringNode) && argument.parts.length == 2
+
+      interpolation, suffix = argument.parts
+      return unless interpolation.is_a?(Prism::EmbeddedStatementsNode) && suffix.is_a?(Prism::StringNode)
+
+      statements = interpolation.statements&.body
+      return unless statements&.one?
+
+      call = statements.first
+      return unless call.is_a?(Prism::CallNode) && call.name == :__dir__ && !call.receiver && !call.arguments && !call.block
+
+      suffix.unescaped if suffix.unescaped.start_with?('/') && suffix.unescaped.length > 1
     end
 
     def load_primitive_receiver?(node)
