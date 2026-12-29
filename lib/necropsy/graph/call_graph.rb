@@ -534,6 +534,7 @@ module Necropsy
     def reset_dispatch
       @dispatch.reset!
       @test_dispatch&.reset!
+      @declaration_blocker_candidates = nil
     end
 
     attr_reader :evidence_ledger, :resolution_ledger

@@ -83,6 +83,7 @@ module Necropsy
       @blocker_keys_by_object = {}.compare_by_identity
       @dispatch_blocker_scopes = {}
       @blockers_by_message = Hash.new { |hash, key| hash[key] = [] }
+      @declaration_blocker_candidates = nil
       @message_blocker_order = {}.compare_by_identity
       @exact_blockers_by_scope = Hash.new do |scopes, kind|
         scopes[kind] = Hash.new { |values, value| values[value] = [] }
@@ -170,7 +171,10 @@ module Necropsy
         messages = blocker_index_messages(blocker)
         @message_blocker_order[blocker] = @message_blocker_order.length if kind == :symbol || messages.any?
         if messages.any?
-          messages.each { |message| @blockers_by_message[message] << blocker }
+          messages.each do |message|
+            @blockers_by_message[message] << blocker
+            @declaration_blocker_candidates&.delete(message)
+          end
         elsif kind == :owner
           @unmessaged_exact_owner_blockers << blocker
         else
@@ -201,14 +205,91 @@ module Necropsy
     end
 
     def blocker_candidates(node)
-      messages = @blockers_by_message.fetch(node.name, [])
+      messages = message_blocker_candidates(node)
       symbols = @exact_blockers_by_scope[:symbol].fetch(node.symbol_id, [])
-      candidates = messages + symbols
-      candidates.sort_by! { |blocker| @message_blocker_order.fetch(blocker) } if messages.any? && symbols.any?
+      candidates = merge_message_blockers(messages, symbols)
       candidates.concat(exact_scope_blocker_candidates(node))
       candidates.concat(unmessaged_owner_blocker_candidates(node))
       candidates.concat(glob_scope_blocker_candidates(node))
       candidates.uniq
+    end
+
+    def message_blocker_candidates(node)
+      messages = @blockers_by_message.fetch(node.name, [])
+      return messages if messages.length < 2
+
+      @declaration_blocker_candidates ||= {}
+      index = @declaration_blocker_candidates.fetch(node.name) do
+        @declaration_blocker_candidates[node.name] = declaration_blockers_by_table(messages)
+      end
+      return messages unless index
+
+      fallback, tables = index
+      separator = node.kind == :singleton_method ? '.' : '#'
+      scoped = tables.fetch([node.owner, separator], [])
+      return scoped if fallback.empty?
+      return fallback if scoped.empty?
+
+      merge_message_blockers(fallback, scoped)
+    end
+
+    def merge_message_blockers(first, second)
+      return first + second if first.empty? || second.empty?
+
+      merged = []
+      index = 0
+      first.each do |blocker|
+        order = @message_blocker_order.fetch(blocker)
+        while index < second.length && @message_blocker_order.fetch(second[index]) < order
+          merged << second[index]
+          index += 1
+        end
+        merged << blocker
+      end
+      merged.concat(second.drop(index))
+    end
+
+    def declaration_blockers_by_table(blockers)
+      fallback = []
+      tables = Hash.new { |index, table| index[table] = [] }
+      lookup_entries = {}
+      blockers.each do |blocker|
+        receiver_tables = declaration_receiver_tables(blocker)
+        unless receiver_tables
+          fallback << blocker
+          next
+        end
+
+        entries = receiver_tables.flat_map do |table|
+          lookup_entries[table] ||= begin
+            owner, kind = table
+            kind == :constant ? singleton_lookup_entries(owner) : cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
+          end
+        end
+        entries.uniq.each { |entry| tables[entry] << blocker }
+      end
+      [fallback, tables] unless tables.empty?
+    end
+
+    def declaration_receiver_tables(blocker)
+      return unless blocker.declaration_dependency?
+
+      metadata = blocker.metadata
+      case blocker.scope_kind.to_sym
+      when :owner
+        receiver = metadata['receiver_kind'] || metadata[:receiver_kind]
+        owners = exact_scope_values(blocker)
+      when :message
+        receiver = metadata['receiver_kind']
+        owners = Array(metadata['owner_scope'])
+        # A dynamic receiver leaves every same-named definition in scope.
+        return if owners.empty? || owners.any? { |owner| class_info(owner)&.dynamic }
+      else
+        return
+      end
+      return unless receiver.is_a?(String) || receiver.is_a?(Symbol)
+
+      owners.flat_map { |owner| method_tables(blocker, owner, receiver.to_sym) }
     end
 
     def exact_scope_blocker_candidates(node)

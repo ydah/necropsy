@@ -560,6 +560,70 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph).to have_received(:blocker_matches_node?).once
   end
 
+  it 'does not scan unrelated declaration blockers with the same message' do
+    target = node('Parent#call', owner: 'Parent', visibility: :private)
+    graph = graph_with(nodes: [target], class_infos: [class_info('Child', superclass: 'Parent')])
+    blockers = 100.times.map do |index|
+      unresolved_blocker(message: 'call', scope_kind: :owner, scope_value: "Other#{index}", receiver_kind: :instance)
+        .with(kind: :declaration_dependency)
+    end
+    matching = blockers.first.with(scope_value: %w[Child Missing Child])
+    [*blockers, matching].each { |blocker| graph.add_blocker(blocker) }
+    allow(graph).to receive(:blocker_matches_node?).and_call_original
+
+    expect(graph.matching_blockers(target)).to eq([matching])
+    expect(graph).to have_received(:blocker_matches_node?).once
+  end
+
+  it 'matches scoped declarations in insertion order across lookup tables and caller domains' do
+    parent = node('Parent#call', owner: 'Parent')
+    singleton = node('Parent.call', owner: 'Parent', kind: :singleton_method)
+    extension = node('Extension#call', owner: 'Extension')
+    unrelated = node('Other#call', owner: 'Other')
+    graph = graph_with(
+      nodes: [parent, singleton, extension, unrelated],
+      class_infos: [
+        class_info('Child', superclass: 'Parent', extends: ['Extension']),
+        class_info('Dynamic', dynamic: true)
+      ]
+    )
+    symbol = scope_blocker(:symbol, parent.symbol_id)
+    instance = unresolved_blocker(message: 'call', scope_kind: :owner, scope_value: 'Child', receiver_kind: :instance)
+               .with(kind: :declaration_dependency)
+    constant = unresolved_blocker(message: 'call', receiver_kind: :constant).with(
+      kind: :remove_method, metadata: { 'receiver_kind' => 'constant', 'owner_scope' => %w[Missing Child] }
+    )
+    dynamic = constant.with(reason: 'dynamic receiver', metadata: constant.metadata.merge('owner_scope' => ['Dynamic']))
+    test_only = instance.with(metadata: instance.metadata.merge('caller_domain' => 'test'))
+    [constant, symbol, dynamic, instance, test_only].each { |blocker| graph.add_blocker(blocker) }
+
+    expect(graph.matching_blockers(parent)).to eq([symbol, dynamic, instance])
+    expect(graph.matching_blockers(parent, caller_domain: :test)).to eq([test_only])
+    expect(graph.matching_blockers(singleton)).to eq([constant, dynamic])
+    expect(graph.matching_blockers(extension)).to eq([constant, dynamic])
+    expect(graph.matching_blockers(unrelated)).to eq([dynamic])
+
+    graph.send(:remove_blockers_matching, validate_retained: false) { |blocker| blocker == instance }
+    expect(graph.matching_blockers(parent)).to eq([symbol, dynamic])
+    graph.add_blocker(instance)
+    expect(graph.matching_blockers(parent)).to eq([symbol, dynamic, instance])
+  end
+
+  it 'refreshes declaration blocker candidates when dispatch is reset' do
+    parent = node('Parent#call', owner: 'Parent')
+    graph = graph_with(nodes: [parent], class_infos: [class_info('Child')])
+    instance = unresolved_blocker(message: 'call', scope_kind: :owner, scope_value: 'Child', receiver_kind: :instance)
+               .with(kind: :declaration_dependency)
+    other = instance.with(scope_value: 'Other')
+    [instance, other].each { |blocker| graph.add_blocker(blocker) }
+
+    expect(graph.matching_blockers(parent)).to be_empty
+    graph.class_infos['Child'] = class_info('Child', superclass: 'Parent')
+    graph.add_node(node('Child#call', owner: 'Child'))
+
+    expect(graph.matching_blockers(parent)).to eq([instance])
+  end
+
   it 'matches message-less owner blockers against nodes added later without rebuilding indexes' do
     graph = graph_with(nodes: [], class_infos: [class_info('Target')])
     blocker = scope_blocker(:owner, 'Target')
