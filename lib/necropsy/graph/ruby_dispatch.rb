@@ -125,14 +125,14 @@ module Necropsy
       end
 
       def resolve_call_site(site, rta: false)
-        return method_lookup(site).targets if !rta || site.unbound_lookup? || synthetic_initialize?(site)
+        return method_lookup(site).targets if !rta || site.direct_lookup?
 
         rta_candidates_for_receiver(site).select { |node| rta_candidate?(node, site) }
       end
 
       def cha_method_lookup(site)
         primary = method_lookup(site)
-        return primary if primary.complete? || site.unbound_lookup? || synthetic_initialize?(site)
+        return primary if primary.complete? || site.direct_lookup?
         return primary if primary.reason == 'constructor_result_unproven'
 
         lookups = case site.receiver_kind
@@ -167,7 +167,8 @@ module Necropsy
       def method_lookup(site)
         return fallback_method_lookup(site, reason: 'dynamic_message') if site.dynamic
         return physical_target_lookup(site) if physical_target_id(site)
-        return initialize_method_lookup(site) if synthetic_initialize?(site)
+        return initialize_method_lookup(site) if site.synthetic_initialize?
+        return constructor_alias_target_lookup(site) if site.metadata['constructor_alias']
         return callable_method_lookup(site) if flow_callable?(site)
 
         if (owners = flow_receiver_types(site, :instance_types))
@@ -210,7 +211,7 @@ module Necropsy
       end
 
       def retain_rta_candidates(candidates, site)
-        return candidates & method_lookup(site).targets if synthetic_initialize?(site)
+        return candidates & method_lookup(site).targets if site.direct_lookup?
 
         candidates.select { |node| rta_candidate?(node, site) }
       end
@@ -321,14 +322,52 @@ module Necropsy
         owners&.any? { |owner| !constructor_dispatch_exact?(owner, site) }
       end
 
-      def synthetic_initialize?(site)
-        site.message == 'initialize' && hash_value(site.metadata, 'implicit_from').to_s == 'new'
-      end
-
       def initialize_method_lookup(site)
+        return constructor_alias_initialize_lookup(site) if site.metadata['constructor_alias']
+
         owners = flow_receiver_types(site, :class_object) || [resolved_receiver_owner(site)]
         results = owners.map { |owner| constructor_initialize_lookup(site, owner) }
         results.one? ? results.first : merge_flow_method_lookups(results, reason: 'flow_initialize_lookup')
+      end
+
+      def constructor_alias_target_lookup(site)
+        owner = resolved_receiver_owner(site)
+        entries = constructor_lookup_entries(owner, site)
+        return self_method_lookup(site) unless entries
+
+        if builtin_constructor_alias?(site, owner, entries)
+          return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'builtin_constructor_alias')
+        end
+
+        ordered_method_lookup(site, entries, reason: 'constructor_alias_lookup', completeness_entries: [[owner, '.']]) do |candidate, separator|
+          constructor_alias_definitions(site, candidate, separator)
+        end
+      end
+
+      def constructor_alias_initialize_lookup(site)
+        owner = resolved_receiver_owner(site)
+        entries = constructor_lookup_entries(owner, site)
+        unless entries && builtin_constructor_alias?(site, owner, entries)
+          return incomplete_method_lookup([], instance_lookup_entries(owner), 'constructor_dispatch_unproven')
+        end
+
+        results = descendants_of(owner).map do |receiver|
+          canonical_receiver_lookup(site, receiver, :instance, reason: 'instance_lookup')
+        end
+        results.one? ? results.first : merge_flow_method_lookups(results, reason: 'constructor_alias_initialize_lookup')
+      end
+
+      def builtin_constructor_alias?(site, owner, entries)
+        !constructor_mutation_blocker?(owner, entries, site) && entries.none? do |candidate, separator|
+          constructor_alias_definitions(site, candidate, separator).any?
+        end
+      end
+
+      def constructor_alias_definitions(site, owner, separator)
+        targets = definitions_for("#{owner}#{separator}new")
+        # A preceding local definition would have been captured by the scanner.
+        own_singleton = owner == site.receiver_name && separator == '.'
+        targets.reject { |target| target.file == site.file && (own_singleton || target.line > site.line) }
       end
 
       def constructor_initialize_lookup(site, owner)
@@ -554,8 +593,10 @@ module Necropsy
 
       def ordered_method_lookup(site, entries, reason:, completeness_entries: [], force_partial: false)
         entries = Array(entries)
+        targets = nil
         target_index = entries.index do |owner, separator|
-          definitions_for("#{owner}#{separator}#{site.message}").any?
+          targets = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
+          targets.any?
         end
         unless target_index
           missing = method_missing_lookup(site, entries, reason, completeness_entries, force_partial)
@@ -565,8 +606,6 @@ module Necropsy
           return incomplete_method_lookup(eligible_targets(site, targets), entries, "#{reason}_missing")
         end
 
-        target_entry = entries.fetch(target_index)
-        targets = definitions_for("#{target_entry.first}#{target_entry.last}#{site.message}")
         prefix = completeness_entries + entries.first(target_index + 1)
         complete = !force_partial && complete_lookup_prefix?(prefix) && !dynamic_lookup_chain?(entries) &&
                    !dynamic_ancestry_uncertain?(site)
@@ -656,7 +695,7 @@ module Necropsy
 
       def protected_visibility_outcome(site, target)
         return :allow unless target.visibility == :protected
-        return :allow if synthetic_initialize?(site)
+        return :allow if site.synthetic_initialize?
 
         original = site.metadata['original_message'] || site.metadata[:original_message]
         return :reject if original.to_s == 'public_send' || site.public_only_reference?

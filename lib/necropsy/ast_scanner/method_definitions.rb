@@ -342,7 +342,8 @@ module Necropsy
       kind = context.singleton_scope ? :singleton_method : :instance_method
       separator = kind == :singleton_method ? '.' : '#'
       id = "#{context.owner}#{separator}#{new_name}"
-      physical_source = physical_alias_source(context, source_node, old_name, kind)
+      constructor = kind == :singleton_method && old_name == 'new'
+      physical_source = physical_alias_source(context, source_node, old_name, kind, constructor: constructor)
       definition = add_definition(
         symbol_id: id,
         kind: kind,
@@ -355,6 +356,7 @@ module Necropsy
       )
       metadata = { 'original_message' => old_name, 'alias_method' => true }
       metadata['physical_target_definition_id'] = physical_source.graph_id if physical_source
+      metadata['constructor_alias'] = true if constructor && !physical_source
       add_scanned_call_site(
         source_node: source_node,
         context: context,
@@ -366,15 +368,27 @@ module Necropsy
         dynamic: false,
         metadata: metadata
       )
+      return unless metadata['constructor_alias']
+
+      add_scanned_call_site(
+        source_node: source_node,
+        context: context,
+        role: :initialize,
+        caller_id: definition.graph_id,
+        message: 'initialize',
+        receiver_kind: :instance,
+        receiver_name: context.owner,
+        metadata: { 'original_message' => 'new', 'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'constructor_alias' => true }
+      )
     end
 
-    def physical_alias_source(context, source_node, old_name, kind)
-      return unless context.static_ancestry
+    def physical_alias_source(context, source_node, old_name, kind, constructor:)
+      return unless context.static_ancestry || constructor
 
-      nodes.select do |definition|
+      nodes.reverse_each.find do |definition|
         definition.kind == kind && definition.owner == context.owner && definition.name == old_name &&
           definition.file == context.relative_file && definition.line <= source_node.location.start_line
-      end.max_by { |definition| [definition.line, definition.ordinal] }
+      end
     end
   end
 end

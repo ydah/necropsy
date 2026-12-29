@@ -326,6 +326,14 @@ module Necropsy
       metadata['unbound_receiver'] || unbound_reference?
     end
 
+    def synthetic_initialize?
+      message == 'initialize' && (metadata['implicit_from'] || metadata[:implicit_from]).to_s == 'new'
+    end
+
+    def direct_lookup?
+      unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true
+    end
+
     def public_only_reference?
       return false unless metadata['symbol_reference']
 
