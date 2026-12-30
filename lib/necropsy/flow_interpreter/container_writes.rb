@@ -50,11 +50,12 @@ module Necropsy
     def container_read(receiver, name, result, block: nil)
       return result unless receiver.readable_container?
 
-      local = @literal_overrides&.[](receiver)
       core = @core_container_overrides&.[](receiver.summary['type'])
-      return result unless core&.include?(name) || local&.include?(name) || local&.include?(nil)
+      overrides = @literal_overrides && container_sources(receiver).filter_map { |source| @literal_overrides[source] }
+      return result unless core&.include?(name) || overrides&.any? { |table| table.key?(name) || table.key?(nil) }
 
-      values = literal_override_values(local&.[](name), block)
+      bodies = overrides&.flat_map { |table| table.fetch(name, []) }&.uniq
+      values = literal_override_values(bodies, block)
       return join_facts([result, *values]) if result.readable_container? && values.any?
 
       uncertain_join(:call_result, [result, *values])

@@ -238,7 +238,10 @@ RSpec.describe 'implicit string and symbol interpolation' do
     'items = [Initial.new]; begin; items[0] = Label.new; may_raise; items[0] = Initial.new; rescue; end; String(items[0])',
     'items = [Initial.new]; begin; items[0] = Label.new; raise; rescue; end; String(items[0])',
     'value = Initial.new; begin; value = Label.new; return; rescue; value = Initial.new; ensure; String(value); end',
-    'value = Initial.new; begin; raise; rescue; value = Label.new; return; ensure; String(value); end'
+    'value = Initial.new; begin; raise; rescue; value = Label.new; return; ensure; String(value); end',
+    'value = Initial.new; begin; raise; rescue; value = Label.new; may_raise; value = Initial.new; ensure; String(value); end',
+    'value = Initial.new; begin; nil; rescue; nil; else; value = Label.new; may_raise; value = Initial.new; ensure; String(value); end',
+    'value = Initial.new; -> { begin; value = Label.new; may_raise; value = Initial.new; rescue; String(value); end }.call'
   ].each do |operation|
     it "retains values visible to rescue and ensure in #{operation}" do
       report = analyze(<<~RUBY)

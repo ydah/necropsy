@@ -105,6 +105,8 @@ RSpec.describe 'conversions after copying literal containers' do
 
   [
     'items = [[Original.new]]; def items.first = [Replacement.new]; items.first[0]',
+    'items = [[Original.new]]; def items.first = [Replacement.new]; begin; items << Original.new; rescue; end; items.first[0]',
+    'items = [[Original.new]]; def items.first = [Replacement.new]; row = ARGV.empty? ? items : [[Original.new]]; row.first[0]',
     'items = [[Original.new]]; items.define_singleton_method(:last) { [Replacement.new] }; items.last[0]',
     'items = [[Original.new]]; 1.times { def items.[](index) = [Replacement.new] }; items[-1][0]',
     'items = { a: [Original.new] }; def items.[](index) = [Replacement.new]; items[:b] = nil; items[:a][0]',

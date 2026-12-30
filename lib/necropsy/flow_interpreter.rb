@@ -258,18 +258,9 @@ module Necropsy
       outer_writes = @rescue_writes
       @rescue_writes = {}
       normal = evaluate_branch(body)
-      writes = @rescue_writes
-      @rescue_writes = outer_writes
-
       inputs = join_locals([@locals, normal[1]], uncertain: true)
-      writes.each do |binding, values|
-        (@rescue_writes[binding] ||= []).concat(values) if @rescue_writes
-        scope, name = binding
-        next unless scope.equal?(@block_scopes&.last&.first)
-
-        # A call can raise between two writes to the same local.
-        inputs[name] = possible_assignment(:rescue_write, [inputs[name], *values].compact)
-      end
+      merge_rescue_writes(inputs, outer_writes)
+      @rescue_writes = cleanup ? {} : outer_writes
       branches = [alternative && !normal.last ? evaluate_branch(alternative, normal[1]) : normal]
       while handler
         branches << evaluate_branch(handler, inputs)
@@ -280,11 +271,24 @@ module Necropsy
 
       normal_locals = @locals
       exits = join_locals([inputs, *branches.map { |branch| branch[1] }], uncertain: true)
+      merge_rescue_writes(exits, outer_writes)
+      @rescue_writes = outer_writes
       @locals = exits.dup
       final = evaluate(cleanup.statements)
       # Ensure sees exceptional exits, but only its own writes flow back into normal execution.
       normal_locals.each { |name, value| @locals[name] = value if @locals[name].equal?(exits[name]) }
       transfer?(final) ? final : result
+    end
+
+    def merge_rescue_writes(locals, outer)
+      @rescue_writes.each do |binding, values|
+        (outer[binding] ||= []).concat(values) if outer
+        name = binding.last
+        next unless binding == capture_binding(name, capture_depth(name))
+
+        # A call can raise between two writes to the same local.
+        locals[name] = possible_assignment(:rescue_write, [locals[name], *values].compact)
+      end
     end
 
     def evaluate_conditional(node, alternative)
