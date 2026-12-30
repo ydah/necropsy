@@ -88,12 +88,14 @@ module Necropsy
       rescue StepBudgetExceeded
         result = ValueFact.unknown(:step_budget)
         @issues << 'step_budget'
+        conversion_facts = recover_conversion_facts(body)
       end
       merge_invocation_facts(@value_facts, @invocation_values) if @invocation_values
       merge_invocation_facts(@receiver_facts, @invocation_receivers) if @invocation_receivers
       FlowResult.new(
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
+        conversion_facts: conversion_facts,
         super_locals: @super_locals,
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
@@ -107,6 +109,46 @@ module Necropsy
     end
 
     private
+
+    # shortcut: recover stable bindings from completed statements, until exhausted flow can resume.
+    def recover_conversion_facts(body)
+      body = body.statements if body.is_a?(Prism::ProgramNode)
+      return unless body.is_a?(Prism::StatementsNode) && body.body.size <= @max_steps
+
+      bindings = {}
+      body.body.each do |node|
+        next unless node.is_a?(Prism::LocalVariableWriteNode) && node.depth.zero?
+
+        fact = @value_facts[node]
+        bindings[node.name] = node if fact&.exact_instance_types? || fact&.exact_class_object?
+      end
+      return if bindings.empty?
+
+      reads = []
+      pending = [[body, 0]]
+      remaining = @max_steps
+      until pending.empty?
+        node, depth = pending.pop
+        remaining -= 1
+        depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
+        if LOCAL_WRITE.match?(node.type) && node.depth == depth && !node.equal?(bindings[node.name])
+          bindings.delete(node.name)
+          return if bindings.empty?
+        elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth == depth && !@value_facts.key?(node)
+          reads << node if bindings.key?(node.name)
+        elsif node.is_a?(Prism::CallNode) && %i[binding eval].include?(node.name)
+          return
+        end
+        children = enclosing_scope_children(node)
+        return if pending.size + children.size > remaining
+
+        children.reverse_each { |child| pending << [child, depth] }
+      end
+      reads.each_with_object({}.compare_by_identity) do |read, facts|
+        write = bindings[read.name]
+        facts[read] = @value_facts.fetch(write) if write && write.location.end_offset <= read.location.start_offset
+      end
+    end
 
     def evaluate(node)
       return ValueFact.unknown(:missing_value) unless node

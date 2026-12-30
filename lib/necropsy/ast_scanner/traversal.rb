@@ -189,6 +189,7 @@ module Necropsy
     def record_syntax_call(operand, context, message, operation, fact = context.flow_result&.fact_for(operand))
       return if !operand || operand.is_a?(Prism::SplatNode)
 
+      fact ||= context.flow_result&.conversion_facts&.[](operand)
       if (alternatives = @collection_flow.alternatives(fact))
         return alternatives.each { |input| record_syntax_call(operand, context, message, operation, input) }
       end
@@ -274,6 +275,7 @@ module Necropsy
     def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false, site: nil)
       return unless operand
 
+      fact ||= context.flow_result&.conversion_facts&.[](operand)
       if (choices = @collection_flow.alternatives(fact))
         @collection_flow.convert_result(operand, fact, 'to_proc', true) if fact.origin == 'call_result'
         return choices.each { |choice| record_block_argument(operand, context, choice, possible: true, site: site) }

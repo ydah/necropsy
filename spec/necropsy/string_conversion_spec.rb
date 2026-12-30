@@ -29,6 +29,62 @@ RSpec.describe 'Kernel String conversion' do
     end
   end
 
+  it 'retains receiver-specific conversions beyond the flow step budget' do
+    calls = +<<~RUBY
+      stringified = Stringified.new
+      interpolated = Interpolated.new
+      block = Block.new
+      source = Source.new
+      unused = Unused.new
+      replaced = Replaced.new
+      items = []
+      update = ->(; stringified) { stringified = Unused.new; items[0] = stringified }
+    RUBY
+    calls << ("update.call\n" * 100)
+    calls << <<~'RUBY'
+      String(stringified)
+      "#{interpolated}"
+      [1].map(&block)
+      [*source]
+      { **source }
+      first, rest = source
+      for item in source; item; end
+      replace = -> { replaced = Object.new }
+      replace.call
+      String(replaced)
+      unused
+    RUBY
+    report = analyze(<<~RUBY, calls)
+      class Stringified
+        def to_s = 'stringified'
+      end
+      class Interpolated
+        def to_s = 'interpolated'
+      end
+      class Block
+        def to_proc = ->(value) { value }
+      end
+      class Source
+        def to_a = []
+        def to_hash = {}
+        def to_ary = []
+        def each = yield(1)
+      end
+      class Replaced
+        def to_s = 'replaced'
+      end
+      class Unused
+        def to_s = 'unused'
+        def to_proc = ->(value) { value }
+      end
+    RUBY
+
+    candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(candidates).not_to include('Stringified#to_s', 'Interpolated#to_s', 'Block#to_proc')
+    expect(candidates & %w[Source#to_a Source#to_hash Source#to_ary Source#each]).to be_empty
+    expect(candidates).to include('Unused#to_s', 'Unused#to_proc', 'Replaced#to_s')
+  end
+
   { "'value'" => false, '42' => false, 'nil' => true, "ARGV.empty? ? nil : 'value'" => true }.each do |result, fallback|
     it "models to_s reachability when to_str returns #{result}" do
       report = analyze(<<~RUBY, 'String(Value.new)')

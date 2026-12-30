@@ -417,7 +417,7 @@ module Necropsy
     end
 
     def call_argument_fact(argument, context, metadata, position)
-      fact = context.argument_fact(argument)
+      fact = context.argument_fact(argument) || context.flow_result&.conversion_facts&.[](argument)
       if (slot = parameter_slot(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
