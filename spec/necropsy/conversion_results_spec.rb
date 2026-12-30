@@ -477,4 +477,24 @@ RSpec.describe 'implicit conversions on method results' do
       expect(ids).not_to include('Other#to_proc')
     end
   end
+
+  ['Factory.run(*Factory.items)', 'Factory.named(**Factory.options)'].each do |call|
+    it "uses the aliased return value to expand #{call}" do
+      report = analyze(<<~RUBY, call)
+        class Factory
+          class << self
+            def values = [Callback.new]
+            def keys = { value: Callback.new }
+            alias items values
+            alias_method :options, :keys
+            def run(callback) = [1].map(&callback)
+            def named(value:) = [1].map(&value)
+          end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc')
+    end
+  end
 end

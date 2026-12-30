@@ -57,4 +57,17 @@ RSpec.describe 'conversions of factory return values' do
       expect_conversions(ids)
     end
   end
+
+  ['alias build original', 'alias_method :build, :original', 'alias first original; alias build first'].each do |declaration|
+    it "uses the captured body for #{declaration} after redefinition" do
+      ids = analyze(<<~RUBY, 'Factory.build')
+        class << self
+          def original = Callback.new
+          #{declaration}
+          def original = Other.new
+        end
+      RUBY
+      expect_conversions(ids)
+    end
+  end
 end

@@ -82,8 +82,7 @@ module Necropsy
         def conversion_result(graph, site)
           return unless site
 
-          targets = conversion_targets(graph, site)
-          results = targets.map do |target|
+          results = return_targets(graph, site).map do |target|
             signature = graph.method_signatures[target.graph_id]
             if signature&.fetch('relative_constructor_return', false) && site.receiver_kind == :constant
               ValueFact.instance_types([site.receiver_name]).to_h
@@ -156,7 +155,7 @@ module Necropsy
           source = graph.unique_call_site(id)
           return unless source
 
-          targets = conversion_targets(graph, source)
+          targets = return_targets(graph, source)
           return [] if targets.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
 
           results = targets.map do |target|
@@ -315,6 +314,28 @@ module Necropsy
             end
             cache[name] = callers
           end
+        end
+
+        def return_targets(graph, site)
+          targets = conversion_targets(graph, site)
+          return targets unless targets.any? { |target| target.defined_via == :alias_method }
+
+          pending = targets.dup
+          seen = {}
+          resolved = []
+          until pending.empty?
+            target = pending.pop
+            next if seen[target.graph_id]
+
+            seen[target.graph_id] = true
+            if target.defined_via == :alias_method
+              original = graph.call_sites_for_caller(target.graph_id).find { |call| call.metadata['alias_method'] }
+              pending.concat(conversion_targets(graph, original)) if original
+            else
+              resolved << target
+            end
+          end
+          resolved
         end
 
         def conversion_targets(graph, site)
