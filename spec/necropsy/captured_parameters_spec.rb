@@ -101,4 +101,27 @@ RSpec.describe 'conversion arguments captured by generated methods' do
 
     expect(result).to include('Callback#to_proc' => :unreachable, 'Consumer#start' => :unreachable)
   end
+
+  ['argument = captured', 'argument: captured', 'first = captured, argument = first'].each do |parameters|
+    it "uses a captured parameter for an omitted default in |#{parameters}|" do
+      result = statuses(<<~RUBY)
+        def self.bind(captured)
+          define_method(:start) { |#{parameters}| take(argument) }
+        end
+        bind(Callback.new)
+      RUBY
+      expect(result).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
+    end
+  end
+
+  it 'ignores the captured default when the caller supplies a keyword' do
+    result = statuses(<<~RUBY, 'Consumer.new.start(argument: Other.new)')
+      def self.bind(captured)
+        define_method(:start) { |argument: captured| take(argument) }
+      end
+      bind(Callback.new)
+    RUBY
+    expect(result).to include('Callback#to_proc' => :unreachable)
+    expect(result).not_to have_key('Other#to_proc')
+  end
 end

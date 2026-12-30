@@ -422,9 +422,8 @@ module Necropsy
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
       end
-      if (inputs = @collection_flow.alternatives(fact))
-        sources = inputs.filter_map { |input| parameter_slot(argument, context, input)&.merge('possible' => true) }
-        (metadata['forwarded_parameters'] ||= {})[position.to_s] = { 'alternatives' => sources.uniq } if sources.any?
+      if (sources = parameter_alternatives(argument, context, fact))
+        (metadata['forwarded_parameters'] ||= {})[position.to_s] = sources
       end
       @collection_flow.record_argument_result(metadata, position, argument, fact) unless fact&.exact
       argument_value_fact(argument, context, fact)
@@ -438,6 +437,16 @@ module Necropsy
 
       target = classify_receiver(argument, context)
       ValueFact.instance_types([target[:name]]).to_h if target[:kind] == :instance && target[:name]
+    end
+
+    def parameter_alternatives(argument, context, fact)
+      return unless context.method_parameters || context.method_captures
+
+      inputs = @collection_flow.alternatives(fact)
+      return unless inputs
+
+      sources = inputs.filter_map { |input| parameter_slot(argument, context, input)&.merge('possible' => true) }
+      { 'alternatives' => sources.uniq } if sources.any?
     end
 
     def parameter_slot(operand, context, fact)
@@ -465,6 +474,9 @@ module Necropsy
         unless default.origin == 'unbound_local'
           value = argument_value_fact(parameter.value, context, default)
           slot['default'] = value if value
+          if default.origin == 'definition_capture' && (sources = parameter_alternatives(parameter.value, context, default))
+            slot['default_source'] = sources
+          end
           break
         end
 

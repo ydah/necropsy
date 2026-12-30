@@ -434,6 +434,7 @@ module Necropsy
             position = slot['default_positions']&.[](step)
             unless position
               fact = slot['default']
+              source = slot['default_source']
               break
             end
             step += 1
@@ -469,7 +470,7 @@ module Necropsy
           if source
             positions << source.fetch('position')
             positions.concat(source.fetch('default_positions', []))
-            slot.merge!(source.slice('default', 'trailing', 'possible'))
+            slot.merge!(source.slice('default', 'default_source', 'trailing', 'possible'))
           elsif fact
             slot['default'] = fact
           end
