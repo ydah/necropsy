@@ -70,4 +70,22 @@ RSpec.describe 'conversions of factory return values' do
       expect_conversions(ids)
     end
   end
+
+  [
+    'def self.build = create; def self.create = Callback.new',
+    'def self.build = wrap; def self.wrap = create; def self.create = Callback.new',
+    'def self.build; value = create; discard; value; end; def self.create = Callback.new; def self.discard = Other.new',
+    'def self.build = ARGV.empty? ? create : nil; def self.create = Callback.new',
+    'def self.build = ARGV.empty? ? create : again; def self.again = build; def self.create = Callback.new',
+    'class << self; def custom = create; alias build custom; def create = Callback.new; end'
+  ].each do |body|
+    it "follows returned calls in #{body}" do
+      expect_conversions(analyze(body, 'Factory.build'))
+    end
+  end
+
+  it 'terminates on recursive factory results without inventing a receiver' do
+    ids = analyze('def self.build = again; def self.again = build', 'Factory.build')
+    expect(ids).to include('Callback#to_proc', 'Other#to_proc')
+  end
 end

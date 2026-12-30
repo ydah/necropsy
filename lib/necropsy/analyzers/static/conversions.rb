@@ -82,15 +82,14 @@ module Necropsy
         def conversion_result(graph, site)
           return unless site
 
-          results = return_targets(graph, site).map do |target|
-            signature = graph.method_signatures[target.graph_id]
-            if signature&.fetch('relative_constructor_return', false) && site.receiver_kind == :constant
-              ValueFact.instance_types([site.receiver_name]).to_h
+          results = returned_values(graph, site) do |signature, call|
+            if signature&.fetch('relative_constructor_return', false) && call.receiver_kind == :constant
+              ValueFact.instance_types([call.receiver_name]).to_h
             else
               signature&.fetch('conversion_return', nil)
             end
           end.uniq
-          return results.first if results.one?
+          return results.first if results.size == 1
 
           ValueFact.possible_receivers(results)
         end
@@ -175,14 +174,11 @@ module Necropsy
           source = graph.unique_call_site(id)
           return unless source
 
-          targets = return_targets(graph, source)
-          return [] if targets.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
-
-          results = targets.map do |target|
-            signature = graph.method_signatures[target.graph_id]
+          results = returned_values(graph, source) do |signature, _call|
             [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
           end.uniq
-          return unless results.one?
+          return [] if results.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
+          return unless results.size == 1
 
           values, non_symbol = results.first
           yield if non_symbol && block_given?
@@ -334,6 +330,30 @@ module Necropsy
             end
             cache[name] = callers
           end
+        end
+
+        def returned_values(graph, site)
+          pending = [site]
+          visited = {}.compare_by_identity
+          results = []
+          while (call = pending.pop)
+            next if visited[call]
+
+            visited[call] = true
+            targets = return_targets(graph, call)
+            results << nil if targets.empty? && !call.equal?(site)
+            targets.each do |target|
+              direct = false
+              graph.call_sites_for_caller(target.graph_id).each do |inner|
+                next unless (mode = inner.metadata['returned_value'])
+
+                pending << inner
+                direct = true if mode == 'direct'
+              end
+              results << yield(graph.method_signatures[target.graph_id], call) unless direct
+            end
+          end
+          results
         end
 
         def return_targets(graph, site)

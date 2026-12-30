@@ -111,6 +111,19 @@ module Necropsy
         @converted_blocks[key] = possible ? 'possible' : 'direct' unless @converted_blocks[key] == 'direct'
       end
 
+      def record_returned_calls(caller_id, result)
+        return unless @results
+
+        choices = alternatives(result)
+        [result, *choices].each do |fact|
+          producers = @results[fact]
+          next unless producers
+
+          mode = choices || producers.is_a?(Array) ? 'possible' : 'direct'
+          Array(producers).each { |site| site.metadata['returned_value'] = mode if site.caller_id == caller_id }
+        end
+      end
+
       def record_splat_result(metadata, position, node, fact)
         return unless node && fact
 

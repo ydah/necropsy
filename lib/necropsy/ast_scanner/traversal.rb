@@ -364,6 +364,7 @@ module Necropsy
       end
       visit_default_parameters(parameters, method_context)
       visit(body, method_context)
+      @collection_flow.record_returned_calls(definition.graph_id, result) unless signature['relative_constructor_return']
     ensure
       @parameter_contexts&.delete(definition.graph_id) if parameters
     end

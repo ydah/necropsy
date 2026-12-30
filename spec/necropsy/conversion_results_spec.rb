@@ -497,4 +497,18 @@ RSpec.describe 'implicit conversions on method results' do
       expect(ids).to include('Other#to_proc')
     end
   end
+
+  it 'expands a returned argument list from the called module function' do
+    report = analyze(<<~RUBY, 'Factory.run(*Factory.build)')
+      module Factory
+        module_function
+        def create = [Callback.new]
+        def build = create
+        def run(value) = [1].map(&value)
+      end
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Callback#to_proc')
+    expect(ids).to include('Other#to_proc')
+  end
 end
