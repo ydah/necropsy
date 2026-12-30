@@ -436,6 +436,10 @@ module Necropsy
       @dispatch.candidate_nodes(message, domain: domain)
     end
 
+    def constructor_result_targets(site, owner)
+      dispatch_for(site).constructor_result_targets(site, owner)
+    end
+
     def uncertain_constructor_initializers(site)
       dispatch_for(site).uncertain_constructor_initializers(site)
     end

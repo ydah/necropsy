@@ -238,7 +238,10 @@ module Necropsy
             (@element_reads ||= []) << [receiver_fact, node, site]
           end
         end
-        record_array_edit(receiver_fact, node, site, context) if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
+        if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
+          record_argument_source(site.metadata, 'receiver:class', receiver_fact) if site&.message == 'new'
+          record_array_edit(receiver_fact, node, site, context)
+        end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && !node.attribute_write? && (key = source_key(node, context.flow_result&.fact_for(node)))
           @results ||= {}.compare_by_identity

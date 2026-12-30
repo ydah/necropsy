@@ -388,9 +388,13 @@ module Necropsy
       end
       signature = method_signature(node.parameters)
       signature['conditional_definition'] = true unless context.static_ancestry && context.current_caller_id == context.root_id
-      if %i[to_ary to_str].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
+      if %i[to_ary to_str new].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
-        if expression.is_a?(Prism::NilNode)
+        if node.name == :new
+          if (expression.is_a?(Prism::SuperNode) || expression.is_a?(Prism::ForwardingSuperNode)) && !expression.block
+            signature['returns_super'] = true
+          end
+        elsif expression.is_a?(Prism::NilNode)
           signature['conversion_result'] = 'nil'
         elsif node.name == :to_ary && expression.is_a?(Prism::ArrayNode)
           signature['conversion_result'] = 'array' unless expression.breadth_first_search { |child| child.is_a?(Prism::ReturnNode) }

@@ -108,10 +108,10 @@ module Necropsy
           ValueFact.possible_receivers(results << direct)
         end
 
-        def conversion_result(graph, site)
+        def conversion_result(graph, site, constructors: true)
           return unless site
 
-          results = returned_values(graph, site, elements: true) do |signature, call, pending|
+          results = returned_values(graph, site, elements: true, constructors: constructors) do |signature, call, pending|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
@@ -472,7 +472,27 @@ module Necropsy
           results.one? ? results.first : ValueFact.possible_receivers(results)
         end
 
-        def returned_values(graph, site, elements: false)
+        def returned_constructor(graph, call)
+          ids = call.metadata.dig('argument_result_ids', 'receiver:class')
+          return unless ids
+
+          classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false) }
+          fact = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+          kind, owner, metadata = receiver_from_fact(fact)
+          return unless kind == :constant
+
+          typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
+          native = []
+          targets = fact.fetch('values').flat_map do |name|
+            matches = graph.constructor_result_targets(typed, name)
+            native << name if matches.empty? || matches.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+            matches
+          end
+          value = ValueFact.instance_types(native).to_h if native.any?
+          [typed, targets.uniq(&:graph_id), value]
+        end
+
+        def returned_values(graph, site, elements: false, constructors: false)
           pending = [site]
           visited = {}.compare_by_identity
           results = []
@@ -480,18 +500,24 @@ module Necropsy
             next if visited[call]
 
             visited[call] = true
-            element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
-            if element
-              owner, value = element
-              metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
-              call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+            if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call))
+              call, targets, value = constructor
+              results << value if value
+            else
+              element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
+              if element
+                owner, value = element
+                metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
+                call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+              end
+              targets = conversion_targets(graph, call)
+              if targets.empty?
+                results << (element ? value : nil) if element || !call.equal?(site)
+              elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+                results << value
+              end
             end
-            targets = return_targets(graph, call)
-            if targets.empty?
-              results << (element ? value : nil) if element || !call.equal?(site)
-            elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
-              results << value
-            end
+            targets = resolve_return_aliases(graph, targets)
             targets.each do |target|
               direct = false
               graph.call_sites_for_caller(target.graph_id).each do |inner|
@@ -506,8 +532,7 @@ module Necropsy
           results
         end
 
-        def return_targets(graph, site)
-          targets = conversion_targets(graph, site)
+        def resolve_return_aliases(graph, targets)
           return targets unless targets.any? { |target| target.defined_via == :alias_method }
 
           pending = targets.dup

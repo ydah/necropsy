@@ -125,6 +125,12 @@ module Necropsy
         index.fetch(message, [])
       end
 
+      def constructor_result_targets(site, owner)
+        ordered_method_lookup(site, singleton_dispatch_entries(owner, 'new'), reason: 'constructor_result_lookup') do |candidate, separator|
+          constructor_result_definitions(candidate, separator)
+        end.targets
+      end
+
       def uncertain_constructor_initializers(site)
         initializer_receivers.flat_map do |owner, targets|
           calls = constructor_delegations(site, owner, explicit_receiver: true)
@@ -628,9 +634,16 @@ module Necropsy
       def constructor_dispatch_exact?(owner, site)
         entries = constructor_lookup_entries(owner, site)
         return false unless entries
-        return false if entries.any? { |candidate, separator| definitions_for("#{candidate}#{separator}new").any? }
+        return false if entries.any? { |candidate, separator| constructor_result_definitions(candidate, separator).any? }
 
         !constructor_mutation_blocker?(owner, entries, site)
+      end
+
+      def constructor_result_definitions(owner, separator)
+        definitions = definitions_for("#{owner}#{separator}new")
+        return definitions if definitions.empty?
+
+        definitions.reject { |definition| method_signatures.dig(definition.graph_id, 'returns_super') }
       end
 
       def constructor_lookup_entries(owner, site)

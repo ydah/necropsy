@@ -347,4 +347,90 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     expect(ids & %w[Callback#to_s Other#to_s]).to be_empty
   end
+
+  [
+    'Factory.owner.new',
+    'Factory.owner&.new',
+    'Factory.public_send(:owner).new',
+    'Factory.owner.public_send(:new)',
+    'klass = Factory.owner; klass.new',
+    'Factory.build',
+    'Factory.types.first.new'
+  ].each do |expression|
+    it "converts the instance built from the returned class in #{expression}" do
+      ids = analyze(<<~RUBY, expression)
+        def self.owner = Callback
+        def self.types = [Callback, Other]
+        def self.build = owner.new
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+      expect(ids).to include('Other#to_s')
+    end
+  end
+
+  it 'does not assume that a returned class uses the native constructor' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      def self.owner = Other
+      def Other.new = Callback.new
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'ignores unrelated constructor overrides for a returned class' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      def self.owner = Callback
+      def Other.new = allocate
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'keeps conversions of each class returned on different paths' do
+    ids = analyze('def self.owner = ARGV.empty? ? Callback : Other', 'Factory.owner.new')
+    expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+  end
+
+  it 'terminates on recursive constructor receivers' do
+    ids = analyze('def self.owner = owner.new', 'Factory.owner.new')
+    expect(ids).to include('Callback#to_s', 'Other#to_s')
+  end
+
+  ['super', 'super()', 'super(:item)'].each do |delegation|
+    it "follows a constructor that returns #{delegation}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new')
+        class ::Callback
+          def self.new = #{delegation}
+          def initialize(*) = nil
+        end
+        def self.owner = Callback
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'follows super when the parent constructor returns a different class' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Parent
+        def self.new = Callback.new
+      end
+      class Child < Parent
+        def self.new = super
+        def to_s = 'unused'
+      end
+      def self.owner = Child
+    RUBY
+    expect_conversions(ids)
+    expect(ids).to include('Factory::Child#to_s')
+  end
+
+  it 'keeps the native result when only the other branch overrides new' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Indirect
+        def self.new = Other.new
+      end
+      def self.owner = ARGV.empty? ? Callback : Indirect
+    RUBY
+    expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+  end
 end
