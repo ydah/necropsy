@@ -136,6 +136,10 @@ module Necropsy
       )
     end
 
+    def conversion_source?
+      %w[unbound_local rest_element call_result].include?(origin)
+    end
+
     def exact_instance_types?
       kind == :instance_types && exact && !values.empty?
     end

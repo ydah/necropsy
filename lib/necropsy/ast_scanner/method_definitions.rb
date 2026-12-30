@@ -287,21 +287,11 @@ module Necropsy
     def visit_definition_block(block, context, definition)
       return unless block.is_a?(Prism::BlockNode)
 
-      block_context = context.dup
-      block_context.owner = definition.owner
-      block_context.current_caller_id = definition.graph_id
-      block_context.current_method_name = definition.name
-      block_context.current_kind = definition.kind
-      block_context.singleton_scope = false
-      block_context.visibility = :public
-      block_context.module_function = false
-      block_context.static_ancestry = false
       parameters = block.parameters.parameters if block.parameters.is_a?(Prism::BlockParametersNode)
-      block_context.method_parameters = parameters
-      block_context.shadowed_parameters = nil
-      method_signatures[definition.graph_id] = method_signature(parameters) if parameters
-      visit_default_parameters(parameters, block_context)
-      visit(block.body, block_context)
+      signature = method_signature(parameters)
+      signature['complete'] = false if block.parameters && !parameters
+      method_signatures[definition.graph_id] = signature
+      visit_method_body(block.body, context, definition, parameters, captures: context.flow_result)
     end
 
     def handle_eval(node, context)

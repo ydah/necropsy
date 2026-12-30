@@ -384,6 +384,10 @@ module Necropsy
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
       end
+      if context.method_parameters && (inputs = @collection_flow.alternatives(fact))
+        sources = inputs.filter_map { |input| parameter_slot(argument, context, input)&.merge('possible' => true) }
+        (metadata['forwarded_parameters'] ||= {})[position.to_s] = { 'alternatives' => sources.uniq } if sources.any?
+      end
       value = argument_value_fact(argument, context, fact)
       @collection_flow.record_argument_result(metadata, position, argument, fact) if !value && (fact.nil? || fact.origin == 'call_result')
       value
@@ -430,10 +434,10 @@ module Necropsy
     end
 
     def parameter_name(operand, context, fact)
-      return unless operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
-      return if context.shadowed_parameters&.include?(operand.name)
+      return fact.summary.fetch('local').to_sym if fact&.origin == 'unbound_local'
+      return if fact || !operand.is_a?(Prism::LocalVariableReadNode) || context.shadowed_parameters&.include?(operand.name)
 
-      fact&.summary ? fact.summary.fetch('local').to_sym : operand.name
+      operand.name
     end
 
     def argument_parameter(operand, context, fact)

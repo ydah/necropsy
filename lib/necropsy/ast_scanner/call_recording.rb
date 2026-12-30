@@ -95,7 +95,12 @@ module Necropsy
     end
 
     def finite_message_names(node, context)
-      finite_argument_names(node.arguments&.arguments&.first, context)
+      selector = node.arguments&.arguments&.first
+      if selector.is_a?(Prism::SplatNode) && selector.expression.is_a?(Prism::ArrayNode)
+        selector = @collection_flow.expanded_arguments(node, context) { |kind| return [] if kind == :positional }.first
+        return [literal_value(selector)] if literal_name?(selector)
+      end
+      finite_argument_names(selector, context)
     end
 
     def finite_argument_names(argument, context)

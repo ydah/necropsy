@@ -45,8 +45,7 @@ module Necropsy
 
       def record_join(result, inputs)
         return unless inputs.any? do |value|
-          value.origin == 'call_result' || value.origin == 'unbound_local' || value.exact_instance_types? || value.exact_class_object? ||
-          value.kind == :container || @joins&.key?(value)
+          value.conversion_source? || value.exact_instance_types? || value.exact_class_object? || value.kind == :container || @joins&.key?(value)
         end
 
         (@joins ||= {}.compare_by_identity)[result] = inputs

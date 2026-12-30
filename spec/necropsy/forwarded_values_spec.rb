@@ -1,0 +1,143 @@
+# frozen_string_literal: true
+
+RSpec.describe 'parameter values forwarded into implicit conversions' do
+  def analyze(body, call = 'Consumer.new.start(Callback.new)', prelude: '')
+    source = <<~RUBY
+      class Callback
+        private def to_proc = ->(value) { value }
+      end
+      class Other
+        private def to_proc = ->(value) { value }
+      end
+      #{prelude}
+      class Consumer
+        def take(cb) = [1].map(&cb)
+        def named(cb:) = take(cb)
+        #{body}
+      end
+      #{call}
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
+    end
+  end
+
+  [
+    'take((cb))', '[1].map(&(cb))',
+    'copy = cb; [Other.new].each { |item| take(copy) }',
+    'copy = cb; [Other.new].each { |cb| named(cb: copy) }',
+    '[Other.new].each { |item| copy = cb; take(copy) }',
+    '[Other.new].each { |item| item = cb; [1].map(&item) }',
+    '[Other.new].each { |item| item = cb; take(item) }',
+    '[cb].each { |item| take(item) }',
+    '[cb].map { |item| [1].map(&item) }',
+    '[cb].each { |cb| take(cb) }',
+    '[cb].each { take(_1) }',
+    '[Other.new].each { |item| [cb].each { |inner| take(inner) } }',
+    'take([cb, Other.new].first)',
+    'take([Other.new, cb].last)',
+    'send(*[:take, cb])', 'public_send(*[:take, cb])', '__send__(*[:take], cb)'
+  ].each do |operation|
+    it "resolves #{operation}" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
+
+  [
+    'take(ARGV.empty? ? cb : nil)',
+    '[1].map(&(ARGV.empty? ? cb : nil))',
+    'value = ARGV.empty? ? cb : nil; take(value)',
+    'value = nil; value = cb if ARGV.empty?; take(value)',
+    'named(cb: ARGV.empty? ? cb : nil)'
+  ].each do |operation|
+    it "keeps the conditional input for #{operation} without claiming it always runs" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect(findings).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
+    end
+  end
+
+  [
+    'take(ARGV.empty? ? left : right)',
+    'named(cb: ARGV.empty? ? left : right)',
+    'take(ARGV.empty? ? left : Other.new)',
+    '[left, Other.new].each { |item| take(item) }'
+  ].each do |operation|
+    it "keeps both possible callbacks through #{operation}" do
+      findings = analyze("def start(left, right); #{operation}; end", 'Consumer.new.start(Callback.new, Other.new)')
+      %w[Callback Other].each { |owner| expect(findings["#{owner}#to_proc"]).not_to eq(:unreachable) }
+    end
+  end
+
+  [
+    '[Other.new].each { |cb| take(cb) }',
+    '[Other.new].each { |cb| copy = cb; take(copy) }',
+    '[Other.new].each { |cb| named(cb: cb) }',
+    '[Other.new].each { |item; cb| cb = Other.new; take(cb) }',
+    '[Other.new].each { |item| [Other.new].each { |cb| take(cb) } }'
+  ].each do |operation|
+    it "does not read a shadowed method argument in #{operation}" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect(findings).to include('Callback#to_proc' => :unreachable)
+      expect(findings).not_to have_key('Other#to_proc')
+    end
+  end
+
+  [
+    'unknown.each { |cb| copy = (cb); take(copy) }',
+    'unknown.each { |cb| [1].map(&(cb)) }',
+    'unknown.each { |cb| [Other.new].each { |_item| take(cb) } }',
+    'unknown.each { |cb| [Other.new].each { |_item| copy = cb; take(copy) } }',
+    'unknown.each { |item; cb| take((cb)) }',
+    '->(cb) { take((cb)) }.call(Other.new)'
+  ].each do |operation|
+    it "keeps unrelated outer arguments out of #{operation}" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect(findings).to include('Callback#to_proc' => :unreachable)
+    end
+  end
+
+  %w[first last].each do |reader|
+    it "retains both possible elements if Array##{reader} has been replaced" do
+      override = "class Array; def #{reader} = self[1]; end"
+      findings = analyze("def start(cb); take([Other.new, cb].#{reader}); end", prelude: override)
+
+      expect(findings).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
+    end
+
+    it "does not convert one element when Array##{reader} returns a slice" do
+      findings = analyze("def start(cb); take([cb].#{reader}(1)); end")
+      expect(findings).to include('Callback#to_proc' => :unreachable)
+    end
+  end
+
+  it 'keeps a method argument reachable through an alias of the array' do
+    findings = analyze('def start(cb); values = [Other.new, cb]; take(values.last); end')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
+
+  it 'distinguishes a keyword overwritten by incoming options' do
+    findings = analyze('def start(cb, **options); named(cb: ARGV.empty? ? cb : nil, **options); end')
+    expect(findings).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
+  end
+
+  [%w[define_method Consumer.new], %w[define_singleton_method Consumer]].each do |macro, receiver|
+    ['|cb| Consumer.new.take((cb))', '|cb| copy = cb; Consumer.new.take(copy)', '|*args| Consumer.new.take(args.first)',
+     '|cb| [Other.new].each { |cb| Consumer.new.take(cb) }; [1].map(&cb)'].each do |body|
+      it "binds arguments in #{macro} { #{body} }" do
+        findings = analyze("#{macro}(:start) { #{body} }", "#{receiver}.start(Callback.new)")
+        expect(findings).not_to have_key('Callback#to_proc')
+      end
+    end
+
+    it "uses the factory result of #{macro}" do
+      findings = analyze("#{macro}(:start) { Callback.new }", "Consumer.new.take(#{receiver}.start)")
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
+end

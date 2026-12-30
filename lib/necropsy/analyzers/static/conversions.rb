@@ -132,7 +132,7 @@ module Necropsy
               end
 
               each_block_operand(graph, arities, site, slot, id, requirement) do |receiver, fact, source, required, origins|
-                pending << [site.caller_id, source, required] if source
+                (source['alternatives'] || [source]).each { |input| pending << [site.caller_id, input, required] } if source
                 next unless fact
 
                 (origins || [site]).each do |origin|
@@ -361,6 +361,10 @@ module Necropsy
         end
 
         def forwarded_keyword_slot(positions, source, fact)
+          if source && source['alternatives']
+            return { 'alternatives' => source['alternatives'].map { |input| forwarded_keyword_slot(positions.dup, input, fact) } }
+          end
+
           slot = { 'position' => positions.shift }
           if source
             positions << source.fetch('position')

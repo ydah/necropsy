@@ -11,6 +11,8 @@ module Necropsy
     SEND_CALLS = %i[send public_send __send__].freeze
     LAMBDA_CALLS = %i[call [] === yield].freeze
     ARRAY_ITERATORS = %i[each map collect filter filter_map reject select flat_map reverse_each].freeze
+    ARRAY_READERS = %i[first last].freeze
+    ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
@@ -22,18 +24,19 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_ITERATORS)
+                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS)
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
       @on_uncertain_join = on_uncertain_join
-      @native_array_iterators = native_array_iterators
+      @native_array_methods = native_array_iterators
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
     end
 
-    def analyze(body, parameters: nil)
+    def analyze(body, parameters: nil, captures: nil)
+      @captures = captures
       @locals = {}
       @unbound_locals = nil
       @parameters = parameters
@@ -116,7 +119,7 @@ module Necropsy
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
-                @locals.fetch(node.name) { unbound_local(node.name) }
+                @locals.fetch(node.name) { read_local(node) }
               when Prism::CallNode
                 evaluate_call(node)
               when Prism::ForwardingSuperNode
@@ -275,6 +278,15 @@ module Necropsy
       value
     end
 
+    def read_local(node)
+      depth = @block_scopes&.length || 0
+      return ValueFact.unknown(:block_local) if node.depth < depth
+      return unbound_local(node.name) if node.depth == depth || !@captures
+
+      fact = @captures.fact_for(node)
+      fact && !%w[unbound_local rest_element].include?(fact.origin) ? fact : ValueFact.unknown(:captured_local)
+    end
+
     def unbound_local(name)
       @unbound_locals ||= {}
       @unbound_locals[name] ||= ValueFact.new(kind: :unknown, exact: false, origin: :unbound_local, summary: { 'local' => name.to_s })
@@ -341,6 +353,10 @@ module Necropsy
 
       receiver_fact = current_fact(receiver_fact)
       return transparent_wrapper(node) if transparent_wrapper?(node)
+      if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.origin == 'literal_array' &&
+         (entries = @container_entries[receiver_fact])
+        return array_endpoint(node.name, entries)
+      end
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
 
@@ -541,6 +557,13 @@ module Necropsy
       join_facts(values)
     end
 
+    def array_endpoint(name, entries)
+      return uncertain_join(:custom_array_reader, entries.values) unless @native_array_methods.include?(name)
+      return nil_fact if entries.empty?
+
+      entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)
+    end
+
     def array_lookup(receiver_fact, arguments)
       return ValueFact.unknown(:dynamic_container_key) unless arguments.length == 1
 
@@ -728,8 +751,8 @@ module Necropsy
       end
       if array_iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
         element = join_facts(entries.values)
-        if %i[instance_types class_object container].include?(element.kind)
-          locals[parameter] = @native_array_iterators.include?(array_iterator) ? element : uncertain_join(:custom_iterator, [element])
+        if %i[instance_types class_object container].include?(element.kind) || entries.each_value.any?(&:conversion_source?)
+          locals[parameter] = @native_array_methods.include?(array_iterator) ? element : uncertain_join(:custom_iterator, [element])
           evaluate_body = true
         end
       end

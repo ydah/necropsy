@@ -89,7 +89,7 @@ module Necropsy
     REFLECTIVE_METHOD_CHANGES = (SINGLE_METHOD_CHANGES + MULTIPLE_METHOD_CHANGES + OPAQUE_METHOD_CHANGES + DYNAMIC_SENDS).freeze
     ARRAY_METHOD_CALLS = (REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_INVOCATIONS).freeze
     NESTED_CHANGES = /const_|remove_const|\b(?:#{(REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_LOOKUPS).join('|')})\b/
-    NESTED_ARRAY_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{FlowInterpreter::ARRAY_ITERATORS.join('|')})\b/
+    NESTED_ARRAY_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{FlowInterpreter::ARRAY_METHODS.join('|')})\b/
     private_constant :INHERITED_ARRAY_ITERATORS, :SINGLE_METHOD_CHANGES, :MULTIPLE_METHOD_CHANGES, :OPAQUE_METHOD_CHANGES,
                      :BOUND_METHOD_LOOKUPS, :BOUND_METHOD_INVOCATIONS, :REFLECTIVE_METHOD_CHANGES, :ARRAY_METHOD_CALLS, :NESTED_CHANGES,
                      :NESTED_ARRAY_DECLARATIONS
@@ -249,7 +249,7 @@ module Necropsy
       @uncertain_constant_ancestry = Set.new
       @const_get_overrides = Set.new
       @array_method_changes = []
-      @native_array_iterators = []
+      @native_array_methods = []
       @dynamic_const_get_override = false
       @const_get_lookup = method(:reflected_constant_fact)
       @constant_mixins = {}
@@ -297,7 +297,7 @@ module Necropsy
       rescue EncodingError, SystemStackError
         next
       end
-      @native_array_iterators = native_array_iterators
+      @native_array_methods = native_array_methods
       failures
     end
 
@@ -317,15 +317,15 @@ module Necropsy
       end
     end
 
-    def flow_result_for(node, nesting, parameters: nil)
+    def flow_result_for(node, nesting, parameters: nil, captures: nil)
       FlowInterpreter.new(
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
-        native_array_iterators: @native_array_iterators,
+        native_array_iterators: @native_array_methods,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
-      ).analyze(node, parameters: parameters)
+      ).analyze(node, parameters: parameters, captures: captures)
     end
 
     def scan_file(file, parsed)
@@ -434,7 +434,7 @@ module Necropsy
 
       names = case node
               when Prism::DefNode
-                return if node.receiver || !FlowInterpreter::ARRAY_ITERATORS.include?(node.name)
+                return if node.receiver || !FlowInterpreter::ARRAY_METHODS.include?(node.name)
 
                 [node.name]
               when Prism::AliasMethodNode then [method_name_literal(node.new_name)]
@@ -467,19 +467,19 @@ module Necropsy
       names = case name
               when *SINGLE_METHOD_CHANGES then [method_name_literal(arguments(node)[offset])]
               when *MULTIPLE_METHOD_CHANGES then arguments(node).drop(offset).map { |arg| method_name_literal(arg) }
-              when nil, *OPAQUE_METHOD_CHANGES, *DYNAMIC_SENDS then FlowInterpreter::ARRAY_ITERATORS
+              when nil, *OPAQUE_METHOD_CHANGES, *DYNAMIC_SENDS then FlowInterpreter::ARRAY_METHODS
               else return
               end
       index_array_method_changes(target, nesting, names)
     end
 
     def index_array_method_changes(target, nesting, names)
-      selectors = names.include?(nil) ? FlowInterpreter::ARRAY_ITERATORS : FlowInterpreter::ARRAY_ITERATORS & names
+      selectors = names.include?(nil) ? FlowInterpreter::ARRAY_METHODS : FlowInterpreter::ARRAY_METHODS & names
       @array_method_changes << [target, nesting, selectors] unless selectors.empty?
     end
 
-    def native_array_iterators
-      return FlowInterpreter::ARRAY_ITERATORS if @array_method_changes.empty?
+    def native_array_methods
+      return FlowInterpreter::ARRAY_METHODS if @array_method_changes.empty?
 
       invalidated = Set.new
       @array_method_changes.each do |name, nesting, selectors|
@@ -493,7 +493,7 @@ module Necropsy
           invalidated.merge(selectors & INHERITED_ARRAY_ITERATORS)
         end
       end
-      FlowInterpreter::ARRAY_ITERATORS - invalidated.to_a
+      FlowInterpreter::ARRAY_METHODS - invalidated.to_a
     end
 
     def index_enumerator_alias(owner, name, original)

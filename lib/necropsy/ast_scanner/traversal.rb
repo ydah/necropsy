@@ -296,25 +296,30 @@ module Necropsy
         uncertainties[definition.graph_id] << "#{owner} defines #{node.name}"
         class_record(owner)[:dynamic] = true
       end
+      visit_method_body(node.body, context, definition, node.parameters)
+    end
+
+    def visit_method_body(body, context, definition, parameters, captures: nil)
       method_context = context.dup
-      method_context.owner = owner
+      method_context.owner = definition.owner
       method_context.current_caller_id = definition.graph_id
-      method_context.current_method_name = node.name.to_s
-      method_context.method_parameters = node.parameters
+      method_context.current_method_name = definition.name
+      method_context.method_parameters = parameters
       method_context.shadowed_parameters = nil
-      method_context.current_kind = kind
+      method_context.current_kind = definition.kind
       method_context.singleton_scope = false
       method_context.visibility = :public
       method_context.module_function = false
       method_context.static_ancestry = false
-      method_context.flow_result = flow_result_for(node.body, method_context.lexical_nesting, parameters: node.parameters)
+      method_context.flow_result = flow_result_for(body, method_context.lexical_nesting, parameters: parameters, captures: captures)
+      signature = method_signatures.fetch(definition.graph_id)
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
       elsif (returned = returned_arguments(result))
         signature['returned_arguments'] = returned
-      elsif kind == :singleton_method && result.origin == 'call_result' && node.body.is_a?(Prism::StatementsNode)
-        last = node.body.body.last
+      elsif definition.kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
+        last = body.body.last
         last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
         if last.is_a?(Prism::CallNode) && last.name == :new && (!last.receiver || last.receiver.is_a?(Prism::SelfNode))
           signature['relative_constructor_return'] = true
@@ -323,8 +328,8 @@ module Necropsy
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
       end
-      visit_default_parameters(node.parameters, method_context)
-      visit(node.body, method_context)
+      visit_default_parameters(parameters, method_context)
+      visit(body, method_context)
     end
 
     def visit_default_parameters(parameters, context)
