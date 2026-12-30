@@ -41,9 +41,22 @@ module Necropsy
         private
 
         def original_input(index, history, from_end)
-          history&.reverse_each do |width, change|
+          remaining = history&.length.to_i
+          while remaining.positive?
+            remaining -= 1
+            width, change = history.fetch(remaining)
             index = input_before(index, width, change)
-            return index unless index.is_a?(Integer)
+            next if index.is_a?(Integer)
+            return index unless index&.key?('read')
+
+            return if index.fetch('after') > remaining
+
+            remaining = index.fetch('after')
+            length = history.fetch(remaining).first
+            read = index.fetch('read')
+            return index['default'] unless (-length...length).cover?(read)
+
+            index = read.negative? ? read + length : read
           end
           return unless index >= 0 && index < @size
 

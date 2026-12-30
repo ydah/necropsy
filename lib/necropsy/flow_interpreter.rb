@@ -377,6 +377,7 @@ module Necropsy
       return unless key
 
       default = @value_facts[arguments.last] if node.name == :fetch && arguments.size == 2
+      read_key = key
       key = rest_input(receiver, key)
       return default || nil_fact if key.nil?
       return key if key.is_a?(ValueFact)
@@ -393,7 +394,9 @@ module Necropsy
       return unless slot
 
       slot['default'] = default.to_h if default&.exact
-      ValueFact.new(kind: :unknown, exact: false, origin: :rest_element, summary: slot)
+      fact = ValueFact.new(kind: :unknown, exact: false, origin: :rest_element, summary: slot)
+      @rest_writes[fact] = RestWrite.new(receiver, :read, [], read_key) if read_key.is_a?(Integer) && @rest_writes&.key?(receiver)
+      fact
     end
 
     def rest_key(node)
@@ -443,7 +446,7 @@ module Necropsy
             elements = args.first.elements
             return @value_facts[elements[key]] if (-elements.size...elements.size).cover?(key)
           end
-          return if name == :replace
+          return if name == :replace && (args.first.is_a?(Prism::ArrayNode) || args.first.is_a?(Prism::HashNode))
         when :<<, :push, :append
           next unless key.is_a?(Integer) && key.negative?
 
@@ -493,21 +496,36 @@ module Necropsy
         args = args.drop(1)
       end
       if block && %i[delete_if keep_if reject! select! filter!].include?(name)
-        name = :clear
+        name = @parameters.rest.respond_to?(:name) && @parameters.rest.name.to_s == receiver.summary['local'] ? :filtered_array : :clear
         conditional = true
       end
       conditional = true if block && %i[update merge!].include?(name)
+      args = expand_rest_literals(args) if args.any?(Prism::SplatNode)
+      if args.one? && args.first.is_a?(Prism::SplatNode) && %i[append push prepend unshift].include?(name)
+        source = @value_facts[args.first.expression]
+      elsif args.one? && %i[replace concat].include?(name)
+        source = @value_facts[args.first]
+      end
+      related = source && rest_parameter?(source) && source.summary == receiver.summary
       replaces = name == :replace || (name == :concat && @rest_writes&.[](receiver)&.name == :clear)
-      source = @value_facts[args.first] if replaces && args.one?
-      if source && rest_parameter?(source) && source.summary == receiver.summary
+      if related && replaces
         updated = copy_rest(source)
       else
+        name = :repeat if related && @rest_writes&.[](source).equal?(@rest_writes&.[](receiver))
         updated = receiver.dup
         (@rest_writes ||= {}.compare_by_identity)[updated] = RestWrite.new(receiver, name, args, rest_key(args.first))
       end
       updated = uncertain_join(:conditional_rest_write, [receiver, updated]) if conditional
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
+    end
+
+    def expand_rest_literals(elements)
+      elements.flat_map do |element|
+        next element unless element.is_a?(Prism::SplatNode) && element.expression.is_a?(Prism::ArrayNode)
+
+        element.expression.elements
+      end
     end
 
     def conditional_rest_write(node, receiver)
@@ -600,7 +618,11 @@ module Necropsy
       if node.contains_splat?
         if @rest_names && @parameters.rest.is_a?(Prism::RestParameterNode)
           splats = elements.grep(Prism::SplatNode)
-          rest = @value_facts[splats.first.expression]
+          if splats.size > 1
+            elements = expand_rest_literals(elements)
+            splats = elements.grep(Prism::SplatNode)
+          end
+          rest = @value_facts[splats.first.expression] if splats.any?
           repeated = elements.size == splats.size && splats.all? { |item| @value_facts[item.expression].equal?(rest) }
           if (splats.one? || repeated) && rest_parameter?(rest) && @parameters.rest.name.to_s == rest.summary['local']
             copy = rest.dup
@@ -783,8 +805,12 @@ module Necropsy
       evaluate_children(node)
       if MUTATING_INDEX_NODES.include?(node.type)
         receiver = @value_facts[node.receiver]
-        if @rest_names && rest_parameter?(receiver) && (node.is_a?(Prism::IndexOrWriteNode) || node.is_a?(Prism::IndexAndWriteNode))
-          conditional_rest_write(node, receiver)
+        if @rest_names && rest_parameter?(receiver)
+          if node.is_a?(Prism::IndexOrWriteNode) || node.is_a?(Prism::IndexAndWriteNode)
+            conditional_rest_write(node, receiver)
+          else
+            record_rest_write(receiver, :unknown, [])
+          end
         end
         invalidate_mutable_fact(receiver)
       end
@@ -896,6 +922,12 @@ module Necropsy
         invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
       else
         mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) }
+      end
+      if @rest_names
+        mutation_receivers.uniq.each do |name|
+          receiver = captures[name]
+          record_rest_write(receiver, :unknown, []) if rest_parameter?(receiver)
+        end
       end
       captured_results.each { |read| @value_facts[read] ||= locals.fetch(read.name) }
       writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }

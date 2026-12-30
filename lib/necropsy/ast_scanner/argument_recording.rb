@@ -214,7 +214,9 @@ module Necropsy
       writes = context.flow_result&.writes_for(fact)
       return unless writes
 
-      changes = writes.filter_map do |write|
+      positions = {}.compare_by_identity
+      changes = writes.each_with_index.map do |write, index|
+        positions[write] = index + 1
         args = write.arguments
         case write.name
         when :array
@@ -222,14 +224,15 @@ module Necropsy
 
           index = args.index { |element| element.is_a?(Prism::SplatNode) }
           {
-            'prepend' => args.take(index).map { |element| rest_value(metadata, element, context) },
-            'append' => args.drop(index + 1).map { |element| rest_value(metadata, element, context) }
+            'prepend' => args.take(index).map { |element| rest_value(metadata, element, context, positions) },
+            'append' => args.drop(index + 1).map { |element| rest_value(metadata, element, context, positions) }
           }
         when :[]=
           next unless args.size == 2 && write.key.is_a?(Integer)
 
-          { 'store' => write.key, 'value' => rest_value(metadata, args.last, context) }
+          { 'store' => write.key, 'value' => rest_value(metadata, args.last, context, positions) }
         when :clear then { 'replace' => [] }
+        when :repeat then { 'repeat' => 2 }
         when :reverse! then { 'reverse' => true }
         when :pop, :shift, :rotate!
           next unless args.empty? || (args.one? && write.key.is_a?(Integer))
@@ -241,27 +244,30 @@ module Necropsy
         when :insert
           next unless write.key.is_a?(Integer) && args.size > 1 && args.none?(Prism::SplatNode)
 
-          { 'insert' => write.key, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context) } }
+          { 'insert' => write.key, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context, positions) } }
         when :concat, :replace
           next unless args.one?
 
           operation = write.name == :concat ? 'append' : 'replace'
           if args.first.is_a?(Prism::ArrayNode)
-            rest_values(metadata, args.first.elements, context, operation)
+            rest_values(metadata, args.first.elements, context, operation, positions)
           elsif (key = returned_argument_key(metadata, args.first, context))
             { 'from_result' => key, 'operation' => operation }
           end
         when :<<, :append, :push, :prepend, :unshift
           operation = %i[prepend unshift].include?(write.name) ? 'prepend' : 'append'
-          rest_values(metadata, args, context, operation)
+          rest_values(metadata, args, context, operation, positions)
         end
       end
-      rest['uncertain'] = true if changes.length != writes.length
+      if changes.include?(nil)
+        rest['uncertain'] = true
+        changes.map! { |change| change || {} }
+      end
       (rest['writes'] ||= {})[rest.fetch('indices').last.to_s] = changes unless changes.empty?
     end
 
-    def rest_values(metadata, args, context, operation)
-      return { operation => args.map { |arg| rest_value(metadata, arg, context) } } unless args.any?(Prism::SplatNode)
+    def rest_values(metadata, args, context, operation, positions)
+      return { operation => args.map { |arg| rest_value(metadata, arg, context, positions) } } unless args.any?(Prism::SplatNode)
       return unless args.one? && (key = returned_argument_key(metadata, args.first.expression, context))
 
       { 'from_result' => key, 'operation' => operation }
@@ -276,8 +282,12 @@ module Necropsy
       key
     end
 
-    def rest_value(metadata, node, context)
+    def rest_value(metadata, node, context, positions)
       fact = context.argument_fact(node)
+      if fact&.origin == 'rest_element' && (read = context.flow_result.rest_writes&.[](fact))
+        after = positions[context.flow_result.rest_writes[read.receiver]]
+        return { 'read' => read.key, 'after' => after, 'default' => fact.summary['default'] }.compact if after
+      end
       return { 'argument_result' => returned_argument_key(metadata, node, context) } if fact&.origin == 'call_result'
 
       parameter_slot(node, context, fact) || argument_value_fact(node, context, fact)

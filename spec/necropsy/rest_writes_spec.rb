@@ -296,4 +296,51 @@ RSpec.describe 'conversions after mutating rest arguments' do
     expect(findings).not_to have_key('Callback#to_proc')
     expect(findings).to include('Other#to_proc' => :unreachable)
   end
+
+  [
+    ['args.insert(0, Other.new); args.first(1).each { |v| args.delete(v) }', 'Callback.new', 'cb'],
+    ['args.insert(0, Other.new); args.delete_if { |x| x.is_a?(Other) }', 'Callback.new', 'cb'],
+    ['args.insert(0, nil); args.reject!(&:nil?)', 'Callback.new', 'cb'],
+    ['args.reverse!; args[0], args[1] = args[1], args[0]', 'Callback.new, Other.new', 'cb, *rest']
+  ].each do |edit, call, sink|
+    ['super', 'super(*args)'].each do |forwarding|
+      it "retains inputs affected by #{edit} before #{forwarding}" do
+        findings = analyze('*args', edit, forwarding, call, sink)
+        expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+      end
+    end
+  end
+
+  [
+    ['args.pop; args = [*args, *[Callback.new]]', 'Other.new', 'cb'],
+    ['args.rotate!; args.insert(0, args.pop)', 'Callback.new, Other.new', 'cb, *rest'],
+    ['args.delete_at(0); args[0] = args.first', 'Other.new, Callback.new', 'cb'],
+    ['args.insert(0, Callback.new); args[1] = args.first', 'Other.new', 'first, cb'],
+    ['args.replace(setup); saved = args.first; args.clear; args << saved', 'Other.new', 'cb'],
+    ['args.rotate!; a = args.first; args.push(a); args[0] = Other.new', 'Other.new, Callback.new', 'a, b, cb']
+  ].each do |edit, call, sink|
+    ['super', 'super(*args)'].each do |forwarding|
+      it "reads the intermediate array in #{edit} before #{forwarding}" do
+        findings = analyze('*args', edit, forwarding, call, sink, methods: 'def setup = [Callback.new]')
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
+
+  [
+    ['args.push(*[Callback.new]); args.shift', 'Other.new', 'cb'],
+    ['args.insert(0, *[Callback.new]); args.pop', 'Other.new', 'cb'],
+    ['args.unshift(*[Callback.new])', 'Other.new', 'cb, tail'],
+    ['args.concat(args); args.shift', 'Callback.new', 'cb'],
+    ['args.concat(args.dup); args.pop', 'Callback.new', 'cb'],
+    ['args.push(*args); args.shift', 'Callback.new', 'cb'],
+    ['args << Other.new; args[0] = args.fetch(2, Callback.new)', 'Other.new', 'cb, tail']
+  ].each do |edit, call, sink|
+    it "binds the expanded values in #{edit}" do
+      findings = analyze('*args', edit, 'super(*args)', call, sink)
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
 end

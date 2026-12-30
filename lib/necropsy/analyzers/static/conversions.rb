@@ -161,12 +161,12 @@ module Necropsy
           unknown_keywords = metadata['uncertain_keyword_writes']
           if (writes = metadata.dig('forwarded_rest', 'writes')) && writes.any? { |_, edits| edits.any? { |edit| edit['from_result'] } }
             resolved = writes.transform_values do |edits|
-              edits.filter_map do |edit|
+              edits.map do |edit|
                 next edit unless (key = edit['from_result'])
 
                 values = returned_arguments(graph, site, key)
                 unknown_rest = true unless values.is_a?(Array)
-                { edit.fetch('operation') => values } if values.is_a?(Array)
+                values.is_a?(Array) ? { edit.fetch('operation') => values } : {}
               end
             end
             metadata = metadata.merge('forwarded_rest' => metadata.fetch('forwarded_rest').merge('writes' => resolved))
