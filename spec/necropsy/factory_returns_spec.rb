@@ -288,6 +288,32 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  [
+    ['{ key: Other.new, selected: Callback.new }', 'items[:key] = Factory.choose(items[:selected]); items[:key]'],
+    ['[Other.new, Callback.new]', 'items[0] = Factory.choose(items[1]); items.first']
+  ].each do |collection, operation|
+    it "preserves a selection that crosses a factory boundary for #{operation}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{operation}")
+        def self.items = #{collection}
+        def self.choose(input) = ARGV.empty? ? input : Other.new
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+    end
+  end
+
+  [
+    "op = :store; #{'items.send(op, :key, Factory.make); ' * 8} items[:key] = Callback.new",
+    "#{(1..7).map { |i| "items[:k#{i}] = Other.new" }.join('; ')}; items[:key] = (items[:other] = Other.new; Callback.new)"
+  ].each_with_index do |operations, index|
+    it "retains new types beyond the precise write limit for sequence #{index + 1}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{operations}; items[:key]")
+        def self.items = { key: Other.new }
+        def self.make = Other.new
+      RUBY
+      expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
+    end
+  end
+
   it 'preserves possible converters when a write value may alias the selected element' do
     expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
     ids = analyze('def self.items = [Callback.new]', expression)

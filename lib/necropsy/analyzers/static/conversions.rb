@@ -522,7 +522,7 @@ module Necropsy
             results = Array(ids[key]).map do |id|
               conversion_result(graph, graph.unique_call_site(id), elements: false)
             end
-            yield if results.empty? || results.include?(nil)
+            yield if results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
             results << value if value['exact'] || value.dig('summary', 'receiver_choices')
             results.size == 1 ? results.first : ValueFact.possible_receivers(results)
           end

@@ -380,30 +380,15 @@ module Necropsy
         end
         return unless fact.origin == 'call_result'
 
-        offset = node.location.end_offset
         if edit
           writes = ((@element_writes ||= {}.compare_by_identity)[fact] ||= [])
-          writes << [node.location, *edit]
-          return if writes.size <= FlowInterpreter::MAX_ATOMS
-
-          offset = compact_element_writes(writes)
+          return writes << [node.location, *edit]
         end
+
+        offset = node.location.end_offset
         @opaque_element_writes ||= {}.compare_by_identity
         previous = @opaque_element_writes[fact]
         @opaque_element_writes[fact] = offset if !previous || previous > offset
-      end
-
-      def compact_element_writes(writes)
-        seen = Set.new
-        first_omitted = nil
-        writes.sort_by! { |location,| [location.end_offset, -location.start_offset] }
-        writes.delete_if do |location, site, change|
-          key = site.metadata['argument_result_ids'] ? site.call_site_id : change
-          next false if seen.size < FlowInterpreter::MAX_ATOMS && seen.add?(key)
-
-          first_omitted ||= location.end_offset
-        end
-        first_omitted
       end
 
       def link_element_reads
@@ -434,7 +419,7 @@ module Necropsy
           prior = writes.select { |location,| captured || location.end_offset < offset }
           next if prior.empty?
 
-          site.metadata['opaque_element_write'] = true if sources
+          site.metadata['opaque_element_write'] = true if sources || prior.size > FlowInterpreter::MAX_ATOMS
           site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = prior.map do |_, mutation, edit, possible|
             mutation.metadata['element_write'] = edit
             mutation.metadata['possible_element_write'] = true if possible
