@@ -148,4 +148,19 @@ RSpec.describe 'conversions after local container writes' do
     operation = 'h = {}; def h.clear = nil; values = { cb: cb }; values.clear; named(cb: Other.new, **values)'
     expect(analyze(operation)).to include('Callback#to_proc')
   end
+
+  [
+    'a = [Other.new]; def a.reverse! = super; a.reverse!; a << cb; accept(*a)',
+    'a = [Other.new]; def a.clear = nil; a.clear; a << cb; accept(*a)',
+    'a = [Other.new]; def a.clear = nil; a.clear; a << cb; take(a[1])',
+    'a = [Other.new]; def a.clear = super; a.clear; a << cb; take(a.last)',
+    'a = [Other.new]; a.define_singleton_method(:pop) {}; a.pop; a << cb; take(a.last)',
+    'h = {}; def h.clear = nil; h.clear; h[:cb] = cb; named(cb: h[:cb])',
+    'h = {}; def h.store(*) = nil; h.store(:x, Other.new); h[:cb] = cb; named(**h)',
+    'a = [Other.new]; a.clear if ARGV.empty?; a << cb; take(a.last)'
+  ].each do |operation|
+    it "continues tracking writes after the receiver branches in #{operation}" do
+      expect(analyze(operation, methods: 'def accept(first, item) = take(item)')).not_to include('Callback#to_proc')
+    end
+  end
 end

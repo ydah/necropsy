@@ -12,15 +12,20 @@ module Necropsy
     end
 
     def update_literal_container(receiver, node, arguments)
-      literal = @literal_containers[receiver]
-      return unless literal && !@frozen_facts.key?(receiver) && !node.block
+      return if node.block
 
-      updated = if literal.is_a?(Prism::ArrayNode)
-                  update_array(literal, node.name, arguments)
-                else
-                  update_hash(literal, node.name, arguments)
-                end
-      return unless updated
+      if (sources = @joined_facts[receiver])
+        outcomes = sources.map do |source|
+          consume_step!
+          update_container_source(source, node.name, arguments)
+        end
+        return if outcomes.any?(&:nil?)
+
+        updated = join_facts(outcomes)
+      else
+        updated = update_container_source(receiver, node.name, arguments)
+        return unless updated
+      end
 
       @fact_dependents[receiver]&.each { |dependent| invalidate_mutable_fact(dependent) }
       if (overrides = @container_overrides&.[](receiver))
@@ -29,6 +34,13 @@ module Necropsy
       end
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
+    end
+
+    def update_container_source(source, name, arguments)
+      literal = @literal_containers[source]
+      return unless literal && !@frozen_facts.key?(source)
+
+      literal.is_a?(Prism::ArrayNode) ? update_array(literal, name, arguments) : update_hash(literal, name, arguments)
     end
 
     def update_array(literal, name, arguments)

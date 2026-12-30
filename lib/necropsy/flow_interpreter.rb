@@ -616,7 +616,9 @@ module Necropsy
         entry = entries[index]
         entry.is_a?(Hash) ? ValueFact.from_h(entry) : entry
       end
-      join_facts(entries) if entries.size == sources.size
+      return join_facts(entries) if entries.size == sources.size
+
+      uncertain_join(:missing_container_key, entries) unless entries.empty?
     end
 
     def reflective_callable(node, receiver_fact)
