@@ -4,7 +4,7 @@ module Necropsy
   class FlowInterpreter
     private
 
-    def evaluate_callable(node, locals: nil)
+    def evaluate_callable(node, locals: nil, updates: nil)
       (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
       previous_invalidations = @invalidated_facts
@@ -12,7 +12,8 @@ module Necropsy
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
       names = block_local_names(node)
-      if (arguments = @lambda_arguments&.delete(node))
+      if (invocation = @lambda_arguments&.delete(node))
+        arguments, updates = invocation
         locals = lambda_locals(node, arguments)
       elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode)
         slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
@@ -23,15 +24,13 @@ module Necropsy
       value = return_fact(value)
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                                summary: { 'return_fact' => value.to_h })
-      if slots
-        changes = locals.reject { |name, before| before.equal?(after[name]) || slots.key?(name) }
-        if node.parameters || changes.any?
-          updates = {}.compare_by_identity
-          changes.each do |name, before|
-            updates[before] = after[name] if before.readable_container? && after[name]&.origin == 'container_write'
-          end
-          (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, updates]
+      if slots || updates
+        changes = locals.reject { |name, before| before.equal?(after[name]) || slots&.key?(name) }
+        updates ||= {}.compare_by_identity
+        changes.each do |name, before|
+          updates[before] = after[name] if before&.readable_container? && after[name]&.origin == 'container_write'
         end
+        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, updates] if slots && (node.parameters || changes.any?)
       end
       (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
       callable
@@ -80,7 +79,7 @@ module Necropsy
       previous_returns = @return_facts
       @return_facts = []
       @block_scopes << [node, @locals]
-      writes = invalidate_block_effects(node, nil, arguments)
+      writes = invalidate_block_effects(node, nil, arguments, updates: updates)
       locals = lambda_locals(node, arguments)
       slots.each do |name, slot|
         value = locals[name]
@@ -89,7 +88,6 @@ module Necropsy
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
-      @locals.transform_values! { |fact| updates.fetch(fact, fact) } unless updates.empty?
       apply_block_writes(writes, bindings: locals)
       return result unless node.parameters
       return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?

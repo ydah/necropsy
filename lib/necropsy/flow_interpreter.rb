@@ -377,9 +377,10 @@ module Necropsy
         return block_fact if transfer?(block_fact)
       end
       if lambda
-        writes = invalidate_block_effects(lambda, nil, arguments)
-        (@lambda_arguments ||= {}.compare_by_identity)[lambda] = arguments
+        updates = {}.compare_by_identity
+        (@lambda_arguments ||= {}.compare_by_identity)[lambda] = [arguments, updates]
         receiver_fact = evaluate(node.receiver)
+        writes = invalidate_block_effects(lambda, nil, arguments, updates: updates)
         apply_block_writes(writes)
       end
       receiver_fact = current_fact(receiver_fact)
@@ -787,7 +788,7 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil, declaration: nil)
+    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil, declaration: nil, updates: nil)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
@@ -855,13 +856,26 @@ module Necropsy
         return
       end
 
-      evaluate_callable(block, locals: locals) if block.is_a?(Prism::BlockNode) && (evaluate_body || !writes.empty?)
+      if block.is_a?(Prism::BlockNode)
+        if (ambiguous_mutation || mutation_receivers.any?) && captures.any? { |_, fact| fact&.readable_container? }
+          # A write through a nested reference can affect an alias outside the block.
+          @locals.each do |name, fact|
+            locals[name] = fact if fact&.readable_container? && !block.locals.include?(name) && !writes.key?(name)
+          end
+          updates = {}.compare_by_identity
+          evaluate_callable(block, locals: locals, updates: updates)
+          updates.each { |before, after| updates[before] = join_facts([before, after]) }
+        elsif evaluate_body || !writes.empty?
+          evaluate_callable(block, locals: locals)
+        end
+      end
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
-        invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
+        invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)], updates)
       else
-        mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) }
+        mutation_receivers.each { |name| invalidate_mutable_fact(captures[name]) unless updates&.key?(captures[name]) }
       end
+      @locals.transform_values! { |fact| updates.fetch(fact, fact) } if updates && !updates.empty?
       if @rest_names
         mutation_receivers.uniq.each do |name|
           receiver = captures[name]
@@ -935,11 +949,11 @@ module Necropsy
       end
     end
 
-    def invalidate_yielded_facts(pending)
+    def invalidate_yielded_facts(pending, updates = nil)
       seen = {}.compare_by_identity
       until pending.empty?
         fact = pending.pop
-        next unless fact && !seen.key?(fact)
+        next unless fact && !seen.key?(fact) && !updates&.key?(fact)
 
         consume_step!
         seen[fact] = true

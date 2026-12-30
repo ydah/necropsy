@@ -90,4 +90,18 @@ RSpec.describe 'conversions after lexical block writes' do
     report = analyze(operation, 'String(value)')
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
   end
+
+  [
+    '1.times { rows[0] << Replacement.new }',
+    '1.times { rows[0][0] = Replacement.new }',
+    '1.times { inner[0] = Replacement.new }',
+    '(-> { rows[0] << Replacement.new }).call'
+  ].each do |operation|
+    it "keeps both the original and written inputs across #{operation}" do
+      report = analyze("inner = [value]; rows = [inner].dup; #{operation}", 'String(inner[0]); String(rows[0].last)')
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Original#to_s', 'Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
 end

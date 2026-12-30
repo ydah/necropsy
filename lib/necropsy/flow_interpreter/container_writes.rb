@@ -83,7 +83,6 @@ module Necropsy
       collect_container_dependents(receiver, seen, dependents)
       sources&.each { |source| collect_container_dependents(source, seen, dependents) }
 
-      # A joined receiver may alias any of its sources, so keep the old sources as possibilities.
       sources&.zip(outcomes)&.each { |source, outcome| replacements[source] = join_facts([source, outcome]) }
       dependents.reverse_each do |fact|
         next if replacements.key?(fact) || !current_fact(fact).equal?(fact)
@@ -116,19 +115,18 @@ module Necropsy
       literal = @literal_containers[fact]
       case literal
       when Prism::ArrayNode
-        elements = literal.elements.map { |node| refreshed_container_element(node, replacements) }
+        elements = literal.elements.map { |node| copy_element_with_replacement(node, replacements) }
         track_array_write(literal, elements)
       when Prism::HashNode, Hash
         pairs = literal.is_a?(Hash) ? literal : literal_pairs(literal)
-        track_hash_write(pairs.transform_values { |node| refreshed_container_element(node, replacements) }) if pairs
+        track_hash_write(pairs.transform_values { |node| copy_element_with_replacement(node, replacements) }) if pairs
       end
     end
 
-    def refreshed_container_element(node, replacements)
+    def copy_element_with_replacement(node, replacements)
       fact = @value_facts[node]
       return node unless replacements.key?(fact)
 
-      # Give the new snapshot its own value fact without changing earlier reads of this expression.
       read = node.copy
       @value_facts[read] = replacements.fetch(fact)
       read
