@@ -418,11 +418,11 @@ module Necropsy
 
     def call_argument_fact(argument, context, metadata, position)
       fact = context.argument_fact(argument)
-      if context.method_parameters && (slot = parameter_slot(argument, context, fact))
+      if (slot = parameter_slot(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
       end
-      if context.method_parameters && (inputs = @collection_flow.alternatives(fact))
+      if (inputs = @collection_flow.alternatives(fact))
         sources = inputs.filter_map { |input| parameter_slot(argument, context, input)&.merge('possible' => true) }
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = { 'alternatives' => sources.uniq } if sources.any?
       end
@@ -443,10 +443,17 @@ module Necropsy
     def parameter_slot(operand, context, fact)
       return fact.summary.dup if fact&.origin == 'rest_element'
 
+      owner = fact.summary['parameter_owner'] if fact&.origin == 'unbound_local'
+      captured = owner && owner != context.current_caller_id
+      context = @parameter_contexts&.[](owner) if captured
+      return unless context
+
       parameter, position = argument_parameter(operand, context, fact)
       return unless parameter
 
-      bound_parameter_slot(parameter, position, context)
+      slot = bound_parameter_slot(parameter, position, context)
+      slot['parameter_owner'] = owner if captured
+      slot
     end
 
     def bound_parameter_slot(parameter, position, context)

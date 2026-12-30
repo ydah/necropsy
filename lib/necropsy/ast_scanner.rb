@@ -319,7 +319,7 @@ module Necropsy
       end
     end
 
-    def flow_result_for(node, nesting, parameters: nil, captures: nil)
+    def flow_result_for(node, nesting, parameters: nil, captures: nil, parameter_owner: nil)
       FlowInterpreter.new(
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
@@ -327,7 +327,7 @@ module Necropsy
         native_array_iterators: @native_array_methods,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
-      ).analyze(node, parameters: parameters, captures: captures)
+      ).analyze(node, parameters: parameters, captures: captures, parameter_owner: parameter_owner)
     end
 
     def scan_file(file, parsed)

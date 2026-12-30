@@ -117,24 +117,44 @@ module Necropsy
           pending.each do |request|
             next unless seen.add?(request)
 
-            id, slot, requirement = request
+            id, slot, requirement, consumer_id = request
+            if (owner = slot['parameter_owner'])
+              consumer_id ||= slot['capture_use_site'] || graph.call_sites_for_caller(id).first&.call_site_id
+              pending << [owner, slot.except('parameter_owner', 'capture_use_site'), nil, consumer_id] if consumer_id
+              next
+            end
+
             target = graph.nodes.exact(id)
             next unless target
 
+            consumer = graph.unique_call_site(consumer_id) if consumer_id
+            next if consumer_id && !consumer
+
             if slot['default'] && arities.entry?(id) && (entry = graph.call_sites_for_caller(id).first)
               receiver = slot['position'].is_a?(String) ? "keyword_#{slot['position']}" : [:argument, slot['position']]
-              (inputs[entry.call_site_id] ||= [entry, []]).last << [receiver, slot['default'].merge('origin' => 'possible_collection_input')]
+              anchor = consumer || entry
+              (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, slot['default'].merge('origin' => 'possible_collection_input')]
             end
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['conversion_arguments'])
-                pending << [site.caller_id, slot, requirement]
+                pending << [site.caller_id, slot, requirement, consumer_id]
                 next
               end
 
               each_block_operand(graph, arities, site, slot, id, requirement) do |receiver, fact, source, required, origins|
-                (source['alternatives'] || [source]).each { |input| pending << [site.caller_id, input, required] } if source
+                if source
+                  (source['alternatives'] || [source]).each do |input|
+                    use_id = consumer_id || (site.call_site_id if input['parameter_owner'])
+                    pending << [site.caller_id, input, required, use_id]
+                  end
+                end
                 next unless fact
 
+                # A capture's supplier can run without an invocation of the generated method.
+                if consumer
+                  origins = [consumer]
+                  fact = fact.merge('origin' => 'possible_collection_input')
+                end
                 (origins || [site]).each do |origin|
                   anchor = origin || site
                   (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, fact]
@@ -433,9 +453,16 @@ module Necropsy
 
         def forwarded_keyword_slot(positions, source, fact)
           if source && source['alternatives']
-            inputs = source['alternatives'].map { |input| forwarded_keyword_slot(positions.dup, input, nil) }
+            inputs = source['alternatives'].flat_map do |input|
+              slot = forwarded_keyword_slot(positions.dup, input, nil)
+              slot['alternatives'] || [slot]
+            end
             inputs << forwarded_keyword_slot(positions, nil, fact) if fact
             return { 'alternatives' => inputs }
+          end
+
+          if source && source['parameter_owner']
+            return { 'alternatives' => [forwarded_keyword_slot(positions, nil, fact), source.merge('possible' => true)] }
           end
 
           slot = { 'position' => positions.shift }

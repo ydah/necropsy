@@ -16,6 +16,7 @@ module Necropsy
 
     def record_definition_capture(node, depth, fact, declarations)
       binding = capture_binding(node.name, node.depth - depth)
+      fact ||= read_local(node, depth: depth + (@block_scopes&.length || 0)) if binding.first.nil?
       # Generated methods close over bindings, so later writes also contribute possible values.
       values = declarations[binding] ||= begin
         captured = [fact, *@generated_capture_writes&.[](binding)].compact
@@ -52,7 +53,9 @@ module Necropsy
 
     def definition_capture_fact(inputs)
       values = inputs.compact.flat_map { |fact| @definition_capture_choices&.[](fact) || [fact] }
-      values.reject! { |fact| %w[unbound_local rest_element].include?(fact.origin) }
+      values.reject! do |fact|
+        fact.origin == 'rest_element' || (fact.origin == 'unbound_local' && !fact.summary['parameter_owner'])
+      end
       return ValueFact.unknown(:captured_local) if values.empty?
 
       value = uncertain_join(:definition_capture, values.map do |fact|

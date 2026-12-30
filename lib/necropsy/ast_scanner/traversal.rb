@@ -210,6 +210,7 @@ module Necropsy
       if slot && signature
         slots = (signature['block_conversions'] ||= [])
         slot['possible'] = true if possible
+        slot['capture_use_site'] = site.call_site_id if site && slot['parameter_owner']
         slots << slot unless slots.include?(slot)
         return
       end
@@ -338,7 +339,10 @@ module Necropsy
       method_context.visibility = :public
       method_context.module_function = false
       method_context.static_ancestry = false
-      method_context.flow_result = flow_result_for(body, method_context.lexical_nesting, parameters: parameters, captures: captures)
+      (@parameter_contexts ||= {})[definition.graph_id] = method_context if parameters
+      method_context.flow_result = flow_result_for(
+        body, method_context.lexical_nesting, parameters: parameters, captures: captures, parameter_owner: parameters && definition.graph_id
+      )
       signature = method_signatures.fetch(definition.graph_id)
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
@@ -360,6 +364,8 @@ module Necropsy
       end
       visit_default_parameters(parameters, method_context)
       visit(body, method_context)
+    ensure
+      @parameter_contexts&.delete(definition.graph_id) if parameters
     end
 
     def visit_default_parameters(parameters, context)

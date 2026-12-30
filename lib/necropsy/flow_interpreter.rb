@@ -40,7 +40,8 @@ module Necropsy
       @allow_constant_writes = allow_constant_writes
     end
 
-    def analyze(body, parameters: nil, captures: nil)
+    def analyze(body, parameters: nil, captures: nil, parameter_owner: nil)
+      @parameter_owner = parameter_owner
       @captures = captures
       @definition_capture_input = captures&.definition_captures
       @locals = {}
@@ -305,8 +306,7 @@ module Necropsy
       unbound_local(name)
     end
 
-    def read_local(node)
-      depth = @block_scopes&.length || 0
+    def read_local(node, depth: @block_scopes&.length || 0)
       return ValueFact.unknown(:block_local) if node.depth < depth
       return unbound_local(node.name) if node.depth == depth || !@captures
 
@@ -325,7 +325,11 @@ module Necropsy
 
     def unbound_local(name)
       @unbound_locals ||= {}
-      @unbound_locals[name] ||= ValueFact.new(kind: :unknown, exact: false, origin: :unbound_local, summary: { 'local' => name.to_s })
+      @unbound_locals[name] ||= begin
+        summary = { 'local' => name.to_s }
+        summary['parameter_owner'] = @parameter_owner if @parameter_owner
+        ValueFact.new(kind: :unknown, exact: false, origin: :unbound_local, summary: summary)
+      end
     end
 
     def assign_local(node)
