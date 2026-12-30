@@ -10,13 +10,13 @@ module Necropsy
       @literal_overrides ||= {}.compare_by_identity
       overrides = (@literal_overrides[receiver] ||= {})
       values = (overrides[name] ||= [])
-      if body.is_a?(Prism::StatementsNode) && (value = body.body.last)
-        value = value.arguments&.arguments&.first if value.is_a?(Prism::ReturnNode)
-        if %i[initialize_clone initialize_copy].include?(name)
-          return true unless value.is_a?(Prism::CallNode) && value.name == :replace && !value.receiver
-
-          value = value.arguments&.arguments&.first
-        end
+      if body.is_a?(Prism::StatementsNode)
+        value = if %i[initialize_clone initialize_copy].include?(name)
+                  body
+                else
+                  result = body.body.last
+                  result.is_a?(Prism::ReturnNode) ? result.arguments&.arguments&.first : result
+                end
         overrides[name] = values | [value] if value
       end
       true
@@ -81,19 +81,67 @@ module Necropsy
       singleton = @literal_overrides&.[](receiver)
       overrides = @core_container_overrides[type]
       selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
-      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) ||
-         (name == :clone && (singleton&.include?(:initialize_clone) || singleton&.include?(:initialize_copy)))
-        values = literal_override_values(singleton&.[](name))
-        values.concat(literal_override_values(singleton[:initialize_clone] || singleton[:initialize_copy])) if name == :clone && singleton
-        return if values.empty?
-      end
+      overridden = overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name)
+      values = literal_override_values(singleton&.[](name)) if overridden
+      return if overridden && values.empty? && (name != :clone || !singleton)
 
       entries = @container_entries.fetch(receiver)
       members = type == 'hash' ? entries.values.flat_map(&:values) : entries.values
       copy = track_container(receiver.dup, literal, entries, members)
-      @literal_overrides[copy] = singleton.dup if name == :clone && singleton
-      @frozen_facts[copy] = true if name == :clone && @frozen_facts.key?(receiver)
-      values ? join_facts([copy, *values]) : copy
+      copies = [copy]
+      if name == :clone
+        if singleton
+          %i[initialize_copy initialize_clone].each do |hook|
+            copies.concat(clone_hook_results(singleton[hook], copies, singleton))
+            copies.uniq!(&:object_id)
+          end
+        end
+        copies.each do |result|
+          @literal_overrides[result] = singleton.dup if singleton
+          @frozen_facts[result] = true if @frozen_facts.key?(receiver)
+        end
+      end
+      return overridden ? nil : copy if copies.one? && !values&.any?
+
+      join_facts([*copies, *values])
+    end
+
+    # shortcut: replay top-level super and literal writes until hook bodies can be interpreted directly.
+    def clone_hook_results(bodies, super_results, singleton)
+      Array(bodies).flat_map do |body|
+        results = nil
+        body.body.each do |statement|
+          consume_step!
+          returned = statement.is_a?(Prism::ReturnNode)
+          effect = returned ? statement.arguments&.arguments&.first : statement
+          if effect.is_a?(Prism::ForwardingSuperNode) && !effect.block
+            results = super_results
+          elsif effect.is_a?(Prism::CallNode) && (!effect.receiver || effect.receiver.is_a?(Prism::SelfNode)) &&
+                %i[replace []=].include?(effect.name) && !effect.block && !singleton.include?(effect.name)
+            arguments = Array(effect.arguments&.arguments)
+            arity = effect.name == :replace ? 1 : 2
+            if arguments.size == arity && arguments.all? { |argument| literal_result?(argument) }
+              arguments.each { |argument| evaluate(argument) }
+              results ||= Array(write_clone(super_results.first, :clear, []))
+              results = results.filter_map do |result|
+                consume_step!
+                write_clone(result, effect.name, arguments)
+              end
+            end
+          end
+          break if returned
+        end
+        results || Array(write_clone(super_results.first, :clear, []))
+      end.uniq(&:object_id)
+    end
+
+    def write_clone(source, name, arguments)
+      pending = {}.compare_by_identity
+      result = update_container_source(source, name, arguments, pending)
+      return unless result
+
+      literal, elements, original = pending.fetch(result)
+      link_container_versions(result, literal, elements, {}, original)
     end
 
     def update_literal_container(receiver, node, arguments)
@@ -120,7 +168,7 @@ module Necropsy
       end
       replacements = updated_container_aliases(receiver, updated, sources, outcomes, pending)
       pending.each do |fact, (literal, elements, source)|
-        register_container_write(fact, literal, elements, replacements, source)
+        link_container_versions(fact, literal, elements, replacements, source)
       end
       @locals.each do |name, value|
         next unless replacements.key?(value)
@@ -188,8 +236,7 @@ module Necropsy
       fact
     end
 
-    def register_container_write(fact, literal, elements, replacements, source)
-      # Resolve back edges after all versions exist so earlier reads keep their original entries.
+    def link_container_versions(fact, literal, elements, replacements, source)
       if fact.summary['type'] == 'array'
         elements = elements.map { |node| copy_element_with_replacement(node, replacements, source, fact) }
         entries = elements.each_with_index.to_h { |node, index| [index.to_s, @value_facts.fetch(node)] }

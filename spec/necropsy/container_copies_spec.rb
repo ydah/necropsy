@@ -157,8 +157,51 @@ RSpec.describe 'conversions after copying literal containers' do
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
   end
 
+  %w[initialize_clone initialize_copy].each do |hook|
+    it "keeps the native clone populated by super in #{hook}" do
+      report = analyze("items = [Original.new]; def items.#{hook}(*); super; [Replacement.new]; end; String(items.clone[0])")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Replacement#to_s')
+      expect(ids).not_to include('Original#to_s')
+    end
+
+    ['replace([Replacement.new]); return nil', 'super; self[0] = Replacement.new; [Ignored.new]'].each do |body|
+      it "uses clone writes before the final expression in #{hook} with #{body}" do
+        report = analyze(<<~RUBY)
+          class Ignored
+            private def to_s = 'ignored'
+            private def to_proc = ->(item) { item }
+          end
+          items = [Original.new]
+          def items.#{hook}(*); #{body}; end if ARGV.any?
+          item = items.clone[0]
+          String(item)
+          [1].map(&item)
+        RUBY
+        ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+        expect(ids).to include('Ignored#to_s', 'Ignored#to_proc')
+        expect(ids).not_to include('Original#to_s', 'Original#to_proc', 'Replacement#to_s', 'Replacement#to_proc')
+      end
+    end
+  end
+
+  it 'lets a later super replace earlier clone hook writes' do
+    report = analyze(<<~RUBY)
+      items = [Original.new]
+      def items.initialize_clone(*)
+        replace([Replacement.new])
+        super
+      end
+      String(items.clone[0])
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).to include('Replacement#to_s')
+    expect(ids).not_to include('Original#to_s')
+  end
+
   it 'ignores the value returned by a clone hook' do
     report = analyze('items = [Original.new]; def items.initialize_clone(*) = [Replacement.new]; String(items.clone[0])')
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
+    expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Original#to_s').graph_id)
   end
 end
