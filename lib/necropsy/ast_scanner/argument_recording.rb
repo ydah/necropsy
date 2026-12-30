@@ -425,7 +425,10 @@ module Necropsy
       if (sources = parameter_alternatives(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = sources
       end
-      return array_argument_fact(fact, context, metadata) if fact&.readable_container? && fact.summary['type'] == 'array'
+      if fact&.readable_container?
+        return array_argument_fact(fact, context, metadata) if fact.summary['type'] == 'array'
+        return hash_argument_fact(fact, context, metadata) if fact.exact && fact.summary['type'] == 'hash'
+      end
 
       @collection_flow.record_argument_result(metadata, position, argument, fact) unless fact&.exact
       argument_value_fact(argument, context, fact)
@@ -468,8 +471,33 @@ module Necropsy
       fact.to_h.merge('summary' => { 'type' => 'array', 'arrays' => arrays })
     end
 
+    def hash_argument_fact(fact, context, metadata)
+      value = argument_value_fact(nil, context, fact)
+      entries = value.dig('summary', 'entries')
+      return value unless entries && (literal = context.flow_result&.literal_containers&.[](fact))
+
+      if literal.is_a?(Prism::HashNode)
+        literal = literal.elements.to_h do |pair|
+          kind = pair.key.is_a?(Prism::SymbolNode) ? 'symbol' : 'string'
+          [[kind, pair.key.unescaped], pair.value]
+        end
+      end
+      literal.each do |(kind, name), node|
+        next unless (item = entries.dig(kind, name)) && !item['exact']
+
+        key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, context.argument_fact(node))
+        entries.fetch(kind)[name] = item.merge('argument_result' => key) if key
+      end
+      value
+    end
+
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))
       return fact.to_h if fact&.exact_class_object? || (fact&.readable_container? && fact.summary['type'] == 'array')
+
+      if fact&.exact && fact.kind == :container && fact.summary&.[]('type') == 'hash' && (entries = fact.summary['entries'])
+        entries = entries.transform_values { |group| group.transform_values { |item| item unless %w[container callable_set].include?(item['kind']) } }
+        return fact.to_h.merge('summary' => fact.summary.merge('entries' => entries))
+      end
       return compact_receiver_fact(fact) if fact&.exact
       return @collection_flow.possible_receivers(fact) if fact
       return unless argument.is_a?(Prism::CallNode) && argument.name == :new

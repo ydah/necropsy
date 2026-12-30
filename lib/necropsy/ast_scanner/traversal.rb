@@ -423,23 +423,28 @@ module Necropsy
       method_context.module_function = false
       method_context.static_ancestry = false
       (@parameter_contexts ||= {})[definition.graph_id] = method_context if parameters
+      early_return = false
       method_context.flow_result = flow_result_for(
         body, method_context.lexical_nesting, parameters: parameters, captures: captures, parameter_owner: parameters && definition.graph_id
-      )
+      ) do |returns|
+        terminal_return = body.is_a?(Prism::StatementsNode) && body.body.last.is_a?(Prism::ReturnNode)
+        early_return = !terminal_return || returns.size > 1
+      end
       signature = method_signatures.fetch(definition.graph_id)
       exits = visit_default_parameters(parameters, method_context)
       result = method_context.flow_result.return_fact
       if exits
+        early_return = true
         joined = ValueFact.unknown(:default_return)
         @collection_flow.record_join(joined, exits << result)
         result = joined
       end
       array = result.readable_container? && result.summary['type'] == 'array'
       if !array && (choices = @collection_flow.alternatives(result))
-        returns = choices.map { |value| record_method_return({}, method_context, body, value) }.uniq
+        returns = choices.map { |value| record_method_return({}, method_context, body, value, early_return: early_return) }.uniq
         signature['return_choices'] = returns if returns.any? { |option| !option.empty? }
       else
-        record_method_return(signature, method_context, body, result)
+        record_method_return(signature, method_context, body, result, early_return: early_return)
       end
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
@@ -462,11 +467,15 @@ module Necropsy
       last if last.receiver.is_a?(Prism::ConstantReadNode) || last.receiver.is_a?(Prism::ConstantPathNode)
     end
 
-    def record_method_return(signature, method_context, body, result)
+    def record_method_return(signature, method_context, body, result, early_return:)
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
       elsif (slot = parameter_slot(nil, method_context, result))
         signature['returned_parameter'] = slot
+        owner = method_context.current_caller_id
+        if result.origin == 'unbound_local' && result.summary['parameter_owner'] == owner
+          @collection_flow.record_parameter_return(result, slot, method_signatures.fetch(owner), possible: early_return)
+        end
       elsif %w[new allocate].include?(method_context.current_method_name) && %w[super_node forwarding_super_node].include?(result.origin)
         signature['returns_super'] = true
       elsif result.readable_container?

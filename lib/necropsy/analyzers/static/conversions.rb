@@ -473,13 +473,87 @@ module Necropsy
         end
 
         def element_from_result(graph, call, index, id, binding)
-          source = graph.unique_call_site(id)
-          return unless source
+          pending = [[graph.unique_call_site(id), binding, call, []]]
+          elements = []
+          seen = Set.new
+          until pending.empty?
+            source, receiver, reader, path = pending.pop
+            next unless source
 
-          elements = returned_values(graph, source, binding: binding) do |signature, _producer|
-            element_from_signature(graph, call, index, signature) if signature
+            # A producer cycle can append the same mutations repeatedly.
+            next if path.include?(source.call_site_id)
+            next unless seen.add?([source.call_site_id, receiver, reader.metadata])
+
+            path += [source.call_site_id]
+            returned_values(graph, source, binding: receiver) do |signature, producer, _, _, context|
+              next unless signature
+
+              if signature['returned_parameter'] && producer.metadata['arguments']
+                elements.concat(parameter_elements(graph, reader, index, signature, producer, context) do |origin, owner, projected|
+                  pending << [origin, owner, projected, path]
+                end)
+              else
+                elements << element_from_signature(graph, reader, index, signature)
+              end
+              nil
+            end
           end
           combine_elements(elements.compact.uniq)
+        end
+
+        def parameter_elements(graph, reader, index, signature, producer, binding)
+          slot = signature.fetch('returned_parameter')
+          reader = parameter_element_reader(reader, signature, slot)
+          results = []
+          each_conversion_call(graph, producer) do |call|
+            sources = []
+            rest = call.metadata['forwarded_rest']
+            projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
+            _, argument = block_operand(graph, call, slot, signature, projection, pending: sources, binding: binding)
+            sources.each do |source|
+              origin, receiver = source
+              yield origin, receiver, reader
+            end
+            if (collection = collection_argument_signature(graph, call, argument, binding))
+              element = element_from_signature(graph, reader, index, collection)
+              results << element if element
+            end
+          end
+          results
+        end
+
+        def parameter_element_reader(reader, signature, slot)
+          incoming = signature.dig('argument_result_ids', slot['element_writes'])
+          opaque = slot['opaque_element_write']
+          return reader unless incoming || opaque
+
+          metadata = reader.metadata.dup
+          if incoming
+            sources = metadata.fetch('argument_result_ids')
+            writes = incoming + Array(sources['receiver:element:writes'])
+            opaque ||= writes.size > FlowInterpreter::MAX_ATOMS
+            metadata['argument_result_ids'] = sources.merge('receiver:element:writes' => writes)
+          end
+          metadata['opaque_element_write'] = true if opaque
+          reader.with(metadata: metadata)
+        end
+
+        def collection_argument_signature(graph, call, argument, binding)
+          entries = argument&.dig('summary', 'entries')
+          ids = call.metadata['argument_result_ids']
+          resolve = lambda do |item|
+            collection_item_from_result(graph, ids, item, binding: binding) if item.is_a?(Hash)
+          end
+          case argument&.dig('summary', 'type')
+          when 'array'
+            items = entries&.values || argument.dig('summary', 'arrays', 0)
+            { 'returned_arguments' => items.map(&resolve) } if items
+          when 'hash'
+            if entries
+              { 'returned_arguments' => entries.fetch('symbol').transform_values(&resolve),
+                'returned_string_entries' => entries.fetch('string').transform_values(&resolve) }
+            end
+          end
         end
 
         def element_from_signature(graph, call, index, signature)
@@ -510,22 +584,12 @@ module Necropsy
           [owner, reader ? ValueFact.possible_receivers([reader, value]) : value]
         end
 
-        def element_write(graph, site)
+        def element_write(graph, site, &)
           change = site.metadata['element_write']
           ids = site.metadata['argument_result_ids']
           return change unless change && ids
 
-          resolve = lambda do |value|
-            key = value&.[]('argument_result')
-            next value unless key
-
-            results = Array(ids[key]).map do |id|
-              conversion_result(graph, graph.unique_call_site(id), elements: false)
-            end
-            yield if results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
-            results << value if value['exact'] || value.dig('summary', 'receiver_choices')
-            results.size == 1 ? results.first : ValueFact.possible_receivers(results)
-          end
+          resolve = ->(value) { collection_item_from_result(graph, ids, value, &) }
           change.to_h do |operation, input|
             output = case operation
                      when 'hash_entries'
@@ -536,6 +600,19 @@ module Necropsy
                      end
             [operation, output]
           end
+        end
+
+        def collection_item_from_result(graph, ids, value, binding: nil)
+          key = value&.[]('argument_result')
+          return value unless key
+
+          results = Array(ids&.[](key)).map do |id|
+            conversion_result(graph, graph.unique_call_site(id), elements: false, binding: binding)
+          end
+          uncertain = results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
+          yield if block_given? && uncertain
+          results << value if value['exact'] || value.dig('summary', 'receiver_choices')
+          results.size == 1 ? results.first : ValueFact.possible_receivers(results)
         end
 
         def returned_array_element(graph, call, values, index)

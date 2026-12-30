@@ -114,6 +114,10 @@ module Necropsy
         conversions[message] = possible ? 'possible' : 'direct' unless conversions[message] == 'direct'
       end
 
+      def record_parameter_return(fact, slot, signature, possible:)
+        (@parameter_returns ||= {}.compare_by_identity)[fact] = [slot, signature, possible]
+      end
+
       def record_returned_calls(caller_id, result, fallback: nil)
         return unless @results
 
@@ -249,6 +253,8 @@ module Necropsy
             (@bound_collections ||= {}.compare_by_identity)[bound] = receiver_fact
           end
           record_collection_edit(receiver_fact, node, site, context)
+        elsif @parameter_returns&.key?(receiver_fact)
+          record_collection_edit(receiver_fact, node, site, context)
         elsif receiver_fact&.origin == 'reflection' && site&.bound_method_invocation?
           messages = receiver_fact.values
           messages.each do |message|
@@ -304,7 +310,7 @@ module Necropsy
 
       def opaque_element_write(node, receiver, context)
         fact = context.flow_result&.fact_for(receiver)
-        record_element_write(fact, node) if fact&.origin == 'call_result' || @joins&.key?(fact)
+        record_element_write(fact, node) if fact&.origin == 'call_result' || @joins&.key?(fact) || @parameter_returns&.key?(fact)
       end
 
       def link_reads
@@ -320,6 +326,10 @@ module Necropsy
           receiver = @bound_collections&.[](method)
           record_element_write(receiver, node, edit) if receiver
         end
+        @element_writes&.each_value do |writes|
+          writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
+        end
+        link_parameter_returns if @parameter_returns
         link_element_reads if @element_reads && (@element_writes || @opaque_element_writes)
         return if @sources.empty?
 
@@ -378,7 +388,7 @@ module Necropsy
         if (choices = alternatives(fact))
           return choices.each { |source| record_element_write(source, node, edit) }
         end
-        return unless fact.origin == 'call_result'
+        return unless fact.origin == 'call_result' || @parameter_returns&.key?(fact)
 
         if edit
           writes = ((@element_writes ||= {}.compare_by_identity)[fact] ||= [])
@@ -391,10 +401,27 @@ module Necropsy
         @opaque_element_writes[fact] = offset if !previous || previous > offset
       end
 
-      def link_element_reads
-        @element_writes&.each_value do |writes|
-          writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
+      def link_parameter_returns
+        @parameter_returns.each do |fact, (slot, signature, possible)|
+          writes = @element_writes&.[](fact)
+          slot['opaque_element_write'] = true if @opaque_element_writes&.key?(fact) || writes.to_a.size > FlowInterpreter::MAX_ATOMS
+          next unless writes&.any?
+
+          key = "return:element:writes:#{slot.fetch('position')}"
+          slot['element_writes'] = key
+          (signature['argument_result_ids'] ||= {})[key] = element_write_ids(writes, possible: possible)
         end
+      end
+
+      def element_write_ids(writes, possible: false)
+        writes.map do |_, mutation, edit, conditional|
+          mutation.metadata['element_write'] = edit
+          mutation.metadata['possible_element_write'] = true if possible || conditional
+          mutation.call_site_id
+        end
+      end
+
+      def link_element_reads
         @element_reads.each do |fact, node, site|
           sources = if fact.origin == 'invocation_result'
                       @joins.fetch(fact)
@@ -420,11 +447,7 @@ module Necropsy
           next if prior.empty?
 
           site.metadata['opaque_element_write'] = true if sources || prior.size > FlowInterpreter::MAX_ATOMS
-          site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = prior.map do |_, mutation, edit, possible|
-            mutation.metadata['element_write'] = edit
-            mutation.metadata['possible_element_write'] = true if possible
-            mutation.call_site_id
-          end
+          site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = element_write_ids(prior)
         end
       end
 
