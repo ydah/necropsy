@@ -34,10 +34,11 @@ module Necropsy
         end
       end
 
-      def escape(node, fact)
+      def escape(node, fact, effect: node)
         key = source_key(node, fact)
         key ||= fact if fact&.kind == :container
         @escaped[key] ||= node || true if key
+        record_element_write(key, effect) if key && effect && (fact&.origin == 'call_result' || @joins&.key?(fact))
       end
 
       def escaped_before?(fact, node)
@@ -218,7 +219,7 @@ module Necropsy
           if collection && index >= offset && key && !@joins&.key?(key) && !captured_read?(argument)
             @argument_reads << [key, site, index - offset]
           else
-            escape(argument, fact)
+            escape(argument, fact, effect: node)
           end
         end
         return unless collection
@@ -234,8 +235,10 @@ module Necropsy
           if site && (index = element_index(node))
             site.metadata['element_index'] = index
             record_argument_source(site.metadata, 'receiver:element', receiver_fact)
+            (@element_reads ||= []) << [receiver_fact, node, site]
           end
         end
+        record_array_edit(receiver_fact, node, site, context) if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && (key = source_key(node, context.flow_result&.fact_for(node)))
           @results ||= {}.compare_by_identity
@@ -265,6 +268,22 @@ module Necropsy
         end
       end
 
+      def conditional_flow(flow, repeating: false)
+        previous = @conditional_flow
+        previous_repeat = @repeating_flow
+        @conditional_flow = flow
+        @repeating_flow = flow if repeating
+        yield
+      ensure
+        @conditional_flow = previous
+        @repeating_flow = previous_repeat
+      end
+
+      def opaque_element_write(node, receiver, context)
+        fact = context.flow_result&.fact_for(receiver)
+        record_element_write(fact, node) if fact&.origin == 'call_result' || @joins&.key?(fact)
+      end
+
       def link_reads
         @result_conversions&.each do |key, conversions|
           producers = @results&.[](key)
@@ -274,6 +293,7 @@ module Necropsy
         @argument_results&.each do |arguments|
           arguments.transform_values! { |key| argument_sources(key) }.compact!
         end
+        link_element_reads if @element_reads && (@element_writes || @opaque_element_writes)
         return if @sources.empty?
 
         link_lazy_transforms if @lazy.any?
@@ -313,6 +333,97 @@ module Necropsy
       end
 
       private
+
+      def record_array_edit(receiver, node, site, context)
+        name = site&.message&.to_sym || node.name
+        return unless FlowInterpreter.mutating_method?(name) || FlowInterpreter::SEND_CALLS.include?(name)
+
+        edit = array_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch'] && !node.block
+        if edit
+          possible = @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
+          record_element_write(receiver, node, [site, edit, possible])
+          return unless @repeating_flow.equal?(context.flow_result)
+        end
+        record_element_write(receiver, node)
+      end
+
+      def record_element_write(fact, node, edit = nil)
+        if (choices = alternatives(fact))
+          return choices.each { |source| record_element_write(source, node, edit) }
+        end
+        return unless fact.origin == 'call_result'
+
+        offset = node.location.end_offset
+        if edit
+          writes = ((@element_writes ||= {}.compare_by_identity)[fact] ||= [])
+          return writes << [offset, *edit] if writes.size < FlowInterpreter::MAX_ATOMS
+        end
+        @opaque_element_writes ||= {}.compare_by_identity
+        previous = @opaque_element_writes[fact]
+        @opaque_element_writes[fact] = offset if !previous || previous > offset
+      end
+
+      def link_element_reads
+        @element_reads.each do |fact, node, site|
+          writes = @element_writes&.[](fact)
+          opaque = @opaque_element_writes&.[](fact)
+          next unless writes || opaque
+
+          # A read inside the mutation's arguments precedes the write.
+          offset = node.location.end_offset
+          captured = captured_read?(node.receiver)
+          site.metadata['opaque_element_write'] = true if captured || (opaque && opaque < offset)
+          next unless writes
+
+          prior = writes.select { |ending,| captured || ending < offset }.sort_by(&:first)
+          next if prior.empty?
+
+          site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = prior.map do |_, mutation, edit, possible|
+            mutation.metadata['element_write'] = edit
+            mutation.metadata['possible_element_write'] = true if possible
+            mutation.call_site_id
+          end
+        end
+      end
+
+      def array_edit(node, site, context)
+        args = Array(node.arguments&.arguments)
+        args = args.drop(1) if site.metadata['dynamic_dispatch']
+        return if args.size > FlowInterpreter::MAX_ATOMS || args.any? { |arg| arg.is_a?(Prism::SplatNode) || arg.is_a?(Prism::KeywordHashNode) }
+
+        key = args.first.value if args.first.is_a?(Prism::IntegerNode)
+        case site.message
+        when 'clear' then { 'replace' => [] } if args.empty?
+        when 'reverse!' then { 'reverse' => true } if args.empty?
+        when '[]='
+          { 'store' => key, 'value' => element_value(args.last, context) } if args.size == 2 && key && key.abs <= FlowInterpreter::MAX_ATOMS
+        when '<<', 'append', 'push'
+          { 'append' => args.map { |arg| element_value(arg, context) } } if site.message != '<<' || args.one?
+        when 'prepend', 'unshift'
+          { 'prepend' => args.map { |arg| element_value(arg, context) } }
+        when 'pop', 'shift', 'rotate!'
+          count = args.empty? ? 1 : key
+          { site.message => count } if args.size <= 1 && count && (count >= 0 || site.message == 'rotate!')
+        when 'delete_at'
+          { 'delete_at' => key } if args.one? && key
+        when 'insert'
+          if key && key.abs <= FlowInterpreter::MAX_ATOMS && args.size > 1
+            { 'insert' => key, 'values' => args.drop(1).map { |arg| element_value(arg, context) } }
+          end
+        when 'replace', 'concat'
+          if args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat? && args.first.elements.size <= FlowInterpreter::MAX_ATOMS
+            operation = site.message == 'replace' ? 'replace' : 'append'
+            { operation => args.first.elements.map { |arg| element_value(arg, context) } }
+          end
+        end
+      end
+
+      def element_value(node, context)
+        fact = context.argument_fact(node)
+        return fact.to_h if fact&.exact_instance_types? || fact&.exact_class_object?
+
+        ValueFact.unknown(:element_write).to_h unless fact&.exact
+      end
 
       def element_index(node)
         case node.name

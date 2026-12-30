@@ -377,11 +377,59 @@ module Necropsy
 
         def returned_element(graph, call, index)
           values = returned_arguments(graph, call, 'receiver:element')
-          if values.is_a?(Array) && index.is_a?(Integer) && index.between?(-values.size, values.size - 1)
-            ['Array', values[index]]
+          writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
+          changed = writes || call.metadata['opaque_element_write']
+          if values.is_a?(Array) && index.is_a?(Integer) && (changed || index.between?(-values.size, values.size - 1))
+            ['Array', returned_array_element(graph, call, values, index)]
           elsif values.is_a?(Hash) && index.is_a?(String) && values.key?(index)
-            ['Hash', values[index]]
+            ['Hash', changed ? ValueFact.possible_receivers(values.values) : values[index]]
           end
+        end
+
+        def returned_array_element(graph, call, values, index)
+          writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
+          return values[index] unless writes || call.metadata['opaque_element_write']
+
+          possible = call.metadata['opaque_element_write']
+          history = [[]]
+          new_values = []
+          Array(writes).each do |id|
+            site = graph.unique_call_site(id)
+            unless site && (change = site.metadata['element_write'])
+              possible = true
+              next
+            end
+
+            new_values.concat(change.values_at('append', 'prepend', 'replace', 'values').compact.flatten(1))
+            new_values << change['value'] if change.key?('value')
+            next if possible
+
+            metadata = site.metadata.merge('receiver_candidates' => ['Array'], 'core_container' => true)
+            mutation = site.with(receiver_kind: :instance, receiver_name: 'Array', metadata: metadata)
+            if graph.core_protocol_sites(mutation, 'Array').empty? || graph.possibly_unavailable?(mutation, [['Array', '#']])
+              possible = true
+              next
+            end
+
+            updated = history.map { |edits| edits + [change] }
+            history = site.metadata['possible_element_write'] ? history + updated : updated
+            possible = history.size > FlowInterpreter::MAX_ATOMS
+          end
+          return ValueFact.possible_receivers(values + new_values) if possible
+
+          results = history.map do |edits|
+            rest = { 'indices' => [0], 'leading' => 0, 'trailing' => 0, 'writes' => { '0' => edits } }
+            projection = ForwardedRest.new(rest, values.size)
+            width = projection.size_delta + 1
+            position = index.negative? ? index + width : index
+            next unless position.between?(0, width - 1)
+
+            input = projection.input(position, from_end: false)
+            input&.key?('position') ? values[input.fetch('position')] : input
+          end.uniq
+          return ValueFact.possible_receivers(values + new_values) if results.any? { |fact| fact&.[]('kind') == 'unknown' }
+
+          results.one? ? results.first : ValueFact.possible_receivers(results)
         end
 
         def returned_values(graph, site, elements: false)

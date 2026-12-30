@@ -65,6 +65,10 @@ module Necropsy
     def visit(node, context)
       return unless node.respond_to?(:child_nodes)
 
+      if FlowInterpreter::MUTATING_INDEX_NODES.include?(node.type) || node.is_a?(Prism::DefNode) || node.is_a?(Prism::SingletonClassNode)
+        receiver = node.is_a?(Prism::SingletonClassNode) ? node.expression : node.receiver
+        @collection_flow.opaque_element_write(node, receiver, context) if receiver
+      end
       case node
       when Prism::ClassNode, Prism::ModuleNode
         visit_namespace(node, context)
@@ -83,7 +87,9 @@ module Necropsy
         visit_children(node, context)
       when Prism::LambdaNode
         @collection_flow.record_block_result(node, context)
-        visit_children(node, block_parameter_context(node, context.dup))
+        @collection_flow.conditional_flow(context.flow_result, repeating: true) do
+          visit_children(node, block_parameter_context(node, context.dup))
+        end
       when Prism::AliasMethodNode
         visit_alias_method_node(node, context)
       when Prism::UndefNode
@@ -121,7 +127,13 @@ module Necropsy
     end
 
     def visit_generic_node(node, context)
-      return visit_children(node, context) unless ANCESTRY_CONTROL_FLOW_TYPES.include?(node.type)
+      unless ANCESTRY_CONTROL_FLOW_TYPES.include?(node.type)
+        if node.is_a?(Prism::BeginNode) && node.rescue_clause
+          return @collection_flow.conditional_flow(context.flow_result) { visit_children(node, context) }
+        end
+
+        return visit_children(node, context)
+      end
 
       if node.is_a?(Prism::ForNode)
         record_syntax_call(node.collection, context, 'each', 'for')
@@ -133,7 +145,8 @@ module Necropsy
       nested_context = context.dup
       nested_context.static_ancestry = false
       nested_context = block_parameter_context(node, nested_context) if node.is_a?(Prism::BlockNode)
-      visit_children(node, nested_context)
+      repeating = %i[block_node for_node until_node while_node].include?(node.type)
+      @collection_flow.conditional_flow(context.flow_result, repeating: repeating) { visit_children(node, nested_context) }
     end
 
     def block_parameter_context(node, context)
@@ -612,6 +625,7 @@ module Necropsy
     end
 
     def visit_call(node, context)
+      @collection_flow.opaque_element_write(node, node.receiver, context) if CollectionFlow::TABLE_CHANGES.include?(node.name.to_s)
       if node.safe_navigation?
         fact = context.flow_result&.fact_for(node.receiver)
         return visit(node.receiver, context) if node.receiver.is_a?(Prism::NilNode) || (fact&.kind == :nil && fact.exact)

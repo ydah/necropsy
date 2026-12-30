@@ -7,8 +7,10 @@ RSpec.describe 'conversions of factory return values' do
         private def to_proc = ->(x) { x }
         private def to_ary = []
         private def to_hash = {}
+        private def to_s = 'callback'
       end
       class Other
+        private def to_s = 'other'
         private def to_proc = ->(x) { x }
         private def to_ary = []
         private def to_hash = {}
@@ -19,10 +21,13 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     main = <<~RUBY
       require_relative '../lib/factory'
-      value = #{expression}
+      value = begin
+        #{expression}
+      end
       [1].map(&value)
       Array(value)
       Hash(value)
+      String(value)
     RUBY
     with_project(files: { 'lib/factory.rb' => library, 'bin/run.rb' => main }) do |root|
       report = Necropsy.analyze(root: root)
@@ -136,6 +141,75 @@ RSpec.describe 'conversions of factory return values' do
       ids = analyze('def self.items = [Callback.new]', expression)
       expect(ids).to include('Callback#to_proc', 'Callback#to_ary', 'Callback#to_hash')
     end
+  end
+
+  {
+    'items.reverse!' => ['[Other.new, Callback.new]', 'items.first'],
+    'items[0] = Callback.new' => ['[Other.new]', 'items[0]'],
+    'items.clear; items << Callback.new' => ['[Other.new]', 'items.last'],
+    'items.unshift(Callback.new)' => ['[Other.new]', 'items.at(0)'],
+    'items.prepend(Callback.new)' => ['[Other.new]', 'items.fetch(0)'],
+    'items.clear; items.append(Callback.new)' => ['[Other.new]', 'items.dig(0)'],
+    'copy = items; copy[0] = Callback.new' => ['[Other.new]', 'items.first'],
+    'items.send(:reverse!)' => ['[Other.new, Callback.new]', 'items.first'],
+    'items.shift' => ['[Other.new, Callback.new]', 'items.first'],
+    'items.rotate!(-1)' => ['[Other.new, Callback.new]', 'items.first'],
+    'items.replace([Callback.new])' => ['[Other.new]', 'items.first']
+  }.each do |edit, (returned, reader)|
+    it "uses #{reader} after #{edit}" do
+      ids = analyze("def self.items = #{returned}", "items = Factory.items; #{edit}; #{reader}")
+      expect_conversions(ids)
+      expect(ids).to include('Other#to_s')
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'preserves the value selected before mutating the returned array' do
+    ids = analyze('def self.items = [Callback.new, Other.new]', 'items = Factory.items; value = items.first; items.reverse!; value')
+    expect_conversions(ids)
+    expect(ids).to include('Other#to_s')
+    expect(ids).not_to include('Callback#to_s')
+  end
+
+  it 'preserves the earlier read within the value assigned to an element' do
+    expression = 'items = Factory.items; items[0] = (value = items.first; Other.new); value'
+    ids = analyze('def self.items = [Callback.new]', expression)
+    expect_conversions(ids)
+  end
+
+  it 'preserves possible converters when a write value may alias the selected element' do
+    expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
+    ids = analyze('def self.items = [Callback.new]', expression)
+    expect_conversions(ids)
+  end
+
+  it 'retains both converters after a conditional write to the returned array' do
+    ids = analyze('def self.items = [Other.new]', 'items = Factory.items; items[0] = Callback.new if ARGV.empty?; items.first')
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
+
+  it 'uses writes inside a method without degrading an unconditional edit' do
+    ids = analyze(<<~RUBY, 'Factory.select_item')
+      def self.items = [Other.new, Callback.new]
+      def self.select_item
+        copy = items
+        copy.reverse!
+        copy.first
+      end
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'keeps elements reachable after repeated writes' do
+    ids = analyze(<<~RUBY, 'Factory.select_item')
+      def self.items = [Other.new, Other.new, Callback.new]
+      def self.select_item
+        copy = items
+        2.times { copy.shift }
+        copy.first
+      end
+    RUBY
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
   end
 
   it 'terminates on recursive element reads' do

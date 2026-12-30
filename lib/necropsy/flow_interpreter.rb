@@ -31,6 +31,10 @@ module Necropsy
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
 
+    def self.mutating_method?(name)
+      MUTATING_CALLS.include?(name) || (name != :! && name.end_with?('!'))
+    end
+
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
                    constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true,
                    core_container_overrides: {})
@@ -1017,14 +1021,10 @@ module Necropsy
       if SEND_CALLS.include?(name)
         names = selector_fact&.values if selector_fact&.exact && %i[string_set symbol_set].include?(selector_fact.kind)
         names ||= [literal_key(selector)&.last].compact
-        return names.empty? || names.any? { |method| mutating_method?(method.to_sym) }
+        return names.empty? || names.any? { |method| FlowInterpreter.mutating_method?(method.to_sym) }
       end
 
-      mutating_method?(name)
-    end
-
-    def mutating_method?(name)
-      MUTATING_CALLS.include?(name) || (name != :! && name.end_with?('!'))
+      FlowInterpreter.mutating_method?(name)
     end
 
     def current_fact(fact)
