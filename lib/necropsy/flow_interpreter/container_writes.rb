@@ -163,14 +163,21 @@ module Necropsy
       return if node.block
 
       pending = {}.compare_by_identity
-      if (sources = @joined_facts[receiver])
+      sources = @joined_facts[receiver]
+      if !sources && (choices = @receiver_choices&.[](receiver))
+        containers, others = choices.partition(&:readable_container?)
+        return if containers.empty?
+
+        sources = containers.flat_map { |fact| container_sources(fact) }.uniq(&:object_id)
+      end
+      if sources
         outcomes = sources.map do |source|
           consume_step!
           update_container_source(source, node.name, arguments, pending)
         end
         return if outcomes.any?(&:nil?)
 
-        updated = join_facts(outcomes)
+        updated = others ? uncertain_join(:container_write, others + outcomes) : join_facts(outcomes)
       else
         updated = update_container_source(receiver, node.name, arguments, pending)
         return unless updated

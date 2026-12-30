@@ -1029,6 +1029,7 @@ module Necropsy
     end
 
     def possible_assignment(reason, inputs)
+      inputs = inputs.flat_map { |fact| @receiver_choices[fact] || [fact] } if @receiver_choices
       return join_facts(inputs) if inputs.any? && inputs.all?(&:readable_container?)
 
       uncertain_join(reason, inputs)

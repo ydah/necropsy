@@ -268,4 +268,18 @@ RSpec.describe 'conversions after lexical block writes' do
     expect(ids).not_to include('Replacement#to_s')
     expect(ids).to include('Original#to_s')
   end
+
+  [
+    'items = ([value] if ARGV.empty?); items[0] = Replacement.new; result = items.first',
+    'items = ({key: value} if ARGV.empty?); items[:key] = Replacement.new; result = items[:key]',
+    'items = []; edit = -> { items[0] = Replacement.new; items[0] }; items = ([value] if ARGV.empty?); result = edit.call',
+    'items = []; edit = -> { items[0] = Replacement.new }; items = ([value] if ARGV.empty?); edit.call; result = items[0]',
+    'array = [value]; items = (array if ARGV.empty?); items[0] = Replacement.new; result = array.first'
+  ].each do |operation|
+    it "retains updates to a possibly nil collection in #{operation}" do
+      ids = analyze(operation, 'String(result)').actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
 end
