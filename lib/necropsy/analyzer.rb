@@ -25,7 +25,9 @@ module Necropsy
     def fast_payload(value)
       case value
       when Hash
-        value.keys.sort_by(&:to_s).to_h { |key| [key.to_s, fast_payload(value.fetch(key))] }
+        payload = {}
+        value.keys.sort_by(&:to_s).each { |key| payload[key.to_s] = fast_payload(value.fetch(key)) }
+        payload
       when Array
         value.map { |item| fast_payload(item) }
       when Symbol

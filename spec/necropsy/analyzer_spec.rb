@@ -22,26 +22,28 @@ RSpec.describe Necropsy::Analyzer do
       end
     end
     analyzer = analyzer_class.new
+    location = Struct.new(:file, :line).new('app/sample.rb', 3)
+    metadata = { 'line' => 3, location: [:source, location] }
     first = analyzer.send(
       :evidence,
       kind: :call_edge,
       details: 'resolved call',
       weight: 0.1,
-      metadata: { 'line' => 3, 'file' => 'app/sample.rb' }
+      metadata: metadata
     )
     reordered = analyzer.send(
       :evidence,
       kind: :call_edge,
       details: 'resolved call',
       weight: 0.1,
-      metadata: { 'file' => 'app/sample.rb', 'line' => 3 }
+      metadata: { 'location' => ['source', { 'line' => 3, 'file' => 'app/sample.rb' }], 'line' => 3 }
     )
     high_weight = analyzer.send(
       :evidence,
       kind: :call_edge,
       details: 'resolved call',
       weight: 1.0,
-      metadata: { 'line' => 3, 'file' => 'app/sample.rb' }
+      metadata: metadata
     )
 
     expect(first).to have_attributes(
