@@ -355,11 +355,13 @@ module Necropsy
       end
       entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
       (metadata['keyword_sources'] ||= []).concat(sources) if sources.any?
-      return if entries.empty?
+      add_keyword_names(metadata, entries.keys)
+    end
 
-      if (arguments = metadata['arguments'])
-        metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | entries.keys).sort)
-      end
+    def add_keyword_names(metadata, names)
+      return if names.empty? || !(arguments = metadata['arguments'])
+
+      metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | names).sort)
     end
 
     def record_keyword_value(metadata, context, keywords, name, argument)
@@ -373,9 +375,18 @@ module Necropsy
     def record_keyword_arguments(metadata, argument, context)
       keywords = {}
       argument.elements.each do |pair|
-        if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
-          excluded = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
-          record_forwarded_keywords(metadata, context, context.argument_fact(pair.value), keywords, excluded)
+        if pair.is_a?(Prism::AssocSplatNode)
+          fact = context.argument_fact(pair.value)
+          if forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
+            excluded = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+            record_forwarded_keywords(metadata, context, fact, keywords, excluded)
+          elsif fact&.origin == 'container_write' && (entries = context.flow_result&.literal_containers&.[](fact)).is_a?(Hash)
+            entries.each do |(kind, name), value|
+              record_keyword_value(metadata, context, keywords, name, value) if kind == 'symbol'
+            end
+            add_keyword_names(metadata, keywords.keys)
+            metadata['possible_arguments'] = true
+          end
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 

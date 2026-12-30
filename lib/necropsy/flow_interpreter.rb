@@ -2,6 +2,7 @@
 
 require 'prism'
 require_relative 'flow_interpreter/callables'
+require_relative 'flow_interpreter/container_writes'
 require_relative 'flow_interpreter/rest_arguments'
 
 module Necropsy
@@ -53,6 +54,7 @@ module Necropsy
       @fact_dependents = {}.compare_by_identity
       @joined_facts = {}.compare_by_identity
       @container_entries = {}.compare_by_identity
+      @literal_containers = nil
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @super_locals = nil
@@ -67,6 +69,7 @@ module Necropsy
         value_facts: @value_facts,
         super_locals: @super_locals,
         rest_writes: @rest_writes,
+        literal_containers: @literal_containers,
         return_fact: return_fact(value),
         issues: @issues,
         steps: @steps,
@@ -78,6 +81,7 @@ module Necropsy
         value_facts: @value_facts,
         super_locals: @super_locals,
         rest_writes: @rest_writes,
+        literal_containers: @literal_containers,
         return_fact: ValueFact.unknown(:step_budget),
         issues: [*@issues, 'step_budget'],
         steps: @steps,
@@ -362,7 +366,15 @@ module Necropsy
         return uncertain_join(:call_result, [receiver_fact])
       end
 
-      invalidate_mutable_fact(receiver_fact) if mutates
+      if mutates
+        updated = update_literal_container(receiver_fact, node, arguments) if @literal_containers
+        if updated
+          @fact_dependents[receiver_fact]&.each { |dependent| invalidate_mutable_fact(dependent) }
+          return updated if %i[<< append clear concat insert merge! prepend push replace reverse! rotate! unshift update].include?(node.name)
+        else
+          invalidate_mutable_fact(receiver_fact)
+        end
+      end
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
 
       if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
@@ -494,7 +506,7 @@ module Necropsy
                                   'entries' => entries.transform_values(&:to_h),
                                   'element_fact' => join_facts(element_facts).to_h
                                 })
-      track_container(container, entries, element_facts)
+      track_container(container, node, entries, element_facts)
     end
 
     def evaluate_hash(node)
@@ -526,7 +538,7 @@ module Necropsy
       summary_entries = entries.transform_values { |values| values.transform_values(&:to_h) }
       container = ValueFact.new(kind: :container, exact: complete, origin: :literal_hash,
                                 summary: { 'type' => 'hash', 'size' => elements.length, 'entries' => summary_entries })
-      track_container(container, entries, entries.values.flat_map(&:values))
+      track_container(container, node, entries, entries.values.flat_map(&:values))
     end
 
     def record_super_locals(node)
@@ -536,7 +548,7 @@ module Necropsy
     end
 
     def container_lookup(receiver_fact, arguments)
-      return ValueFact.unknown(:not_a_container) unless receiver_fact.kind == :container && receiver_fact.exact
+      return ValueFact.unknown(:not_a_container) unless receiver_fact.readable_container?
 
       type = receiver_fact.summary&.fetch('type', nil)
       return array_lookup(receiver_fact, arguments) if type == 'array'
@@ -552,6 +564,7 @@ module Necropsy
 
       kind = key_fact.kind == :symbol_set ? 'symbol' : 'string'
       values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, kind) }
+      return uncertain_join(:call_result, values) unless receiver_fact.exact
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
       join_facts(values)
@@ -575,13 +588,15 @@ module Necropsy
       return ValueFact.unknown(:dynamic_container_key) unless key_fact&.exact && key_fact.kind == :integer_set
 
       values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key) }
+      return uncertain_join(:call_result, values) unless receiver_fact.exact
       return uncertain_join(:call_result, values) if key_fact.values.any? { |key| key.start_with?('-') }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
       join_facts(values)
     end
 
-    def track_container(fact, entries, members)
+    def track_container(fact, literal, entries, members)
+      (@literal_containers ||= {}.compare_by_identity)[fact] = literal
       @container_entries[fact] = entries
       members.each { |member| track_fact_dependency(member, fact) }
       fact
@@ -794,7 +809,7 @@ module Necropsy
     end
 
     def invalidate_mutable_fact(fact)
-      return unless fact&.exact && mutable_kind?(fact.kind)
+      return unless fact && mutable_kind?(fact.kind) && (fact.exact || fact.readable_container?)
 
       pending = @joined_facts.fetch(fact) { [fact] }.reject { |source| @frozen_facts.key?(source) }
       until pending.empty?
@@ -859,6 +874,10 @@ module Necropsy
       if facts.any? { |fact| fact.kind == :unknown || !fact.exact }
         return ValueFact.new(kind: :singleton_class, exact: false, origin: :branch_join) if facts.all? { |fact| fact.kind == :singleton_class }
 
+        if facts.all?(&:readable_container?) && (summary = joined_summary(facts))
+          joined = ValueFact.new(kind: :container, origin: :container_write, exact: false, summary: summary)
+          return track_joined_fact(joined, facts)
+        end
         return uncertain_join(:unknown_join, facts)
       end
 

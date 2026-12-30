@@ -355,14 +355,9 @@ module Necropsy
         return expression if expression.is_a?(type)
 
         fact = context.argument_fact(expression)
-        return unless fact&.kind == :container && fact.exact && !@escaped[fact]
+        return unless fact&.readable_container? && !@escaped[fact]
 
-        flow = context.flow_result
-        @literals ||= {}.compare_by_identity
-        literals = @literals[flow] ||= flow.value_facts.each_with_object({}.compare_by_identity) do |(node, value), index|
-          index[value] = node if node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
-        end
-        literal = literals[fact]
+        literal = context.flow_result&.literal_containers&.[](fact)
         literal if literal.is_a?(type)
       end
 

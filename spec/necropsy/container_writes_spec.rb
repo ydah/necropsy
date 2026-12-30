@@ -1,0 +1,93 @@
+# frozen_string_literal: true
+
+RSpec.describe 'conversions after local container writes' do
+  def analyze(operation)
+    source = <<~RUBY
+      class Callback
+        private def to_proc = ->(item) { item }
+      end
+      class Other
+        private def to_proc = ->(item) { item }
+      end
+      class Consumer
+        def take(item) = [1].map(&item)
+        def named(cb:, **options) = take(cb)
+        def start(cb, **opts)
+          #{operation}
+        end
+      end
+      Consumer.new.start(Callback.new)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    end
+  end
+
+  [
+    'a = [Other.new]; a[0] = cb; take(a.first)',
+    'a = [Other.new]; copy = a; copy[0] = cb; take(a[0])',
+    'a = [Other.new]; a[-1] = cb; take(a[-1])',
+    'a = [Other.new, cb]; a.reverse!; take(a.first)',
+    'a = [Other.new, cb]; a.rotate!; take(a.fetch(0))',
+    'a = [Other.new]; a << cb; take(a.last)',
+    'a = []; a.push(Other.new, cb); take(a.dig(1))',
+    'a = [Other.new]; a.unshift(cb); take(a.first)',
+    'a = [Other.new, cb]; a.shift; take(a.first)',
+    'a = [cb, Other.new]; a.pop; take(a.last)',
+    'a = [Other.new]; a.replace([cb]); take(*a)',
+    'a = [Other.new]; a.concat([cb]); take(a.last)',
+    'a = [Other.new, cb]; a.delete_at(0); take(a.first)',
+    'a = [Other.new]; a.insert(0, cb); take(a.first)',
+    'a = [Other.new]; copy = a; copy[0] = cb; take(*a)',
+    'a = [Other.new]; a.clear; a << cb; take(*a)',
+    'a = [Other.new]; a[0] = Other.new; a[0] = cb; take(a.last)',
+    'a = [cb]; first = a.first; a[0] = Other.new; take(first)',
+    'h = {}; h[:cb] = cb; take(h[:cb])',
+    'h = {}; h.store(:cb, cb); take(h.fetch(:cb))',
+    'h = {}; h.update(cb: cb); take(h.dig(:cb))',
+    'h = {}; h["cb"] = cb; take(h.fetch("cb"))',
+    'h = { cb: Other.new }; h[:cb] = cb; named(**h)',
+    'h = { cb: Other.new }; copy = h; copy[:cb] = cb; named(**h)',
+    'h = {}; h.store(:cb, cb); named(**h)',
+    'h = { cb: Other.new }; h.update(cb: cb); named(**h)',
+    'h = {}; h.merge!({ cb: cb }); named(**h)',
+    'h = { cb: Other.new }; h.replace({ cb: cb }); named(**h)',
+    'h = { other: Other.new }; h[:cb] = cb; named(**h, **opts)'
+  ].each do |operation|
+    it "selects the value in effect at #{operation}" do
+      ids = analyze(operation)
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc')
+    end
+  end
+
+  [
+    'a = [cb]; a[0] = Other.new; take(a.first)',
+    'a = [cb]; a[0] = Other.new; take(*a)',
+    'a = [cb]; a.clear; a << Other.new; take(a.first)',
+    'a = [Other.new]; first = a.first; a[0] = cb; take(first)',
+    'h = { cb: cb }; h[:cb] = Other.new; named(**h)',
+    'h = {}; h[:cb] = cb; named(**h, cb: Other.new)',
+    'h = { cb: cb }; h.clear; named(cb: Other.new, **h)',
+    'h = { cb: cb }; h.delete(:cb); named(cb: Other.new, **h)',
+    'h = { cb: Other.new }; h["cb"] = cb; named(**h)'
+  ].each do |operation|
+    it "leaves an unused callback removable in #{operation}" do
+      expect(analyze(operation)).to include('Callback#to_proc')
+    end
+  end
+
+  [
+    'a = [Other.new]; a[0] = cb if ARGV.empty?; take(a.first)',
+    'h = { cb: Other.new }; h[:cb] = cb if ARGV.empty?; named(**h)',
+    'h = {}; h[:cb] = ARGV.empty? ? cb : Other.new; named(**h, **opts)'
+  ].each do |operation|
+    it "keeps both branches of #{operation}" do
+      ids = analyze(operation)
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).not_to include('Other#to_proc')
+    end
+  end
+end

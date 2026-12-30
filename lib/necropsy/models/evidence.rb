@@ -152,6 +152,10 @@ module Necropsy
       unknown(:possible_collection_input).with(summary: { 'receiver_choices' => choices }).to_h
     end
 
+    def readable_container?
+      kind == :container && (exact || origin == 'container_write')
+    end
+
     def conversion_source?
       %w[unbound_local rest_element lambda_parameter call_result].include?(origin)
     end
@@ -180,13 +184,16 @@ module Necropsy
     end
   end
 
-  FlowResult = Data.define(:receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes) do
+  FlowResult = Data.define(
+    :receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes, :literal_containers
+  ) do
     def initialize(receiver_facts: {}, value_facts: {}, return_fact: ValueFact.unknown(:no_direct_return), issues: [], steps: 0,
-                   constant_facts: {}, super_locals: nil, rest_writes: nil)
+                   constant_facts: {}, super_locals: nil, rest_writes: nil, literal_containers: nil)
       receiver_facts = receiver_facts.dup.compare_by_identity.freeze
       value_facts = value_facts.dup.compare_by_identity.freeze
       super_locals = super_locals&.freeze
       rest_writes = rest_writes&.freeze
+      literal_containers = literal_containers&.freeze
       issues = Array(issues).map(&:to_s).uniq.sort.freeze
       steps = Integer(steps)
       constant_facts = constant_facts.transform_keys(&:to_s).freeze
