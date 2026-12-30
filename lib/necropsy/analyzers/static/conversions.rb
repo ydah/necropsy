@@ -531,9 +531,15 @@ module Necropsy
           return unless ids
 
           classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false) }
-          fact = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+          classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
+          result = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+          return unless result
+
+          choices = ValueFact.receiver_choices(result)
+          fact = choices.find { |choice| choice['kind'] == 'class_object' }
+          return unless fact
+
           kind, owner, metadata = receiver_from_fact(fact)
-          return unless kind == :constant
 
           typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
           native = []
@@ -542,6 +548,7 @@ module Necropsy
             native << name if matches.empty? || matches.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
             matches
           end
+          targets.concat(conversion_targets(graph, call)) if choices.size > 1
           value = ValueFact.instance_types(native).to_h if native.any?
           [typed, targets.uniq(&:graph_id), value]
         end

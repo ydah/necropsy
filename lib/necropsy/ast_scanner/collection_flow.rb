@@ -239,7 +239,11 @@ module Necropsy
             record_argument_source(site.metadata, 'receiver:element', receiver_fact)
             (@element_reads ||= []) << [receiver_fact, node, site]
           end
-          record_argument_source(site.metadata, 'receiver:class', receiver_fact) if site&.message == 'new'
+          if site&.message == 'new'
+            record_argument_source(site.metadata, 'receiver:class', receiver_fact)
+            choices = possible_receivers(receiver_fact)
+            site.metadata['constructor_choices'] = choices if choices
+          end
           record_collection_edit(receiver_fact, node, site, context)
         end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)

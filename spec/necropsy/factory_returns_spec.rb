@@ -488,4 +488,24 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
   end
+
+  [
+    'klass = ARGV.empty? ? Bridge : Factory.owner; klass.new',
+    'klass = Factory.owner; klass = Bridge if ARGV.empty?; klass.public_send(:new)',
+    'klass = ARGV.empty? ? Maker.new : Factory.owner; klass.new',
+    '[Bridge].first.new'
+  ].each do |expression|
+    it "retains the direct alternative in #{expression}" do
+      ids = analyze(<<~RUBY, expression)
+        class ::Bridge
+          def self.new = Callback.new
+        end
+        class ::Maker
+          def new = Callback.new
+        end
+        def self.owner = Other
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc Callback#to_ary Callback#to_hash]).to be_empty
+    end
+  end
 end
