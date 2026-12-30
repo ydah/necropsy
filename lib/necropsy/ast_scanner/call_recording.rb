@@ -104,6 +104,105 @@ module Necropsy
       values
     end
 
+    def implicit_super_arguments(node, context)
+      parameters = context.method_parameters
+      return [{ 'arguments' => call_arguments([]) }] unless parameters
+
+      variants = [context.flow_result&.super_locals&.[](node) || {}]
+      [parameters.rest, parameters.keyword_rest].each do |rest|
+        next unless rest.respond_to?(:name) && rest.name
+
+        value = variants.first[rest.name]
+        next unless value&.kind == :container && (choices = @collection_flow.alternatives(value))
+
+        variants = variants.flat_map { |locals| choices.map { |choice| locals.merge(rest.name => choice) } }
+      end
+      variants.map { |locals| super_arguments_for(context, parameters, locals) }.uniq
+    end
+
+    def super_arguments_for(context, parameters, locals)
+      metadata = {}
+      leading = parameters.requireds + parameters.optionals
+      positionals = leading.map.with_index do |parameter, index|
+        super_argument_fact(metadata, context, locals, parameter, index)
+      end
+      forwarding = parameters.keyword_rest.is_a?(Prism::ForwardingParameterNode)
+      if parameters.rest || forwarding
+        rest = reassigned_super_rest(locals, parameters.rest&.name, context)
+        if rest&.exact && rest.summary&.fetch('type', nil) == 'array' && rest.summary.key?('entries')
+          positionals.concat(rest.summary.fetch('entries').values)
+        elsif rest
+          metadata['unknown_zsuper_rest'] = true
+        else
+          metadata['forwarded_rest'] = {
+            'indices' => [positionals.size], 'leading' => leading.size, 'trailing' => parameters.posts.size
+          }
+          positionals << nil
+        end
+      end
+      parameters.posts.each do |parameter|
+        positionals << super_argument_fact(metadata, context, locals, parameter, positionals.size)
+      end
+      metadata['argument_value_facts'] = positionals if positionals.any?
+      keywords = implicit_super_keywords(metadata, context, locals, parameters, forwarding)
+      metadata['arguments'] = {
+        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] ||
+          metadata['unknown_zsuper_rest'] || metadata['unknown_zsuper_keywords']),
+        'positional_count' => positionals.size,
+        'keywords' => keywords
+      }
+      metadata
+    end
+
+    def implicit_super_keywords(metadata, context, locals, parameters, forwarding)
+      keywords = {}
+      signature_keywords = parameters.keywords.map { |parameter| parameter.name.to_s }
+      if parameters.keyword_rest.is_a?(Prism::KeywordRestParameterNode) || forwarding
+        rest = reassigned_super_rest(locals, parameters.keyword_rest.name, context) unless forwarding
+        if rest&.exact && rest.summary&.fetch('type', nil) == 'hash' && rest.summary.key?('entries')
+          keywords.merge!(rest.summary.fetch('entries').fetch('symbol'))
+          metadata['unknown_zsuper_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
+        elsif rest
+          metadata['unknown_zsuper_keywords'] = true
+        else
+          metadata['forwarded_keywords_except'] = signature_keywords
+        end
+      end
+
+      parameters.keywords.each do |parameter|
+        name = parameter.name.to_s
+        keywords[name] = super_argument_fact(metadata, context, locals, parameter, name)
+      end
+      metadata['keyword_value_facts'] = keywords if keywords.values.any?
+      keywords.keys.sort
+    end
+
+    def super_argument_fact(metadata, context, locals, parameter, index)
+      return unless parameter.respond_to?(:name)
+
+      fact = super_local(locals, parameter.name, context)
+      if !fact || fact.origin == 'unbound_local'
+        name = fact ? fact.summary.fetch('local').to_sym : parameter.name
+        binding = parameter_binding(context.method_parameters, name)
+        (metadata['forwarded_parameters'] ||= {})[index.to_s] = bound_parameter_slot(*binding, context) if binding
+        return
+      end
+      value = argument_value_fact(nil, context, fact)
+      @collection_flow.record_argument_result(metadata, index, nil, fact) if !value && fact.origin == 'call_result'
+      value
+    end
+
+    def reassigned_super_rest(locals, name, context)
+      fact = super_local(locals, name, context)
+      return if fact&.origin == 'unbound_local' && fact.summary.fetch('local') == name.to_s
+
+      fact
+    end
+
+    def super_local(locals, name, context)
+      locals[name] if name && !context.shadowed_parameters&.include?(name)
+    end
+
     def record_argument_facts(metadata, context, values)
       facts = []
       values.each do |argument|

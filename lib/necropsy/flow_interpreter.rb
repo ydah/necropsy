@@ -41,6 +41,7 @@ module Necropsy
       @container_entries = {}.compare_by_identity
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
+      @super_locals = nil
       @issues = []
       @return_facts = []
       @constant_facts = @initial_constant_facts.dup
@@ -50,6 +51,7 @@ module Necropsy
       FlowResult.new(
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
+        super_locals: @super_locals,
         return_fact: return_fact(value),
         issues: @issues,
         steps: @steps,
@@ -59,6 +61,7 @@ module Necropsy
       FlowResult.new(
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
+        super_locals: @super_locals,
         return_fact: ValueFact.unknown(:step_budget),
         issues: [*@issues, 'step_budget'],
         steps: @steps,
@@ -103,6 +106,13 @@ module Necropsy
                 @locals.fetch(node.name) { unbound_local(node.name) }
               when Prism::CallNode
                 evaluate_call(node)
+              when Prism::ForwardingSuperNode
+                (@super_locals ||= {}.compare_by_identity)[node] = @locals.transform_values do |value|
+                  fact = current_fact(value)
+                  @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container && @joined_facts.key?(fact)
+                  fact
+                end
+                evaluate_unsupported(node)
               when Prism::ReturnNode
                 evaluate_return(node)
               when Prism::BreakNode

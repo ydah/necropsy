@@ -42,9 +42,22 @@ module Necropsy
               sources = site.metadata[key]
               site.metadata[key] = sources.transform_values { |id| ids.fetch(id, id) } if sources
             end
+            if (arguments = site.metadata['unexpanded_positional_arguments'])
+              site.metadata['unexpanded_positional_arguments'] = copy_argument_sources(arguments, ids)
+            end
+            if (variants = site.metadata['zsuper_arguments'])
+              site.metadata['zsuper_arguments'] = variants.map { |arguments| copy_argument_sources(arguments, ids) }
+            end
           end
         end
       end
+    end
+
+    def copy_argument_sources(arguments, ids)
+      sources = arguments['argument_result_ids']
+      return arguments unless sources
+
+      arguments.merge('argument_result_ids' => sources.transform_values { |id| ids.fetch(id, id) })
     end
 
     def visit(node, context)
@@ -176,6 +189,10 @@ module Necropsy
       parameter, position = argument_parameter(operand, context, fact)
       return unless parameter
 
+      bound_parameter_slot(parameter, position, context)
+    end
+
+    def bound_parameter_slot(parameter, position, context)
       slot = { 'position' => position }
       if parameter.respond_to?(:value)
         default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
@@ -198,6 +215,10 @@ module Necropsy
       parameters = context.method_parameters
       return unless parameters && (name = parameter_name(operand, context, fact))
 
+      parameter_binding(parameters, name)
+    end
+
+    def parameter_binding(parameters, name)
       indices = (@parameter_bindings ||= {}.compare_by_identity)
       (indices[parameters] ||= index_parameter_bindings(parameters))[name]
     end
@@ -672,6 +693,8 @@ module Necropsy
         metadata = { 'super' => true, 'zsuper' => zsuper }
         if zsuper
           metadata['arguments'] = incomplete_arguments
+          # Keep normal super lookup independent of argument binding for conversions.
+          metadata['zsuper_arguments'] = implicit_super_arguments(node, context) if method_signatures.key?(context.current_caller_id)
         else
           record_call_arguments(metadata, context, node)
         end

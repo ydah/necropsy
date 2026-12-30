@@ -37,8 +37,10 @@ module Necropsy
 
             incoming = @callers[target.name].fetch(id, [])
             incoming.each do |site|
+              next if site.metadata['unknown_zsuper_rest']
+
               rest = site.metadata['forwarded_rest']
-              if rest || site.metadata['alias_method'] || site.metadata['zsuper']
+              if rest || site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
                 (edges[site.caller_id] ||= []) << [id, site, rest]
                 width += rest.fetch('leading') + rest.fetch('trailing') + positional_count(site) if rest
                 if @counts.key?(site.caller_id)

@@ -106,4 +106,41 @@ RSpec.describe 'implicit conversions on method results' do
       expect_conversion(report, method)
     end
   end
+
+  it 'resolves a fallback splat against the factory of the module function copy on both scans' do
+    files = { 'bin/run.rb' => <<~RUBY }
+      class Callback
+        def to_proc = ->(v) { v }
+      end
+      class Other
+        def to_proc = ->(v) { v }
+      end
+      module Factory
+        def build = Other.new
+        module_function
+        def consume(x, cb) = [1].map(&cb)
+        def run
+          args = []
+          args.itself << 1
+          consume(*args, build)
+        end
+        def self.build = Callback.new
+      end
+      Factory.run
+    RUBY
+    with_project(files: files) do |root|
+      2.times do
+        report = Necropsy.analyze(root: root)
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
+        expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#to_proc').graph_id)
+        calls = report.graph.call_sites.select { |site| site.message == 'consume' }
+        expect(calls.size).to eq(2)
+        calls.each do |call|
+          source = call.metadata.dig('unexpanded_positional_arguments', 'argument_result_ids', '1')
+          expect(report.graph.unique_call_site(source).caller_id).to eq(call.caller_id)
+        end
+      end
+    end
+  end
 end

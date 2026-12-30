@@ -122,7 +122,7 @@ module Necropsy
             next unless target
 
             callers[target.name].fetch(id, []).each do |site|
-              if site.metadata['alias_method'] || site.metadata['zsuper']
+              if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
                 pending << [site.caller_id, slot, count]
                 next
               end
@@ -157,7 +157,14 @@ module Necropsy
               next if site.metadata['symbol_reference']
               next unless site.metadata['arguments'] || site.metadata['alias_method']
 
-              conversion_targets(graph, site).each { |target| (callers[target.graph_id] ||= []) << site }
+              if (variants = site.metadata['zsuper_arguments'])
+                variants.each do |arguments|
+                  call = site.with(metadata: site.metadata.merge(arguments))
+                  conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
+                end
+              else
+                conversion_targets(graph, site).each { |target| (callers[target.graph_id] ||= []) << site }
+              end
             end
             cache[name] = callers
           end
@@ -214,6 +221,8 @@ module Necropsy
             index = position
             receiver = "keyword_#{position}"
             supplied = site.metadata.dig('arguments', 'keywords').include?(position)
+            return if !supplied && site.metadata['unknown_zsuper_keywords']
+
             fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position)
             excluded = site.metadata['forwarded_keywords_except']
             return [nil, nil, supplied ? slot.merge('default' => fact) : slot] if excluded && !excluded.include?(position)
@@ -242,6 +251,8 @@ module Necropsy
         end
 
         def positional_input(site, slot, signature, rest_size)
+          return if site.metadata['unknown_zsuper_rest']
+
           position = slot.fetch('position')
           bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
@@ -250,7 +261,8 @@ module Necropsy
           rest = site.metadata['forwarded_rest']
           if rest_size
             count += rest.fetch('indices').length * (rest_size - 1)
-            known = signature&.fetch('complete', false) && arguments.fetch('keywords').empty? && bound_receiver.zero?
+            separated_keywords = site.metadata['zsuper_arguments'] && signature&.fetch('accepts_keywords', false)
+            known = signature&.fetch('complete', false) && bound_receiver.zero? && (separated_keywords || arguments.fetch('keywords').empty?)
             return if known && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(count)
           end
           position += count if position.negative?

@@ -160,11 +160,12 @@ module Necropsy
     end
   end
 
-  FlowResult = Data.define(:receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts) do
+  FlowResult = Data.define(:receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals) do
     def initialize(receiver_facts: {}, value_facts: {}, return_fact: ValueFact.unknown(:no_direct_return), issues: [], steps: 0,
-                   constant_facts: {})
+                   constant_facts: {}, super_locals: nil)
       receiver_facts = receiver_facts.dup.compare_by_identity.freeze
       value_facts = value_facts.dup.compare_by_identity.freeze
+      super_locals = super_locals&.freeze
       issues = Array(issues).map(&:to_s).uniq.sort.freeze
       steps = Integer(steps)
       constant_facts = constant_facts.transform_keys(&:to_s).freeze
