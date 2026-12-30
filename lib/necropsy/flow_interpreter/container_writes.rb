@@ -21,7 +21,8 @@ module Necropsy
 
     def update_array(literal, name, arguments)
       elements = edited_array(literal.elements.dup, name, arguments)
-      return unless elements && elements.size <= MAX_ATOMS && elements.none?(Prism::SplatNode)
+      return unless elements && elements.size <= MAX_ATOMS
+      return if elements.any? { |item| item.is_a?(Prism::SplatNode) || item.is_a?(Prism::KeywordHashNode) }
 
       members = @value_facts.values_at(*elements)
       return if members.any?(&:nil?)

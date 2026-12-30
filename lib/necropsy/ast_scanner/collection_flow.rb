@@ -136,21 +136,24 @@ module Necropsy
       end
 
       def splat_variants(node, context)
-        return unless @joins && context.flow_result && node.arguments
+        return unless node.arguments && context.flow_result && (@joins || context.flow_result.literal_containers)
 
-        reads = {}.compare_by_identity
+        reads = nil
         node.arguments.arguments.each do |arg|
           if arg.is_a?(Prism::SplatNode)
-            record_splat_read(reads, context, arg.expression)
+            record_splat_read(reads ||= {}.compare_by_identity, context, arg.expression)
           elsif arg.is_a?(Prism::KeywordHashNode)
-            arg.elements.each { |pair| record_splat_read(reads, context, pair.value) if pair.is_a?(Prism::AssocSplatNode) }
+            arg.elements.each do |pair|
+              record_splat_read(reads ||= {}.compare_by_identity, context, pair.value) if pair.is_a?(Prism::AssocSplatNode)
+            end
           end
         end
-        return if reads.empty?
+        return if !reads || reads.empty?
 
         variants = [{}]
         reads.each do |fact, operands|
-          choices = alternatives(fact)
+          choices = alternatives(fact) || [fact]
+          choices << ValueFact.unknown(:empty_splat) if fact.origin == 'container_write'
           next if choices.empty? || choices.size > FlowInterpreter::MAX_ATOMS
           break if variants.size * choices.size > FlowInterpreter::MAX_ATOMS**2
 
@@ -320,14 +323,16 @@ module Necropsy
 
       def record_splat_read(reads, context, operand)
         fact = context.flow_result.fact_for(operand)
-        (reads[fact] ||= []) << operand if @joins.key?(fact)
+        changed = fact&.origin == 'container_write' && (fact.summary['type'] == 'hash' || @escaped.key?(fact))
+        (reads[fact] ||= []) << operand if changed || @joins&.key?(fact)
       end
 
       def expand_splats(arguments, context, &mutable_splat)
         arguments.flat_map do |argument|
           next argument unless argument.is_a?(Prism::SplatNode)
 
-          if context.argument_fact(argument.expression)&.kind == :nil
+          fact = context.argument_fact(argument.expression)
+          if fact&.kind == :nil || fact&.origin == 'empty_splat'
             yield :positional
             next []
           end

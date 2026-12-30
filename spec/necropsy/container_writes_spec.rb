@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe 'conversions after local container writes' do
-  def analyze(operation)
+  def analyze(operation, methods: '')
     source = <<~RUBY
       class Callback
         private def to_proc = ->(item) { item }
@@ -12,6 +12,7 @@ RSpec.describe 'conversions after local container writes' do
       class Consumer
         def take(item) = [1].map(&item)
         def named(cb:, **options) = take(cb)
+        #{methods}
         def start(cb, **opts)
           #{operation}
         end
@@ -88,6 +89,27 @@ RSpec.describe 'conversions after local container writes' do
       ids = analyze(operation)
       expect(ids).not_to include('Callback#to_proc')
       expect(ids).not_to include('Other#to_proc')
+    end
+  end
+
+  [
+    'h = {}; h[:cb] = Other.new; discard(h); receiver(**h)',
+    'h = {}; h[:cb] = Other.new; discard(h); receiver(cb: cb, **h)',
+    'h = {}; h[:cb] = Other.new; receiver(**h, **options)',
+    'h = {}; h[:cb] = Other.new; receiver(**h, **options.dup)',
+    'a = []; a.push(cb: Other.new); receiver(*a)',
+    'a = []; a.unshift(cb: Other.new); receiver(*a)',
+    'a = []; a.insert(0, cb: Other.new); receiver(*a)',
+    'a = []; a << Other.new; discard(a); positional(*a)'
+  ].each do |operation|
+    it "retains the fallback after #{operation}" do
+      methods = <<~RUBY
+        def discard(values) = values.clear
+        def options = { cb: Callback.new }
+        def receiver(*args, cb: Callback.new) = take(cb)
+        def positional(cb = Callback.new) = take(cb)
+      RUBY
+      expect(analyze(operation, methods: methods)).not_to include('Callback#to_proc')
     end
   end
 end
