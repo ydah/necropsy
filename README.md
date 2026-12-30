@@ -97,9 +97,12 @@ bundle exec necropsy analyze --root . --min-confidence low
 ```
 
 To find the slowest analysis phases, run `bundle exec necropsy analyze --profile`.
-The human report stays on stdout and the timings go to stderr. JSON, YAML and
-NDJSON reports include phase timings, allocations and cache counts under
-`diagnostics.performance`. Compare `candidate_selection`, `reference_barrier`
+The human report stays on stdout. Timings and the scan cache status go to
+stderr. JSON, YAML and NDJSON reports include timings, allocations and
+`scan_cache_status` under `diagnostics.performance`. The status is `hit` when
+Necropsy reuses a scan, `miss` when it saves a fresh scan, `disabled` when
+caching is off and `unavailable` when it cannot use or save the cache.
+Compare `candidate_selection`, `reference_barrier`
 and `scoring` to see where the time goes. Scoring runs once after reference
 checks. The total excludes report rendering.
 
@@ -297,8 +300,10 @@ Important scope rules:
 - `ci.fail_on: new_review_candidate` is the default safety gate. Legacy
   confidence thresholds remain available for compatibility.
 
-The scan cache is enabled by default and is invalidated when analyzed files,
-reference files, or configuration values change.
+The scan cache is enabled by default. Necropsy checks the paths and contents
+of analyzed files and reference files, along with the scan configuration.
+Touching a file preserves the cache. Editing it invalidates the cache even
+when its size and modification time stay the same.
 
 ### Ruby hooks and mixins
 
@@ -311,6 +316,15 @@ It also follows the hooks on each known module passed to a mixin operation.
 | `include Feature` | `append_features`, `included` |
 | `prepend Feature` | `prepend_features`, `prepended` |
 | `extend Feature` | `extend_object`, `extended` |
+
+For `Job = Class.new(Parent) { ... }` and `Feature = Module.new { ... }`,
+methods defined in the block belong to the new class or module. Constant
+lookup in the block still uses the surrounding lexical scope.
+
+Defining a method can call `method_added`. Removing or undefining one can
+call `method_removed` or `method_undefined`. Necropsy follows these hooks
+and their `singleton_method_*` counterparts in declaration order within
+a file. When load order is unknown, several hooks may be possible.
 
 These calls keep their original caller. A hook reached only through a
 test can appear as `test_only_reachable`. If a test prepends a fake
@@ -333,7 +347,8 @@ or undefines it, an explicit call can reach its `method_missing` hook.
 
 Necropsy also follows `each` in a `for` loop and conversion methods such
 as `to_a` in `[*items]`, `to_hash` in `{ **options }` and `to_ary` in
-`first, second = pair`.
+`first, second = pair`. Passing a known object as `&callback` can reach
+its `to_proc` method even if the receiving method never yields.
 
 For a class that includes `Enumerable`, the point where iteration starts
 matters. In this example `first` can reach `Jobs#each`.
@@ -355,6 +370,8 @@ For `chain` and `zip`, Necropsy also checks the arguments. For example,
 `[:ready].chain(Jobs.new).first` stops at `:ready`. Reading two items
 with `first(2)` reaches `Jobs#each`. A filter between the chain and the
 reader may need more inputs to produce the same number of results.
+Necropsy also tracks nested readers and calls such as
+`jobs.enum_for(:each_batch, 10).first`, where `10` goes to `each_batch`.
 
 Creating and discarding the enumerator does not start iteration. If a
 method returns the enumerator or passes it to another method, Necropsy

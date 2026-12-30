@@ -4,6 +4,18 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Reuse the scan cache after timestamp-only changes. Expose the cache
+  status with `analyze --profile` and rescan after incomplete cache writes
+  or transient source read failures.
+- Track named `Class.new` and `Module.new` declarations. Follow the
+  instance and singleton hooks for defining, removing and undefining methods.
+- Follow implicit conversions in loops, splats, parallel assignment and
+  block arguments. Track `Comparable`, `case` matchers and `method_missing`.
+- Track when readers consume lazy enumerators, including nested `chain`,
+  `zip`, `enum_for` and `to_enum` calls. Respect known limits and overrides.
+- Protect definitions used by aliases, visibility changes, method removals
+  and module functions. Keep helpers reachable from template and scheduler
+  references out of removal previews.
 - Follow Ruby inheritance and mixin callbacks, including `Class.new(self)`.
   Track test-only mixins through shared callers while keeping production
   lookup independent of test setup.
