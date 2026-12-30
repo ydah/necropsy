@@ -185,4 +185,117 @@ RSpec.describe 'implicit string and symbol interpolation' do
 
     expect(runtime_methods(report)).not_to include('Label#to_s')
   end
+
+  [
+    ['Label.new rescue Fallback.new', %w[Label Fallback]],
+    ['begin Label.new; rescue; Fallback.new; end', %w[Label Fallback]],
+    ['begin raise; rescue; Fallback.new; end', %w[Fallback]],
+    ['begin Label.new; ensure; Cleanup.new; end', %w[Label]],
+    ['begin Cleanup.new; rescue; Fallback.new; else; Label.new; ensure; Cleanup.new; end', %w[Label Fallback]]
+  ].each do |expression, owners|
+    it "tracks the value of #{expression} when interpolating" do
+      report = analyze(<<~'SOURCE'.sub('EXPRESSION', expression))
+        class Label
+          private def to_s = 'label'
+        end
+        class Fallback
+          private def to_s = 'fallback'
+        end
+        class Cleanup
+          private def to_s = 'cleanup'
+        end
+        "#{(EXPRESSION)}"
+      SOURCE
+
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids & owners.map { |owner| "#{owner}#to_s" }).to be_empty
+      expect(ids).to include('Cleanup#to_s')
+    end
+  end
+
+  it 'keeps values assigned on either exit path through a rescue' do
+    report = analyze(<<~'SOURCE')
+      class Label
+        private def to_s = 'label'
+      end
+      class Fallback
+        private def to_s = 'fallback'
+      end
+      value = Label.new
+      begin
+        risky_call
+      rescue StandardError
+        value = Fallback.new
+      end
+      "#{value}"
+    SOURCE
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Label#to_s', 'Fallback#to_s')
+  end
+
+  [
+    'value = Initial.new; begin; value = Label.new; may_raise; value = Initial.new; rescue; end; String(value)',
+    'items = [Initial.new]; begin; items[0] = Label.new; may_raise; items[0] = Initial.new; rescue; end; String(items[0])',
+    'items = [Initial.new]; begin; items[0] = Label.new; raise; rescue; end; String(items[0])',
+    'value = Initial.new; begin; value = Label.new; return; rescue; value = Initial.new; ensure; String(value); end',
+    'value = Initial.new; begin; raise; rescue; value = Label.new; return; ensure; String(value); end'
+  ].each do |operation|
+    it "retains values visible to rescue and ensure in #{operation}" do
+      report = analyze(<<~RUBY)
+        class Label
+          private def to_s = 'label'
+        end
+        class Initial
+          private def to_s = 'initial'
+        end
+        class Consumer
+          def may_raise = raise
+          def run
+            #{operation}
+          end
+        end
+        Consumer.new.run
+      RUBY
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Label#to_s')
+    end
+  end
+
+  it 'tracks values visible to ensure before a call raises without a local rescue' do
+    report = analyze(<<~RUBY)
+      class Label
+        private def to_s = 'label'
+      end
+      class Other
+        private def to_s = 'other'
+      end
+      class Consumer
+        def fail_it = raise
+        def run
+          value = Label.new
+          fail_it
+          value = Other.new
+        ensure
+          String(value)
+        end
+      end
+      Consumer.new.run rescue nil
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Label#to_s')
+  end
+
+  it 'excludes writes inside a rescue region from a lambda that is never called' do
+    report = analyze(<<~RUBY)
+      class Label
+        private def to_s = 'label'
+      end
+      value = nil
+      begin
+        change = -> { value = Label.new }
+        raise
+      rescue
+        String(value)
+      end
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Label#to_s')
+  end
 end

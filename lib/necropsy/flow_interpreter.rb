@@ -51,7 +51,7 @@ module Necropsy
       @captures = captures
       @definition_capture_input = captures&.definition_captures
       @locals = {}
-      @capture_changes = @definition_capture_reads = @definition_capture_choices = nil
+      @capture_changes = @definition_capture_reads = @definition_capture_choices = @rescue_writes = nil
       @generated_capture_writes = @generated_definition_depth = nil
       @unbound_locals = nil
       @parameters = parameters
@@ -122,7 +122,13 @@ module Necropsy
               when Prism::ParenthesesNode
                 evaluate(node.body)
               when Prism::BeginNode
-                node.rescue_clause || node.ensure_clause ? evaluate_unsupported(node) : evaluate(node.statements)
+                evaluate_begin(node)
+              when Prism::RescueModifierNode
+                evaluate_rescue(node.expression, node.rescue_expression)
+              when Prism::RescueNode
+                node.exceptions.each { |exception| evaluate(exception) }
+                @locals[node.reference.name] = ValueFact.unknown(:rescued_exception) if node.reference.is_a?(Prism::LocalVariableTargetNode)
+                evaluate(node.statements)
               when Prism::IfNode
                 evaluate_conditional(node, node.subsequent)
               when Prism::UnlessNode
@@ -242,6 +248,45 @@ module Necropsy
       evaluate(node.statements)
     end
 
+    def evaluate_begin(node)
+      return evaluate(node.statements) unless node.rescue_clause || node.ensure_clause
+
+      evaluate_rescue(node.statements, node.rescue_clause, node.else_clause, cleanup: node.ensure_clause)
+    end
+
+    def evaluate_rescue(body, handler, alternative = nil, cleanup: nil)
+      outer_writes = @rescue_writes
+      @rescue_writes = {}
+      normal = evaluate_branch(body)
+      writes = @rescue_writes
+      @rescue_writes = outer_writes
+
+      inputs = join_locals([@locals, normal[1]], uncertain: true)
+      writes.each do |binding, values|
+        (@rescue_writes[binding] ||= []).concat(values) if @rescue_writes
+        scope, name = binding
+        next unless scope.equal?(@block_scopes&.last&.first)
+
+        # A call can raise between two writes to the same local.
+        inputs[name] = possible_assignment(:rescue_write, [inputs[name], *values].compact)
+      end
+      branches = [alternative && !normal.last ? evaluate_branch(alternative, normal[1]) : normal]
+      while handler
+        branches << evaluate_branch(handler, inputs)
+        handler = handler.is_a?(Prism::RescueNode) ? handler.subsequent : nil
+      end
+      result = join_branch_results(branches, uncertain: true)
+      return result unless cleanup
+
+      normal_locals = @locals
+      exits = join_locals([inputs, *branches.map { |branch| branch[1] }], uncertain: true)
+      @locals = exits.dup
+      final = evaluate(cleanup.statements)
+      # Ensure sees exceptional exits, but only its own writes flow back into normal execution.
+      normal_locals.each { |name, value| @locals[name] = value if @locals[name].equal?(exits[name]) }
+      transfer?(final) ? final : result
+    end
+
     def evaluate_conditional(node, alternative)
       predicate = evaluate(node.predicate)
       return predicate if transfer?(predicate)
@@ -293,18 +338,24 @@ module Necropsy
       [nil_fact, @locals.dup, nil]
     end
 
-    def join_branch_results(branches)
+    def join_branch_results(branches, uncertain: false)
       normal_branches = branches.reject { |branch| branch[2] }
       return join_transfers(branches) if normal_branches.empty?
 
       values = normal_branches.map(&:first)
-      branch_locals = normal_branches.map { |branch| branch[1] }
-      names = branch_locals.flat_map(&:keys).uniq
-      @locals = names.to_h do |name|
-        join = join_facts(branch_locals.map { |locals| locals.fetch(name) { missing_local(name) } })
-        [name, join]
-      end
+      @locals = join_locals(normal_branches.map { |branch| branch[1] }, uncertain: uncertain)
       join_facts(values)
+    end
+
+    def join_locals(branches, uncertain:)
+      branches.flat_map(&:keys).uniq.to_h do |name|
+        inputs = branches.map { |locals| locals.fetch(name) { missing_local(name) } }
+        if uncertain && inputs.any? { |input| !input.equal?(inputs.first) }
+          [name, possible_assignment(:rescue_write, inputs)]
+        else
+          [name, join_facts(inputs)]
+        end
+      end
     end
 
     def evaluate_logical(node)
@@ -936,8 +987,14 @@ module Necropsy
         # A later yield can read a value written by an earlier one.
         @on_uncertain_join&.call(capture, facts) if capture&.origin == 'block_capture'
         inputs = [current_fact(@locals[name]), *facts].compact
-        @locals[name] = inputs.any? && inputs.all?(&:readable_container?) ? join_facts(inputs) : uncertain_join(:block_write, inputs)
+        @locals[name] = possible_assignment(:block_write, inputs)
       end
+    end
+
+    def possible_assignment(reason, inputs)
+      return join_facts(inputs) if inputs.any? && inputs.all?(&:readable_container?)
+
+      uncertain_join(reason, inputs)
     end
 
     def mutating_node?(node)

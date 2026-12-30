@@ -27,9 +27,10 @@ module Necropsy
     end
 
     def record_captured_assignment(name, depth, value)
-      return unless @capture_changes || @generated_definition_depth
+      return unless @capture_changes || @generated_definition_depth || @rescue_writes
 
       binding = capture_binding(name, depth)
+      (@rescue_writes[binding] ||= []) << value if @rescue_writes
       if @generated_definition_depth && @block_scopes.length - depth < @generated_definition_depth
         ((@generated_capture_writes ||= {})[binding] ||= []) << value
       end

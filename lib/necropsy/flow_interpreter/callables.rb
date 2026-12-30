@@ -8,6 +8,7 @@ module Necropsy
       (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
       previous_invalidations = @invalidated_facts
+      previous_writes = @rescue_writes
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
@@ -15,9 +16,14 @@ module Necropsy
       if (invocation = @lambda_arguments&.delete(node))
         arguments, updates = invocation
         locals = lambda_locals(node, arguments)
-      elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode)
-        slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
-        locals = @locals.merge(slots)
+      elsif node.is_a?(Prism::LambdaNode)
+        @rescue_writes = nil
+        if @on_uncertain_join
+          slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
+          locals = @locals.merge(slots)
+        end
+      elsif @generated_definition_depth
+        @rescue_writes = nil
       end
       locals ||= names.empty? ? @locals : @locals.except(*names)
       value, after = evaluate_branch(node.body, locals)
@@ -35,6 +41,7 @@ module Necropsy
       @block_scopes.pop
       @return_facts = previous_returns
       @invalidated_facts = previous_invalidations
+      @rescue_writes = previous_writes
       @external_mutable_facts = previous_mutable_constants
     end
 
