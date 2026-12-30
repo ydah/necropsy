@@ -443,14 +443,31 @@ module Necropsy
         end
       end
 
-      def collection_edit(node, site, context, message, &)
+      def collection_edit(node, site, context, message, &value)
         return if node.block && !%w[merge! update].include?(message)
 
         args = Array(node.arguments&.arguments)
         args = args.drop(1) if site.metadata['dynamic_dispatch']
         return if args.size > FlowInterpreter::MAX_ATOMS || args.any?(Prism::SplatNode)
 
-        hash_edit(args, message, context, &) || array_edit(args, message, &)
+        if %w[merge! update replace].include?(message) && args.one? && args.first.is_a?(Prism::CallNode) && args.first.name == :merge
+          merge = args.first
+          added = Array(merge.arguments&.arguments)
+          return if added.size > FlowInterpreter::MAX_ATOMS
+
+          edit = hash_edit(added, 'merge!', context, &value)
+          site.metadata['possible_element_write'] = true if edit
+        else
+          edit = hash_edit(args, message, context, &value) || array_edit(args, message, &value)
+        end
+        if edit && (entries = edit['hash_entries'])
+          [node.block, merge&.block].compact.each do |block|
+            next unless block.is_a?(Prism::BlockNode) && block.body.is_a?(Prism::StatementsNode)
+
+            entries << [nil, nil, value.call(block.body.body.last)]
+          end
+        end
+        edit
       end
 
       def hash_edit(args, message, context)

@@ -536,7 +536,7 @@ module Necropsy
             next value unless key
 
             results = Array(ids[key]).map do |id|
-              conversion_result(graph, graph.unique_call_site(id), constructors: false, elements: false)
+              conversion_result(graph, graph.unique_call_site(id), elements: false)
             end
             yield if results.empty? || results.include?(nil)
             results << value if value['exact'] || value.dig('summary', 'receiver_choices')
@@ -647,10 +647,12 @@ module Necropsy
           !graph.core_protocol_sites(mutation, owner).empty? && !graph.possibly_unavailable?(mutation, [[owner, '#']])
         end
 
-        def returned_constructor(graph, call, binding)
+        def returned_constructor(graph, call, binding, elements)
           ids = call.metadata.dig('argument_result_ids', 'receiver:class')
           if ids
-            classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false, binding: binding) }
+            classes = Array(ids).map do |id|
+              conversion_result(graph, graph.unique_call_site(id), constructors: false, elements: elements, binding: binding)
+            end
             classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
             result = classes.size == 1 ? classes.first : ValueFact.possible_receivers(classes)
           elsif call.receiver_kind == :constant && call.receiver_name
@@ -722,7 +724,7 @@ module Necropsy
 
             seen[source] = true
             each_bound_return_call(source, receiver) do |call|
-              if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call, receiver))
+              if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call, receiver, elements))
                 calls, value = constructor
                 results << value if value
                 calls.each do |effective, matches, parents, owner|

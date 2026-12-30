@@ -271,6 +271,23 @@ RSpec.describe 'conversions of factory return values' do
     expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
   end
 
+  [
+    'items.replace(items.merge(key: Factory.make))',
+    'items.update(items.merge(key: Callback.new))',
+    'items.merge!(key: Other.new) { |_, _, _| Factory.make }',
+    'items.merge!(key: Other.new) { |_, _, _| Callback.new }',
+    'items.update(key: Other.new) { |_, _, _| Factory.pass(Callback.new) }'
+  ].each do |operation|
+    it "retains incoming values in #{operation}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{operation}; items[:key]")
+        def self.items = { key: Other.new }
+        def self.make = Callback.new
+        def self.pass(input) = input
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc]).to be_empty
+    end
+  end
+
   it 'preserves possible converters when a write value may alias the selected element' do
     expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
     ids = analyze('def self.items = [Callback.new]', expression)
