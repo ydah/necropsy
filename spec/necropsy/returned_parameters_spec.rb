@@ -3,6 +3,18 @@
 RSpec.describe 'element conversions through a returned parameter' do
   [
     ['items', 'Data.wrap(Data.hash)[:a]', %w[A]],
+    ['items', 'value = Data.hash; value[:a] = Data.replacement; Data.wrap(value)[:a]', %w[C]],
+    ['items', 'value = Data.array; value.reverse!; Data.wrap(value).first', %w[B]],
+    ['items', 'value = Data.hash; shared = value; shared[:a] = C.new; Data.wrap(value)[:a]', %w[C]],
+    ['items', 'value = Data.hash; out = Data.forward value, value[:a] = C.new; out[:a]', %w[C]],
+    ['items', 'value = Data.hash; value[:a] = C.new; Data.named(items: value)[:a]', %w[C]],
+    ['items', 'value = ARGV.empty? ? Data.hash : Data.hash; value[:a] = C.new; Data.wrap(value)[:a]', %w[A C]],
+    ['items', "value = Data.hash; #{'value[:a] = B.new; ' * 8}value[:a] = C.new; Data.wrap(value)[:a]", %w[A B C]],
+    ['items', 'value = Data.hash; value[:a] = C.new if ARGV.empty?; Data.wrap(value)[:a]', %w[A C]],
+    ['items', 'value = Data.hash; picked = Data.wrap(value)[:a]; value[:a] = C.new; picked', %w[A]],
+    ['items', 'value = Data.hash; value[:a] = B.new; Data.wrap(value) { value[:a] = C.new }[:a]', %w[B]],
+    ['items[:a] = B.new; items', 'value = Data.hash; value[:a] = C.new; Data.wrap(value)[:a]', %w[B]],
+    ['items', 'value = Data.hash; value[:a] = C.new; out = Data.wrap(value); out[:a] = B.new; out[:a]', %w[B]],
     ['items[:a] = Data.replacement; items', 'Data.wrap(Data.hash)[:a]', %w[C]],
     ['items[:a] = Data.replacement; items', 'Data.wrap({a: A.new, b: B.new})[:a]', %w[C]],
     ['items', 'Data.wrap(Data.array).first', %w[A]],
@@ -46,6 +58,8 @@ RSpec.describe 'element conversions through a returned parameter' do
             def self.wrap(items)
               #{body}
             end
+            def self.forward(items, _later) = wrap(items)
+            def self.named(items:) = items
             def self.pair = [A.new, [B.new, Data.replacement]]
             def self.ordered = [B.new, Data.array]
             def self.keyed = [A.new, {a: Data.replacement, b: B.new}]

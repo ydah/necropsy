@@ -165,6 +165,14 @@ module Necropsy
       def record_argument_result(metadata, position, node, fact)
         key = source_key(node, fact)
         record_argument_source(metadata, position, key) if key
+        if node.is_a?(Prism::LocalVariableReadNode) && (fact&.origin == 'call_result' || @joins&.key?(fact))
+          reads = metadata['argument_element_reads'] ||= {}
+          (@argument_element_reads ||= {}.compare_by_identity)[metadata] = reads
+          reads[position.to_s] = [element_order(node.location), captured_read?(node), fact]
+        else
+          metadata['argument_element_reads']&.delete(position.to_s)
+        end
+        position if key
       end
 
       def record_argument_source(metadata, position, key)
@@ -234,6 +242,7 @@ module Necropsy
         arguments = collection ? expanded : node.arguments&.arguments
         return unless arguments
 
+        record_argument_element_offsets(site.metadata, node) if site && @argument_element_reads
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
           key = source_key(argument, fact)
@@ -355,9 +364,10 @@ module Necropsy
           record_element_write(receiver, node, edit) if receiver
         end
         @element_writes&.each_value do |writes|
-          writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
+          writes.sort_by! { |location,| element_order(location) } if writes.size > 1
         end
         link_parameter_returns if @parameter_returns
+        link_argument_element_reads if @argument_element_reads
         link_element_reads if @element_reads && (@element_writes || @opaque_element_writes)
         return if @sources.empty?
 
@@ -398,6 +408,72 @@ module Necropsy
       end
 
       private
+
+      def element_order(location)
+        [location.end_offset, -location.start_offset]
+      end
+
+      def record_argument_element_offsets(metadata, node)
+        if (reads = metadata['argument_element_reads'])
+          order = element_order(node.location)
+          order[0] = node.block.location.start_offset if node.block.is_a?(Prism::BlockNode)
+          reads.each_value { |read| read[0] = order }
+        end
+        fallback = metadata['unexpanded_positional_arguments']
+        record_argument_element_offsets(fallback, node) if fallback
+        metadata['conversion_arguments']&.each { |variant| record_argument_element_offsets(variant, node) }
+      end
+
+      def link_argument_element_reads
+        earliest = {}.compare_by_identity
+        histories = {}.compare_by_identity
+        referenced = Set.new
+        @argument_element_reads.each do |metadata, reads|
+          reads.delete_if do |position, (order, captured, fact)|
+            ids = metadata.dig('argument_result_ids', position)
+            next true unless ids
+
+            first = earliest.fetch(fact) do
+              sources = alternatives(fact) || [fact]
+              earliest[fact] = sources.filter_map do |source|
+                earliest.fetch(source) { earliest[source] = collect_argument_element_history(source, histories) }
+              end.min
+            end
+            next true unless first && (captured || (first <=> order).negative?)
+
+            referenced.merge(Array(ids))
+            reads[position] = [order, captured]
+            false
+          end
+          metadata.delete('argument_element_reads') if reads.empty?
+        end
+        # Share one ordered history across reads of each producer's value.
+        histories.each do |producer, (writes, opaque)|
+          next unless referenced.include?(producer.call_site_id)
+
+          offsets = writes.map { |location,| element_order(location) }
+          (producer.metadata['argument_result_ids'] ||= {})['element:argument:writes'] = element_write_ids(writes) if writes.any?
+          producer.metadata['argument_element_history'] = [offsets, opaque]
+        end
+      end
+
+      def collect_argument_element_history(fact, histories)
+        writes = @element_writes&.[](fact) || []
+        opaque = @opaque_element_writes&.[](fact)
+        return unless writes.any? || opaque
+
+        Array(@results&.[](fact)).each do |producer|
+          if (previous = histories[producer])
+            combined = (previous.first + writes).uniq { |_, mutation| mutation.call_site_id }
+            combined.sort_by! { |location,| element_order(location) }
+            histories[producer] = [combined, [previous.last, opaque].compact.min]
+          else
+            histories[producer] = [writes, opaque]
+          end
+        end
+        first_write = element_order(writes.first.first) if writes.any?
+        [first_write, opaque && [opaque, 0]].compact.min
+      end
 
       def record_receiver_result(site, receiver)
         record_argument_source(site.metadata, 'receiver:result', receiver)

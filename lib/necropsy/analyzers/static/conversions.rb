@@ -87,12 +87,13 @@ module Necropsy
           calls.concat(callbacks)
         end
 
-        def argument_result(graph, site, index, direct = nil, pending: nil, binding: nil)
+        def argument_result(graph, site, index, direct = nil, pending: nil, binding: nil, collections: false)
           id = site.metadata['argument_result_ids']&.[](index.to_s)
-          result_from_producers(graph, id, direct, pending: pending, binding: binding)
+          element_read = site.metadata.dig('argument_element_reads', index.to_s) if collections
+          result_from_producers(graph, id, direct, pending: pending, binding: binding, element_read: element_read)
         end
 
-        def result_from_producers(graph, id, direct, pending: nil, binding: nil, default_call: nil)
+        def result_from_producers(graph, id, direct, pending: nil, binding: nil, default_call: nil, element_read: nil)
           return direct if !id || (direct && !id.is_a?(Array))
 
           results = Array(id).filter_map do |source|
@@ -101,7 +102,11 @@ module Necropsy
 
             receiver = default_call ? return_receiver_binding(graph, producer.caller_id, default_call) : binding
             if pending
-              pending << (receiver ? [producer, receiver] : producer)
+              pending << if element_read
+                           [producer, receiver, element_read]
+                         else
+                           receiver ? [producer, receiver] : producer
+                         end
               next
             end
             conversion_result(graph, producer, binding: receiver)
@@ -399,7 +404,7 @@ module Necropsy
 
         def each_returned_call(graph, site, &)
           if (original = site.metadata['unexpanded_positional_arguments'])
-            fallback = site.metadata.except('argument_value_facts', 'argument_result_ids', 'forwarded_parameters',
+            fallback = site.metadata.except('argument_value_facts', 'argument_result_ids', 'argument_element_reads', 'forwarded_parameters',
                                             'forwarded_rest', 'unexpanded_positional_arguments')
             each_returned_call(graph, site.with(metadata: fallback.merge(original, 'possible_arguments' => true)), &)
           end
@@ -587,7 +592,8 @@ module Necropsy
 
         def parameter_elements(graph, reader, index, signature, producer, parents, binding)
           slot = signature.fetch('returned_parameter')
-          reader = parameter_element_reader(reader, signature, slot)
+          writes = signature.dig('argument_result_ids', slot['element_writes'])
+          reader = parameter_element_reader(reader, writes, slot['opaque_element_write'])
           sources = []
           results = []
           each_return_operand(graph, producer, slot, signature, parents, sources, binding, collections: true) do |call, argument, receiver|
@@ -602,16 +608,25 @@ module Necropsy
             results.concat(elements.uniq)
           end
           sources.each do |source|
-            origin, receiver = source
-            yield origin, receiver, reader
+            origin, receiver, read = source
+            yield origin, receiver, argument_element_reader(reader, origin, read)
           end
           results
         end
 
-        def parameter_element_reader(reader, signature, slot)
-          incoming = signature.dig('argument_result_ids', slot['element_writes'])
-          opaque = slot['opaque_element_write']
-          return reader unless incoming || opaque
+        def argument_element_reader(reader, producer, read)
+          history = producer.metadata['argument_element_history'] if read
+          return reader unless history
+
+          order, captured = read
+          offsets, opaque = history
+          count = offsets.bsearch_index { |position| (position <=> order) >= 0 } unless captured
+          writes = producer.metadata.dig('argument_result_ids', 'element:argument:writes')
+          parameter_element_reader(reader, count ? writes.take(count) : writes, captured || (opaque && opaque < order.first))
+        end
+
+        def parameter_element_reader(reader, incoming, opaque)
+          return reader unless incoming&.any? || opaque
 
           metadata = reader.metadata.dup
           if incoming
@@ -1092,7 +1107,8 @@ module Necropsy
               if array_path && (ids = site.metadata.dig('argument_result_ids', index.to_s))
                 fact, member_ids = returned_array_input(graph, ids, binding)
               else
-                fact = argument_result(graph, site, index, site.metadata.dig(fact_key, index), pending: pending, binding: binding)
+                fact = argument_result(graph, site, index, site.metadata.dig(fact_key, index),
+                                       pending: pending, binding: binding, collections: collections)
               end
               source = site.metadata['forwarded_parameters']&.[](index.to_s)
               source = nil if fact && source&.fetch('fallback', false)
