@@ -107,7 +107,7 @@ RSpec.describe 'implicit conversions on method results' do
     end
   end
 
-  it 'resolves a fallback splat against the factory of the module function copy on both scans' do
+  it 'resolves fallback splats and conditional calls against each module function copy on both scans' do
     files = { 'bin/run.rb' => <<~RUBY }
       class Callback
         def to_proc = ->(v) { v }
@@ -123,6 +123,7 @@ RSpec.describe 'implicit conversions on method results' do
           args = []
           args.itself << 1
           consume(*args, build)
+          consume(1, ARGV.empty? ? build : nil)
         end
         def self.build = Callback.new
       end
@@ -135,10 +136,12 @@ RSpec.describe 'implicit conversions on method results' do
         expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
         expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#to_proc').graph_id)
         calls = report.graph.call_sites.select { |site| site.message == 'consume' }
-        expect(calls.size).to eq(2)
+        expect(calls.size).to eq(4)
         calls.each do |call|
-          source = call.metadata.dig('unexpanded_positional_arguments', 'argument_result_ids', '1')
-          expect(report.graph.unique_call_site(source).caller_id).to eq(call.caller_id)
+          arguments = call.metadata.fetch('unexpanded_positional_arguments', call.metadata)
+          source = arguments.dig('argument_result_ids', '1')
+          expect(Array(source).size).to eq(1)
+          expect(report.graph.unique_call_site(Array(source).first).caller_id).to eq(call.caller_id)
         end
       end
     end

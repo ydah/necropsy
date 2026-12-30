@@ -569,10 +569,12 @@ module Necropsy
     end
 
     def array_endpoint(name, entries)
-      return uncertain_join(:custom_array_reader, entries.values) unless @native_array_methods.include?(name)
-      return nil_fact if entries.empty?
-
-      entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)
+      values = if @native_array_methods.include?(name) && !entries.empty?
+                 [entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)]
+               else
+                 entries.values
+               end
+      uncertain_join(:call_result, values)
     end
 
     def array_lookup(receiver_fact, arguments)
@@ -582,6 +584,7 @@ module Necropsy
       return ValueFact.unknown(:dynamic_container_key) unless key_fact&.exact && key_fact.kind == :integer_set
 
       values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key) }
+      return uncertain_join(:call_result, values) if key_fact.values.any? { |key| key.start_with?('-') }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
       join_facts(values)

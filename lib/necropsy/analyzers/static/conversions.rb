@@ -13,7 +13,7 @@ module Necropsy
           return [] unless arguments && arguments['positional_count'] == 1 && arguments['keywords'].empty?
 
           index = site.metadata['dynamic_dispatch'] ? 1 : 0
-          fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index)
+          fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index))
           kind, _, metadata = receiver_from_fact(fact)
           return [] if kind == :unknown || !native_kernel_collection?(graph, site)
 
@@ -70,9 +70,13 @@ module Necropsy
           calls.concat(callbacks)
         end
 
-        def argument_result(graph, site, index)
+        def argument_result(graph, site, index, direct = nil)
           id = site.metadata['argument_result_ids']&.[](index.to_s)
-          conversion_result(graph, graph.unique_call_site(id)) if id
+          return direct unless id
+          return direct || conversion_result(graph, graph.unique_call_site(id)) unless id.is_a?(Array)
+
+          results = id.map { |source| conversion_result(graph, graph.unique_call_site(source)) }
+          possible_results(results << direct)
         end
 
         def conversion_result(graph, site)
@@ -89,6 +93,10 @@ module Necropsy
           end.uniq
           return results.first if results.one?
 
+          possible_results(results)
+        end
+
+        def possible_results(results)
           values = results.compact
           return unless values.any? && values.map { |fact| fact.fetch('kind') }.uniq.one?
 
@@ -148,7 +156,10 @@ module Necropsy
         end
 
         def returned_arguments(graph, site, key)
-          source = graph.unique_call_site(site.metadata.dig('argument_result_ids', key))
+          id = site.metadata.dig('argument_result_ids', key)
+          return if id.is_a?(Array)
+
+          source = graph.unique_call_site(id)
           return unless source
 
           results = conversion_targets(graph, source).map { |target| graph.method_signatures.dig(target.graph_id, 'returned_arguments') }.uniq
@@ -314,7 +325,7 @@ module Necropsy
               supplied = site.metadata.dig('arguments', 'keywords').include?(position)
               excluded = site.metadata['forwarded_keywords_except']
               (forwarded ||= []) << position if excluded && !excluded.include?(position)
-              fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position) if supplied
+              fact = argument_result(graph, site, position, site.metadata.dig('keyword_value_facts', position)) if supplied
             else
               index = positional_input(site, slot, signature, projection, position)
               return unless index
@@ -331,7 +342,7 @@ module Necropsy
 
               supplied = index != :default
               receiver = [:argument, supplied ? index : position]
-              fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index) if supplied
+              fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index)) if supplied
             end
             if supplied
               source = site.metadata['forwarded_parameters']&.[](index.to_s)

@@ -116,8 +116,7 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
 
   it 'keeps a method argument reachable through an alias of the array' do
     findings = analyze('def start(cb); values = [Other.new, cb]; take(values.last); end')
-    expect(findings).not_to have_key('Callback#to_proc')
-    expect(findings).to include('Other#to_proc' => :unreachable)
+    expect(findings).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
   end
 
   it 'distinguishes a keyword overwritten by incoming options' do
@@ -208,5 +207,61 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
         end
       end
     end
+  end
+
+  %w[first last [](-1) fetch(-1) dig(-1)].each do |reader|
+    it "keeps dispatch open when another method changes an array before #{reader}" do
+      body = <<~RUBY
+        def replace(values) = values.replace([Callback.new])
+        def start(cb)
+          values = [Other.new]
+          replace(values)
+          values.#{reader}.fire
+        end
+      RUBY
+      findings = analyze(body, prelude: 'class Callback; def fire = 1; end; class Other; def fire = 2; end')
+      expect([nil, :blocked]).to include(findings['Callback#fire'])
+    end
+  end
+
+  it 'keeps dispatch open after a per-object array reader override' do
+    body = 'def start(cb); items = [Other.new]; def items.first = Callback.new; items.first.fire; end'
+    findings = analyze(body, prelude: 'class Callback; def fire = 1; end; class Other; def fire = 2; end')
+    expect([nil, :blocked]).to include(findings['Callback#fire'])
+  end
+
+  [
+    'take([build].first)',
+    'take([Other.new, build].last)',
+    'take([build].fetch(-1))',
+    'take(ARGV.empty? ? build : nil)',
+    'take(ARGV.empty? ? build : other)',
+    'named(cb: ARGV.empty? ? build : other, **opts)',
+    'cb = ARGV.empty? ? build : nil; take(cb)',
+    'take(build_maybe)'
+  ].each do |operation|
+    it "retains a possible factory result in #{operation}" do
+      body = <<~RUBY
+        def build = Callback.new
+        def build_maybe = ARGV.empty? ? Callback.new : nil
+        def start(other, **opts); #{operation}; end
+      RUBY
+      findings = analyze(body, 'Consumer.new.start(Other.new)')
+      expect(findings).to include('Callback#to_proc' => :blocked)
+    end
+  end
+
+  it 'keeps both possible factory results alongside inline arguments' do
+    body = <<~RUBY
+      def build = Callback.new
+      def alternate = Other.new
+      def start(cb) = take(ARGV.empty? ? build : alternate)
+    RUBY
+    expect(analyze(body)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
+  end
+
+  it 'keeps a concrete input alongside a factory result' do
+    body = 'def build = Callback.new; def start(cb) = take(ARGV.empty? ? build : Other.new)'
+    expect(analyze(body)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
   end
 end

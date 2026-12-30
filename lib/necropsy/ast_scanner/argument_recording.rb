@@ -138,8 +138,8 @@ module Necropsy
         return
       end
       value = argument_value_fact(nil, context, fact)
-      @collection_flow.record_argument_result(metadata, index, nil, fact) if !value && fact.origin == 'call_result'
       unless fact.exact
+        @collection_flow.record_argument_result(metadata, index, nil, fact)
         slot = bound_parameter_slot(parameter, position, context).merge('possible' => true)
         slot['fallback'] = true if fact.origin == 'call_result'
         (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
@@ -388,9 +388,8 @@ module Necropsy
         sources = inputs.filter_map { |input| parameter_slot(argument, context, input)&.merge('possible' => true) }
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = { 'alternatives' => sources.uniq } if sources.any?
       end
-      value = argument_value_fact(argument, context, fact)
-      @collection_flow.record_argument_result(metadata, position, argument, fact) if !value && (fact.nil? || fact.origin == 'call_result')
-      value
+      @collection_flow.record_argument_result(metadata, position, argument, fact) unless fact&.exact
+      argument_value_fact(argument, context, fact)
     end
 
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))

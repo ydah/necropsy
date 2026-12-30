@@ -182,7 +182,9 @@ module Necropsy
 
       def record_call(node, context, site, receiver_fact)
         if site && (key = source_key(node, context.flow_result&.fact_for(node)))
-          (@results ||= {}.compare_by_identity)[key] = site
+          @results ||= {}.compare_by_identity
+          previous = @results[key]
+          @results[key] = previous ? Array(previous) << site : site
         end
         if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
            !RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
@@ -209,11 +211,13 @@ module Necropsy
 
       def link_reads
         @converted_blocks&.each do |key, mode|
-          producer = @results&.[](key)
-          producer.metadata['convert_block_result'] = mode if producer
+          producers = @results&.[](key)
+          Array(producers).each do |producer|
+            producer.metadata['convert_block_result'] = producers.is_a?(Array) ? 'possible' : mode
+          end
         end
         @argument_results&.each do |arguments|
-          arguments.transform_values! { |key| @results&.[](key)&.call_site_id }.compact!
+          arguments.transform_values! { |key| argument_sources(key) }.compact!
         end
         return if @sources.empty?
 
@@ -259,6 +263,18 @@ module Necropsy
         return fact || node if fact&.kind == :container || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
 
         source_key(node, fact)
+      end
+
+      def argument_sources(key)
+        producers = @results&.[](key)
+        choices = alternatives(key)
+        return producers&.call_site_id unless choices || producers.is_a?(Array)
+
+        ids = Array(producers).map(&:call_site_id)
+        choices&.each do |choice|
+          Array(@results&.[](choice)).each { |site| ids << site.call_site_id }
+        end
+        ids.uniq unless ids.empty?
       end
 
       def source_key(node, fact)

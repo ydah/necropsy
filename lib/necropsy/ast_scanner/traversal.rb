@@ -40,7 +40,7 @@ module Necropsy
             site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id, receiver_id) if receiver_id
             %w[collection_argument_source_ids argument_result_ids].each do |key|
               sources = site.metadata[key]
-              site.metadata[key] = sources.transform_values { |id| ids.fetch(id, id) } if sources
+              site.metadata[key] = remap_sources(sources, ids) if sources
             end
             if (arguments = site.metadata['unexpanded_positional_arguments'])
               site.metadata['unexpanded_positional_arguments'] = copy_argument_sources(arguments, ids)
@@ -57,7 +57,13 @@ module Necropsy
       sources = arguments['argument_result_ids']
       return arguments unless sources
 
-      arguments.merge('argument_result_ids' => sources.transform_values { |id| ids.fetch(id, id) })
+      arguments.merge('argument_result_ids' => remap_sources(sources, ids))
+    end
+
+    def remap_sources(sources, ids)
+      sources.transform_values do |source|
+        source.is_a?(Array) ? source.map { |id| ids.fetch(id, id) } : ids.fetch(source, source)
+      end
     end
 
     def visit(node, context)
@@ -317,6 +323,8 @@ module Necropsy
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
+      elsif (possible = @collection_flow.possible_instances(result))
+        signature['conversion_return'] = possible
       elsif (returned = returned_arguments(result))
         signature['returned_arguments'] = returned
       elsif definition.kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
