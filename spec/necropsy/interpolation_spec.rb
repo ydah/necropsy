@@ -102,4 +102,37 @@ RSpec.describe 'implicit string and symbol interpolation' do
 
     expect(runtime_methods(report)).to contain_exactly('Entry.active')
   end
+
+  [
+    'case 1; when 1, raise; 1; else; raise; end',
+    'case 1; when 1, raise; 1; else; return 1; end',
+    'raise(:value)'
+  ].each do |expression|
+    it "continues past #{expression} when execution can reach the next part" do
+      override = 'def self.raise(value) = value' if expression == 'raise(:value)'
+      report = analyze(<<~SOURCE)
+        class Label
+          #{override}
+          def self.called = :active
+          def to_s = 'label'
+          def self.render
+            "\#{#{expression}}\#{called}\#{Label.new}"
+          end
+        end
+        Label.render
+      SOURCE
+      expect(runtime_methods(report)).to include('Label.called', 'Label#to_s')
+    end
+  end
+
+  it 'stops before later parts after a native raise' do
+    report = analyze(<<~'SOURCE')
+      class Label
+        def self.skipped = :unused
+        def self.render = "#{raise 'error'}#{skipped}"
+      end
+      Label.render
+    SOURCE
+    expect(runtime_methods(report)).not_to include('Label.skipped')
+  end
 end

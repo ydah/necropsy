@@ -325,6 +325,7 @@ module Necropsy
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
         native_array_iterators: @native_array_methods,
+        native_raise: !@raise_overridden,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
       ).analyze(node, parameters: parameters, captures: captures, parameter_owner: parameter_owner)
@@ -353,7 +354,7 @@ module Necropsy
       when nil
         return
       when Prism::DefNode
-        index_send_override(node.name)
+        index_dispatch_override(node.name)
         if indexed_macro?(node.name) && (!conditional || !DEFINE_METHOD_DISPATCH.include?(node.name))
           index_macro_override(node, node.receiver, nesting, owner, file)
         end
@@ -368,7 +369,7 @@ module Necropsy
         index_nested_changes(node, nesting, ("::#{owner}" if owner))
         return
       when Prism::AliasMethodNode
-        index_send_override(method_name_literal(node.new_name))
+        index_dispatch_override(method_name_literal(node.new_name))
         mark_const_get_override(nil, nesting, owner) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
         index_enumerator_alias(owner, node.new_name, node.old_name)
         index_array_method_declaration(node, nesting, "::#{owner}") if owner
@@ -407,7 +408,7 @@ module Necropsy
         when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
           mark_const_get_override(node.receiver, nesting, owner)
         when :define_singleton_method, :alias_method, :define_method
-          index_send_override(method_name_literal(arguments(node).first))
+          index_dispatch_override(method_name_literal(arguments(node).first))
           method_name = literal_argument(node, index: 0)
           mark_const_get_override(node.receiver, nesting, owner) if [nil, 'const_get'].include?(method_name)
           index_macro_override(node, node.receiver, nesting, owner, file) if method_name == 'new' && node.name != :alias_method
@@ -430,7 +431,8 @@ module Necropsy
       node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional, owner: owner) }
     end
 
-    def index_send_override(name)
+    def index_dispatch_override(name)
+      @raise_overridden = true if name == :raise
       @overridden_sends << name if DYNAMIC_SENDS.include?(name)
     end
 
@@ -573,11 +575,11 @@ module Necropsy
           index_array_method_call(child, nesting, self_target) if ARRAY_METHOD_CALLS.include?(child.name)
           if %i[define_singleton_method alias_method define_method].include?(child.name)
             name = method_name_literal(arguments(child).first)
-            index_send_override(name)
+            index_dispatch_override(name)
             @dynamic_const_get_override = true if name == :const_get
           end
         when Prism::DefNode
-          index_send_override(child.name)
+          index_dispatch_override(child.name)
           @dynamic_const_get_override = true if child.name == :const_get
           if singleton_target && !child.receiver
             # The installed method receives the object, while declarations remain in the singleton class.
@@ -586,7 +588,7 @@ module Necropsy
           end
           index_array_method_declaration(child, nesting, declaration_target)
         when Prism::AliasMethodNode, Prism::UndefNode
-          index_send_override(method_name_literal(child.new_name)) if child.is_a?(Prism::AliasMethodNode)
+          index_dispatch_override(method_name_literal(child.new_name)) if child.is_a?(Prism::AliasMethodNode)
           index_array_method_declaration(child, nesting, declaration_target)
         when Prism::SingletonClassNode
           index_nested_changes(child, nesting, self_target)

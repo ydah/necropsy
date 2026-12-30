@@ -141,6 +141,20 @@ RSpec.describe Necropsy::FlowInterpreter do
     )
   end
 
+  it 'does not require later conditions in a matching when clause to run' do
+    source = Prism.parse(<<~RUBY).value
+      service = Original.new
+      case mode
+      when :first, (service = Updated.new)
+        service
+      else
+        raise
+      end
+    RUBY
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+    expect(result.return_fact).to have_attributes(kind: :instance_types, values: %w[Original Updated], exact: true)
+  end
+
   it 'joins the short-circuited and right-hand execution paths' do
     source = Prism.parse(<<~RUBY).value
       service = OriginalService.new

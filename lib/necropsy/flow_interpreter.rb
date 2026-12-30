@@ -29,12 +29,13 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS)
+                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true)
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
       @on_uncertain_join = on_uncertain_join
       @native_array_methods = native_array_iterators
+      @native_raise = native_raise
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -255,9 +256,17 @@ module Necropsy
     end
 
     def evaluate_when(node)
-      node.conditions.each do |condition|
-        value = evaluate(condition)
-        return value if transfer?(value)
+      node.conditions.each_with_index do |condition, index|
+        if index.zero?
+          value = evaluate(condition)
+          return value if transfer?(value)
+        else
+          # A previous match skips all remaining conditions in this clause.
+          alternative = evaluate_branch(condition)
+          break if alternative.last
+
+          join_branch_results([implicit_branch, alternative])
+        end
       end
       evaluate(node.statements)
     end
@@ -407,7 +416,7 @@ module Necropsy
           invalidate_mutable_fact(receiver_fact)
         end
       end
-      return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
+      return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver && @native_raise
 
       if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
          %i[array_node hash_node string_node symbol_node].include?(node.receiver.type)
