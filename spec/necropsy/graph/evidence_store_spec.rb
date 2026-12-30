@@ -248,4 +248,25 @@ RSpec.describe Necropsy::EvidenceStore do
       Necropsy::Reachability::Engine.new(graph, projection: :guess)
     end.to raise_error(ArgumentError, /projection/)
   end
+
+  it 'streams sorted edges with the same grade and scope as stored relations' do
+    a, b, c = %w[A#run B#call C#invoke].map { |id| node(id) }
+    graph = graph_with(nodes: [c, b, a])
+    exact = graded_evidence(id: 'evidence:v1:exact', grade: :exact, producer: :literal)
+    possible = graded_evidence(id: 'evidence:v1:possible', grade: :conservative, producer: :cha)
+    observed = graded_evidence(id: 'evidence:v1:observed', grade: :observed, producer: :trace)
+    graph.add_edge(c.id, b.id, possible)
+    graph.add_edge(a.id, c.id, observed)
+    graph.add_edge(a.id, b.id, possible)
+    graph.add_edge(a.id, b.id, exact)
+
+    edges = graph.each_edge.to_a
+    expect(edges.map { |edge| [edge.caller_id, edge.callee_id] }).to eq([[a.id, b.id], [a.id, c.id], [c.id, b.id]])
+    expect(edges.map(&:evidences)).to eq([[exact, possible], [observed], [possible]])
+    expect(graph.each_edge(projection: :exact).to_a).to eq([edges.first.with(evidences: [exact])])
+    expect(graph.each_edge_relation(projection: 'observed', scope: { 'revision' => 'abc' }).map(&:evidence_ids)).to eq([[observed.evidence_id]])
+    expect(graph.each_edge(projection: :observed, scope: { 'revision' => 'other' }).to_a).to be_empty
+    expect(graph.edge_relations).to eq(graph.each_edge_relation.to_a)
+    expect { graph.each_edge(projection: :invalid).first }.to raise_error(ArgumentError)
+  end
 end

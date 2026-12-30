@@ -14,21 +14,17 @@ module Necropsy
 
         yield record('report', report.to_h(include_graph: false))
         graph = report.graph
-        {
-          'node' => graph.nodes.values,
-          'call_site' => graph.call_sites,
-          'edge' => graph.edges,
-          'edge_relation' => graph.edge_relations,
-          'evidence' => graph.evidence_records,
-          'entry_point' => graph.entry_points,
-          'class_info' => graph.class_infos.values,
-          'profile' => graph.profiles,
-          'resolution' => graph.resolution_records,
-          'blocker' => graph.blockers,
-          'source_error' => graph.source_errors
-        }.each do |record_type, records|
-          records.each { |item| yield record(record_type, item.to_h) }
-        end
+        graph.nodes.each_value { |node| yield record('node', node.to_h) }
+        graph.call_sites.each { |site| yield record('call_site', site.to_h) }
+        graph.each_edge { |edge| yield record('edge', edge.to_h) }
+        graph.each_edge_relation { |relation| yield record('edge_relation', relation.to_h) }
+        graph.evidence_records.each { |evidence| yield record('evidence', evidence.to_h) }
+        graph.entry_points.each { |entry| yield record('entry_point', entry.to_h) }
+        graph.class_infos.each_value { |info| yield record('class_info', info.to_h) }
+        graph.profiles.each { |profile| yield record('profile', profile.to_h) }
+        graph.resolution_records.each { |resolution| yield record('resolution', resolution.to_h) }
+        graph.blockers.each { |blocker| yield record('blocker', blocker.to_h) }
+        graph.source_errors.each { |error| yield record('source_error', error.to_h) }
         yield record('graph_metadata', {
                        'edge_projection' => 'conservative',
                        'instantiated_classes' => graph.instantiated_classes.to_a.sort,

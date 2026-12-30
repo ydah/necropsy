@@ -222,6 +222,27 @@ RSpec.describe Necropsy::Reporter do
       let(:format) { :ndjson }
       let(:report) { report_with_findings([finding(id: 'Sample#dead')]) }
 
+      it 'can stop at the first node without constructing any edges or relations' do
+        report.graph.add_edge('Sample#dead', 'Sample#dead', evidence)
+        expect(Necropsy::Edge).not_to receive(:new)
+        expect(Necropsy::EdgeRelation).not_to receive(:new)
+        records = described_class.new(report).each_ndjson.take(2)
+        expect(records.map { |line| JSON.parse(line)['record'] }).to eq(%w[report node])
+      end
+
+      it 'emits edges and relations in graph export order without materializing either collection' do
+        graph = graph_with(nodes: %w[C#run A#call B#test].map { |id| node(id) })
+        graph.add_edge('C#run', 'A#call', evidence)
+        graph.add_edge('A#call', 'B#test', evidence)
+        graph.add_edge('A#call', 'B#test', evidence(details: 'other path'))
+        expected = graph.to_h
+        expect(graph).not_to receive(:edges)
+        expect(graph).not_to receive(:edge_relations)
+        records = described_class.new(report_with_findings([], graph: graph)).each_ndjson.map { |line| JSON.parse(line) }
+        expect(records.select { |item| item['record'] == 'edge' }.map { |item| item['data'] }).to eq(expected.fetch('edges'))
+        expect(records.select { |item| item['record'] == 'edge_relation' }.map { |item| item['data'] }).to eq(expected.fetch('edge_relations'))
+      end
+
       it 'emits independently parseable records without nesting the graph in the report' do
         records = described_class.new(report).each_ndjson.map { |line| JSON.parse(line) }
 

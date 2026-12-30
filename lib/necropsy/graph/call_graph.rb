@@ -302,30 +302,40 @@ module Necropsy
     end
 
     def edges(projection: :conservative, scope: nil)
+      each_edge(projection: projection, scope: scope).to_a
+    end
+
+    def each_edge(projection: :conservative, scope: nil)
+      return enum_for(__method__, projection: projection, scope: scope) unless block_given?
+
       projection = normalize_projection(projection)
-      store.physical_edges.flat_map do |caller_id, callees|
-        callees.filter_map do |callee_id, evidence_ids|
-          evidences = projected_evidence_records(evidence_ids, projection: projection, scope: scope)
-          Edge.new(caller_id: caller_id, callee_id: callee_id, evidences: evidences) unless evidences.empty?
-        end
-      end.sort_by { |edge| [edge.caller_id, edge.callee_id] }
+      each_physical_edge do |caller_id, callee_id, evidence_ids|
+        evidences = projected_evidence_records(evidence_ids, projection: projection, scope: scope)
+        yield Edge.new(caller_id: caller_id, callee_id: callee_id, evidences: evidences) unless evidences.empty?
+      end
+      self
     end
 
     def edge_relations(projection: :conservative, scope: nil)
-      projection = normalize_projection(projection)
-      store.physical_edges.flat_map do |caller_id, callees|
-        callees.filter_map do |callee_id, evidence_ids|
-          projected_ids = projected_evidence_ids(evidence_ids, projection: projection, scope: scope)
-          next if projected_ids.empty?
+      each_edge_relation(projection: projection, scope: scope).to_a
+    end
 
-          EdgeRelation.new(
-            caller_id: caller_id,
-            callee_id: callee_id,
-            evidence_ids: projected_ids,
-            projection: projection
-          )
-        end
-      end.sort_by { |edge| [edge.caller_id, edge.callee_id] }
+    def each_edge_relation(projection: :conservative, scope: nil)
+      return enum_for(__method__, projection: projection, scope: scope) unless block_given?
+
+      projection = normalize_projection(projection)
+      each_physical_edge do |caller_id, callee_id, evidence_ids|
+        projected_ids = projected_evidence_ids(evidence_ids, projection: projection, scope: scope)
+        next if projected_ids.empty?
+
+        yield EdgeRelation.new(
+          caller_id: caller_id,
+          callee_id: callee_id,
+          evidence_ids: projected_ids,
+          projection: projection
+        )
+      end
+      self
     end
 
     def incoming_edges(node_id, projection: :conservative, scope: nil)
@@ -509,9 +519,9 @@ module Necropsy
       {
         'nodes' => nodes.values.map(&:to_h),
         'call_sites' => call_sites.map(&:to_h),
-        'edges' => edges.map(&:to_h),
+        'edges' => each_edge.map(&:to_h),
         'edge_projection' => 'conservative',
-        'edge_relations' => edge_relations.map(&:to_h),
+        'edge_relations' => each_edge_relation.map(&:to_h),
         'evidence_records' => evidence_records.map(&:to_h),
         'evidence_collisions' => evidence_collisions,
         'entry_points' => entry_points.map(&:to_h),
@@ -811,6 +821,14 @@ module Necropsy
         Array(metadata['receiver_candidates'] || metadata[:receiver_candidates]).sort,
         metadata['implicit_from'] || metadata[:implicit_from]
       ]
+    end
+
+    def each_physical_edge
+      edges = store.physical_edges
+      edges.keys.sort!.each do |caller|
+        callees = edges.fetch(caller)
+        callees.keys.sort!.each { |callee| yield caller, callee, callees.fetch(callee) }
+      end
     end
 
     def rebuild_incoming_edges

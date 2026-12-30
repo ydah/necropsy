@@ -156,7 +156,7 @@ module Necropsy
       def report_index_size_bytes(graph)
         node_bytes = graph.nodes.values.sum { |node| JSON.generate(node.to_h).bytesize }
         call_site_bytes = graph.call_sites.sum { |site| JSON.generate(site.to_h).bytesize }
-        edge_bytes = graph.edges.sum { |edge| JSON.generate(edge.to_h).bytesize }
+        edge_bytes = graph.each_edge.sum { |edge| JSON.generate(edge.to_h).bytesize }
         node_bytes + call_site_bytes + edge_bytes
       end
 
