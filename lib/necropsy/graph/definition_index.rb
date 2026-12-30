@@ -41,7 +41,7 @@ module Necropsy
 
     def initialize(definitions = [])
       @by_definition_id = {}
-      @by_symbol_id = Hash.new { |hash, key| hash[key] = [] }
+      @by_symbol_id = {}
       definitions.each { |definition| add(definition) }
     end
 
@@ -51,7 +51,12 @@ module Necropsy
       raise ArgumentError, "duplicate physical definition ID: #{definition.graph_id}" if existing
 
       @by_definition_id[definition.graph_id] = definition
-      @by_symbol_id[definition.symbol_id] << definition
+      definitions = @by_symbol_id.fetch(definition.symbol_id, EMPTY_DEFINITIONS)
+      if definitions.frozen?
+        @by_symbol_id[definition.symbol_id] = [*definitions, definition]
+      else
+        definitions << definition
+      end
       definition
     end
 
@@ -60,9 +65,8 @@ module Necropsy
     end
 
     def definitions_for(symbol_id)
-      definitions = @by_symbol_id.fetch(symbol_id, nil)
-      return EMPTY_DEFINITIONS unless definitions
-      return definitions.dup.freeze if definitions.length == 1
+      definitions = @by_symbol_id.fetch(symbol_id, EMPTY_DEFINITIONS)
+      return definitions.freeze if definitions.length <= 1
 
       sorted(definitions).freeze
     end
@@ -88,7 +92,11 @@ module Necropsy
     end
 
     def resolve(identifier)
-      lookup(identifier).definitions
+      definitions = definitions_for(identifier)
+      return definitions unless definitions.empty?
+
+      exact_match = exact(identifier)
+      exact_match ? [exact_match].freeze : EMPTY_DEFINITIONS
     end
 
     def fetch(identifier, default = UNDEFINED)

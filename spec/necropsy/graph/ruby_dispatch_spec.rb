@@ -108,6 +108,23 @@ RSpec.describe Necropsy::Graph::RubyDispatch do
     expect(graph.matching_blockers(unrelated)).to be_empty
   end
 
+  it 'uses the current instance lookup chain after graph definitions change' do
+    first = node('First#call', owner: 'First')
+    second = node('Second#call', owner: 'Second')
+    site = call_site(caller_id: 'Caller#run', message: 'call', receiver_kind: :instance, receiver_name: 'Child')
+    graph = graph_with(
+      nodes: [first],
+      class_infos: [class_info('First'), class_info('Second'), class_info('Child', superclass: 'First')]
+    )
+
+    expect(graph.method_lookup(site).targets).to eq([first])
+
+    graph.class_infos['Child'] = class_info('Child', superclass: 'Second')
+    graph.add_node(second)
+
+    expect(graph.method_lookup(site).targets).to eq([second])
+  end
+
   it 'owns concrete Ruby lookup while CallGraph remains the facade' do
     caller = node('Caller#run', owner: 'Caller', name: 'run')
     target = node('Service#call', owner: 'Service', name: 'call')

@@ -4,6 +4,16 @@ module Necropsy
   module Analyzers
     module Static
       class NameResolution < Analyzer
+        PROFILE = AnalyzerProfile.new(
+          name: :name_resolution,
+          kind: :static,
+          soundness: :unsound,
+          description: 'Resolves Ruby call sites by exact receiver and method name, falling back to same-name candidates.',
+          version: Necropsy::VERSION,
+          assumptions: %w[bounded_same_name_fallback scanned_receiver_hints]
+        )
+        private_constant :PROFILE
+
         def analyze(graph, _project)
           edge_evidences = []
           resolutions = []
@@ -19,7 +29,7 @@ module Necropsy
             ].include?(lookup.reason)
             site_edges = edge_evidences_for(site, candidates, fallback, lookup)
             edge_evidences.concat(site_edges)
-            scope = graph.residual_scope_for(site)
+            scope = graph.residual_scope_for(site) unless lookup.complete?
             resolutions << resolution_record(
               site,
               candidates,
@@ -46,14 +56,7 @@ module Necropsy
         end
 
         def profile
-          AnalyzerProfile.new(
-            name: :name_resolution,
-            kind: :static,
-            soundness: :unsound,
-            description: 'Resolves Ruby call sites by exact receiver and method name, falling back to same-name candidates.',
-            version: Necropsy::VERSION,
-            assumptions: %w[bounded_same_name_fallback scanned_receiver_hints]
-          )
+          PROFILE
         end
 
         def capabilities

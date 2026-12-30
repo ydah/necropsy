@@ -4,6 +4,16 @@ module Necropsy
   module Analyzers
     module Static
       class CHA < Analyzer
+        PROFILE = AnalyzerProfile.new(
+          name: :cha,
+          kind: :static,
+          soundness: :conservative,
+          description: 'Expands call targets through class hierarchy, descendants, and included/prepended modules.',
+          version: Necropsy::VERSION,
+          assumptions: %w[closed_scanned_hierarchy loaded_ancestry]
+        )
+        private_constant :PROFILE
+
         def analyze(graph, _project)
           edge_evidences = []
           derived_sites = graph.test_mixin_sites { |site| graph.cha_method_lookup(site).targets }
@@ -38,7 +48,7 @@ module Necropsy
               site_edges,
               status: status,
               rejected_targets: lookup.complete? ? lookup.rejected_targets : [],
-              unknown_scope: graph.residual_scope_for(site)
+              unknown_scope: lookup.complete? ? nil : graph.residual_scope_for(site)
             )
           end
 
@@ -54,14 +64,7 @@ module Necropsy
         end
 
         def profile
-          AnalyzerProfile.new(
-            name: :cha,
-            kind: :static,
-            soundness: :conservative,
-            description: 'Expands call targets through class hierarchy, descendants, and included/prepended modules.',
-            version: Necropsy::VERSION,
-            assumptions: %w[closed_scanned_hierarchy loaded_ancestry]
-          )
+          PROFILE
         end
 
         def capabilities

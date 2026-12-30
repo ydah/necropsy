@@ -901,7 +901,7 @@ module Necropsy
     end
 
     # Private compatibility surface used by blocker matching and legacy specs.
-    def singleton_lookup_entries(owner, seen = Set.new)
+    def singleton_lookup_entries(owner, seen = nil)
       @dispatch.send(:singleton_lookup_entries, owner, seen)
     end
 

@@ -34,6 +34,7 @@ module Necropsy
         @descendants = {}
         @dispatch_cache = {}
         @lookup_chain_cache = {}
+        @instance_tables = {}
         @singleton_lookup_chain_cache = {}
         @core_tables = {}
         @owner_ancestor_cache = {}
@@ -180,9 +181,8 @@ module Necropsy
                   else
                     []
                   end
-        targets = [primary, *lookups].flat_map(&:targets).uniq(&:graph_id).sort_by(&:graph_id)
-        chain = [primary, *lookups].flat_map(&:lookup_chain).uniq
-        incomplete_method_lookup(targets, chain, 'cha_canonical_lookup')
+        lookups.unshift(primary)
+        incomplete_method_lookup(lookups.flat_map(&:targets), lookups.flat_map(&:lookup_chain).uniq, 'cha_canonical_lookup')
       end
 
       def residual_scope_for(site)
@@ -342,6 +342,10 @@ module Necropsy
         domain = site.test ? :test : :runtime
         fallback = ambiguous_fallback_candidates(site.message, domain: domain)
         !lookup.complete? && resolved.map(&:graph_id).sort == fallback.map(&:graph_id).sort
+      end
+
+      def lookup_entries(owner, kind)
+        kind == :constant ? singleton_lookup_entries(owner) : instance_lookup_entries(owner)
       end
 
       private
@@ -1248,8 +1252,12 @@ module Necropsy
         candidates.find { |owner| class_info(owner) } || candidates.first
       end
 
+      def instance_table(owner)
+        @instance_tables[owner] ||= [owner, '#'].freeze
+      end
+
       def instance_lookup_entries(owner)
-        cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
+        cached_lookup_chain(owner).map { |candidate| instance_table(candidate) }
       end
 
       def singleton_dispatch_entries(owner, message)
@@ -1259,18 +1267,18 @@ module Necropsy
         [*entries, ['Class', '#']]
       end
 
-      def singleton_lookup_entries(owner, seen = Set.new)
-        top_level = seen.empty?
+      def singleton_lookup_entries(owner, seen = nil)
+        top_level = seen.nil? || seen.empty?
         return @singleton_lookup_chain_cache[owner] if top_level && @singleton_lookup_chain_cache.key?(owner)
-        return [] unless owner && seen.add?(owner)
+        return [] unless owner && (seen ||= Set.new).add?(owner)
 
         info = class_info(owner)
         result = if info
                    prepends = info.singleton_prepends.reverse.flat_map do |extension|
-                     method_lookup_chain(extension).map { |candidate| [candidate, '#'] }
+                     instance_lookup_entries(extension)
                    end
                    extensions = info.singleton_includes.reverse.flat_map do |extension|
-                     method_lookup_chain(extension).map { |candidate| [candidate, '#'] }
+                     instance_lookup_entries(extension)
                    end
                    [*prepends, [owner, '.'], *extensions, *singleton_lookup_entries(info.superclass, seen)]
                  elsif (parent = implicit_core_parent(owner))
@@ -1286,13 +1294,13 @@ module Necropsy
 
       def core_instance_tables(kind)
         @core_tables[kind] ||= cached_lookup_chain(kind == :class ? 'Class' : 'Module').filter_map do |owner|
-          [owner, '#'] if class_info(owner)
+          instance_table(owner) if class_info(owner)
         end
       end
 
       def receiver_candidates(site)
-        candidates = site.metadata['receiver_candidates'] || site.metadata[:receiver_candidates]
-        Array(candidates).compact.empty? ? [site.receiver_name].compact : Array(candidates).compact
+        candidates = Array(site.metadata['receiver_candidates'] || site.metadata[:receiver_candidates]).compact
+        candidates.empty? ? [site.receiver_name].compact : candidates
       end
 
       def rta_candidate?(node, site)

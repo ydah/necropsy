@@ -274,12 +274,7 @@ module Necropsy
           next
         end
 
-        entries = receiver_tables.flat_map do |table|
-          lookup_entries[table] ||= begin
-            owner, kind = table
-            kind == :constant ? singleton_lookup_entries(owner) : cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
-          end
-        end
+        entries = receiver_tables.flat_map { |table| lookup_entries[table] ||= @dispatch.lookup_entries(*table) }
         entries.uniq.each { |entry| tables[entry] << blocker }
       end
       [fallback, tables] unless tables.empty?
@@ -549,11 +544,7 @@ module Necropsy
                  [[node.owner, node.kind == :instance_method ? :instance : receiver_kind]]
                end
       tables.any? do |owner, kind|
-        entries = if kind == :constant
-                    singleton_lookup_entries(owner)
-                  else
-                    cached_lookup_chain(owner).map { |candidate| [candidate, '#'] }
-                  end
+        entries = @dispatch.lookup_entries(owner, kind)
         index = entries.index([node.owner, node.kind == :singleton_method ? '.' : '#'])
         next false unless index
 

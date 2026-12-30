@@ -52,6 +52,30 @@ RSpec.describe Necropsy::DefinitionIndex do
     expect(index.definitions_for('Sample#run')).to be_frozen.and eq([first, second])
   end
 
+  it 'resolves frozen logical and physical matches after adding a second definition' do
+    older = physical_definition('def:v1:older', file: 'lib/older.rb', line: 2)
+    newer = physical_definition('def:v1:newer', file: 'lib/newer.rb', line: 1)
+    index = described_class.new([older])
+
+    initial = index.resolve('Sample#run')
+    index.add(newer)
+
+    expect(initial).to be_frozen.and eq([older])
+    expect(index.resolve('Sample#run')).to be_frozen.and eq([newer, older])
+    expect(index.resolve(older.graph_id)).to be_frozen.and eq([older])
+    expect(index.resolve('Missing#run')).to be_frozen.and be_empty
+  end
+
+  it 'orders ambiguous definitions by their current source locations' do
+    first = physical_definition('def:v1:first', file: String.new('lib/first.rb'), line: 1)
+    second = physical_definition('def:v1:second', file: 'lib/second.rb', line: 2)
+    index = described_class.new([first, second])
+
+    expect(index.definitions_for('Sample#run')).to eq([first, second])
+    first.file.replace('lib/third.rb')
+    expect(index.definitions_for('Sample#run')).to eq([second, first])
+  end
+
   it 'enumerates definitions deterministically regardless of insertion order' do
     first = physical_definition('def:v1:first', file: 'lib/first.rb', line: 1)
     second = physical_definition('def:v1:second', file: 'lib/second.rb', line: 2)
