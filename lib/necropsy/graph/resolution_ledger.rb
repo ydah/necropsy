@@ -7,7 +7,7 @@ module Necropsy
     class ResolutionLedger
       include ResolutionStore
 
-      public :unique_call_site
+      public :unique_call_site, :register_result_resolutions, :refresh_resolution_derived_state
 
       alias stored_resolution_records resolution_records
       alias stored_resolution_status_counts resolution_status_counts
@@ -39,30 +39,6 @@ module Necropsy
         copy
       end
 
-      def resolution_records(call_site_id = nil)
-        stored_resolution_records(call_site_id)
-      end
-
-      def resolution_status_counts
-        stored_resolution_status_counts
-      end
-
-      def call_sites_resolving_definition(definition_id)
-        stored_call_sites_resolving_definition(definition_id)
-      end
-
-      def resolution_conflicts
-        stored_resolution_conflicts
-      end
-
-      def resolution_issues
-        stored_resolution_issues
-      end
-
-      def register_result_resolutions(result, refresh: true)
-        stored_register_result_resolutions(result, refresh: refresh)
-      end
-
       def register_call_site(site)
         call_site_id = site.call_site_id
         if (existing = @call_sites_by_id[call_site_id])
@@ -74,10 +50,6 @@ module Necropsy
         call_sites << site
         @call_sites_by_id[call_site_id] = [site]
         true
-      end
-
-      def refresh_resolution_derived_state
-        stored_refresh_resolution_derived_state
       end
 
       private

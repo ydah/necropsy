@@ -106,7 +106,25 @@ Compare `candidate_selection`, `reference_barrier`
 and `scoring` to see where the time goes. Scoring runs once after reference
 checks. The total excludes report rendering.
 
-Check for new actionable candidates in CI:
+### Export the call graph
+
+For a single JSON document, use `--include-graph`. For a large graph, use
+NDJSON to process one record at a time. Both commands validate the graph
+before producing output.
+
+```bash
+mkdir -p tmp
+bundle exec necropsy analyze --self-check --format json --include-graph > tmp/report.json
+bundle exec necropsy analyze --self-check --format ndjson > tmp/graph.ndjson
+```
+
+Each NDJSON line has a `record` type and a `data` object. The stream starts
+with `report`, includes graph records such as `node`, `call_site`, `edge`
+and `evidence`, and ends with `graph_metadata`. When present, the last
+record lists all `evidence_collisions` and `resolution_conflicts`. Check the
+exit status before using a saved report.
+
+### Check for new actionable candidates in CI
 
 ```bash
 bundle exec necropsy check --root .

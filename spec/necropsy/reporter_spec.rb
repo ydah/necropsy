@@ -243,6 +243,27 @@ RSpec.describe Necropsy::Reporter do
         expect(records.select { |item| item['record'] == 'edge_relation' }.map { |item| item['data'] }).to eq(expected.fetch('edge_relations'))
       end
 
+      it 'exports full collision and resolution diagnostics after new evidence arrives' do
+        site = call_site(caller_id: 'C#run', message: 'call', call_site_id: 'site')
+        graph = graph_with(nodes: [node('C#run'), node('C#call')], call_sites: [site])
+        graph.add_edge('C#run', 'C#call', evidence)
+        output = described_class.new(report_with_findings([], graph: graph))
+        first = Necropsy::Resolution.new(call_site_id: 'site', target_definition_ids: [], status: :complete)
+        graph.apply_result(analyzer_result(resolutions: [Necropsy::ResolutionRecord.new(resolution: first, producer: 'a')]))
+        expect(graph.resolution_conflicts).to be_empty
+
+        second = first.with(target_definition_ids: ['C#call'])
+        graph.apply_result(analyzer_result(resolutions: [Necropsy::ResolutionRecord.new(resolution: second, producer: 'b')]))
+        6.times do |index|
+          %w[first second].each do |details|
+            graph.add_edge('C#run', 'C#call', evidence(details: details).with(evidence_id: "id#{index}"))
+          end
+        end
+        metadata = JSON.parse(output.each_ndjson.to_a.last).fetch('data')
+        expect(metadata.fetch('resolution_conflicts')).to eq(graph.resolution_conflicts).and have_attributes(size: 1)
+        expect(metadata.fetch('evidence_collisions')).to eq(graph.evidence_collisions).and have_attributes(size: 6)
+      end
+
       it 'emits independently parseable records without nesting the graph in the report' do
         records = described_class.new(report).each_ndjson.map { |line| JSON.parse(line) }
 

@@ -29,7 +29,11 @@ module Necropsy
     end
 
     def resolution_conflicts
-      compute_resolution_conflicts
+      return EMPTY_RESOLUTION_RECORDS if @conflict_free
+
+      conflicts = compute_resolution_conflicts
+      @conflict_free = conflicts.empty?
+      conflicts
     end
 
     def resolution_issues
@@ -55,6 +59,7 @@ module Necropsy
     def store_resolution_record(record)
       record = ResolutionRecord.from_h(record) unless record.is_a?(ResolutionRecord)
       @resolution_records_by_key[resolution_record_key(record)] = record
+      @conflict_free = false
       @sorted_resolution_records = nil
       @resolution_records_by_call_site = nil
       @resolution_call_site_ids_by_definition = nil

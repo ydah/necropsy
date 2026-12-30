@@ -25,19 +25,28 @@ module Necropsy
         graph.resolution_records.each { |resolution| yield record('resolution', resolution.to_h) }
         graph.blockers.each { |blocker| yield record('blocker', blocker.to_h) }
         graph.source_errors.each { |error| yield record('source_error', error.to_h) }
-        yield record('graph_metadata', {
-                       'edge_projection' => 'conservative',
-                       'instantiated_classes' => graph.instantiated_classes.to_a.sort,
-                       'file_statuses' => graph.file_statuses.transform_values(&:to_s),
-                       'source_domains' => graph.source_domains.transform_values(&:to_s),
-                       'scope_diagnostics' => graph.scope_diagnostics,
-                       'observation' => graph.observation
-                     })
+        yield record('graph_metadata', graph_metadata(graph))
       end
 
       private
 
       attr_reader :report
+
+      def graph_metadata(graph)
+        metadata = {
+          'edge_projection' => 'conservative',
+          'instantiated_classes' => graph.instantiated_classes.to_a.sort,
+          'file_statuses' => graph.file_statuses.transform_values(&:to_s),
+          'source_domains' => graph.source_domains.transform_values(&:to_s),
+          'scope_diagnostics' => graph.scope_diagnostics,
+          'observation' => graph.observation
+        }
+        collisions = graph.evidence_collisions
+        conflicts = graph.resolution_conflicts
+        metadata['evidence_collisions'] = collisions unless collisions.empty?
+        metadata['resolution_conflicts'] = conflicts unless conflicts.empty?
+        metadata
+      end
 
       def record(record_type, data)
         JSON.generate('schema' => 'necropsy.graph.ndjson.v1', 'record' => record_type, 'data' => data)
