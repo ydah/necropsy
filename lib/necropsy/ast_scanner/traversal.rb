@@ -333,6 +333,7 @@ module Necropsy
         signature['conversion_return'] = possible
       elsif (returned = returned_arguments(result))
         signature['returned_arguments'] = returned
+        signature['returns_non_symbol_keywords'] = true if returned.is_a?(Hash) && result.summary.dig('entries', 'string').any?
       elsif definition.kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
         last = body.body.last
         last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)

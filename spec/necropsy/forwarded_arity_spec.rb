@@ -240,4 +240,34 @@ RSpec.describe 'arity-dependent conversion calls' do
     RUBY
     expect(callback(report)&.actionable?).to be(true)
   end
+
+  ['**{"x" => true}', '**string_keys', '**other', '**{**other}', '**mixed'].product(
+    %w[run relay split pass]
+  ).each do |keywords, name|
+    it "counts the hash passed with #{keywords} through #{name}" do
+      report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new, {x: true})')
+        def items = [Other.new]
+        def string_keys = { "x" => true }
+        def mixed = { "x" => true, y: true }
+        def run(item, cb, options) = [1].map(&cb)
+        def relay(...) = run(...)
+        def split(*args, **opts) = run(*args, **opts)
+        def pass(*args) = run(*args)
+        def start(cb, other) = #{name}(*items, cb, #{keywords})
+      RUBY
+      expect(callback(report)&.actionable?).not_to be(true)
+    end
+  end
+
+  ['**{}', '**empty', '**nil'].each do |keywords|
+    it "does not pack an empty hash from #{keywords} beside a returned array" do
+      report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new) rescue nil')
+        def items = [Other.new]
+        def empty = {}
+        def run(item, cb, options) = [1].map(&cb)
+        def start(cb) = run(*items, cb, #{keywords})
+      RUBY
+      expect(callback(report)&.actionable?).to be(true)
+    end
+  end
 end

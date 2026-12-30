@@ -159,8 +159,15 @@ module Necropsy
           targets = conversion_targets(graph, source)
           return [] if targets.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
 
-          results = targets.map { |target| graph.method_signatures.dig(target.graph_id, 'returned_arguments') }.uniq
-          results.first if results.one?
+          results = targets.map do |target|
+            signature = graph.method_signatures[target.graph_id]
+            [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
+          end.uniq
+          return unless results.one?
+
+          values, non_symbol = results.first
+          yield if non_symbol && block_given?
+          values
         end
 
         def expand_result_splats(graph, site)
@@ -210,6 +217,11 @@ module Necropsy
           if !metadata.equal?(site.metadata) && (site.metadata['possible_arguments'] || unknown_keywords)
             yield site.with(metadata: site.metadata.merge('possible_arguments' => true))
           end
+          if (metadata['uncertain_keyword_splat'] || unknown_keywords) && !metadata['non_symbol_keywords'] &&
+             metadata.dig('arguments', 'keywords').empty?
+            metadata = metadata.merge('possible_arguments' => true)
+            yield site.with(metadata: metadata.merge('non_symbol_keywords' => true))
+          end
           unless unknown_rest || unknown_keywords
             yield metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
             return
@@ -232,7 +244,7 @@ module Necropsy
             elsif source['incoming_except']
               fallbacks |= values.keys - source.fetch('incoming_except')
             else
-              result = returned_arguments(graph, site, source.fetch('from_result'))
+              result = returned_arguments(graph, site, source.fetch('from_result')) { metadata = metadata.merge('non_symbol_keywords' => true) }
               unless result.is_a?(Hash)
                 yield
                 next
@@ -261,7 +273,7 @@ module Necropsy
 
           context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources',
                                          'uncertain_keyword_writes', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
-                                         'unexpanded_positional_arguments')
+                                         'unexpanded_positional_arguments', 'non_symbol_keywords', 'uncertain_keyword_splat')
           variants.each do |arguments|
             each_returned_call(graph, site.with(metadata: context.merge(arguments)), &)
           end

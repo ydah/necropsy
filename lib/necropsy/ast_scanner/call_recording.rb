@@ -242,7 +242,7 @@ module Necropsy
       metadata = site.metadata.slice(
         'arguments', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
         'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources', 'uncertain_keyword_writes',
-        'unexpanded_positional_arguments', 'conversion_arguments', 'possible_arguments'
+        'unexpanded_positional_arguments', 'conversion_arguments', 'possible_arguments', 'non_symbol_keywords', 'uncertain_keyword_splat'
       ).merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true

@@ -42,7 +42,7 @@ module Necropsy
           signature = @graph.method_signatures[target]
           counts = @counts.fetch(site.caller_id)
           excluded = site.metadata['forwarded_keywords_except']
-          packed = excluded && self.class.pack_keywords?(signature) && site.metadata.dig('arguments', 'keywords').empty?
+          packed = excluded && self.class.pack_keywords?(signature) && keyword_names(site).empty?
           0.upto(packed ? 1 : 0) do |extra|
             call = extra.zero? ? site : with_keyword_hash(site)
             each_match(call, counts, required, target) do |projection, count, origins|
@@ -57,6 +57,11 @@ module Necropsy
         end
 
         private
+
+        def keyword_names(site)
+          names = site.metadata.dig('arguments', 'keywords')
+          site.metadata['non_symbol_keywords'] ? names + [:non_symbol] : names
+        end
 
         def with_keyword_hash(site)
           arguments = site.metadata.fetch('arguments')
@@ -127,7 +132,7 @@ module Necropsy
               else
                 signature = @graph.method_signatures[id]
                 count = self.class.positional_count(site, signature)
-                keys = self.class.pack_keywords?(signature) ? [] : site.metadata.dig('arguments', 'keywords')
+                keys = self.class.pack_keywords?(signature) ? [] : keyword_names(site)
                 (inputs[[id, count, keys]] ||= []) << site
                 (inputs[[id, nil]] ||= []) << site unless site.metadata.dig('arguments', 'complete')
               end
@@ -182,7 +187,7 @@ module Necropsy
             expanded += rest['writes'] ? ForwardedRest.new(rest, size).size_delta : (size - 1) * rest.fetch('indices').size
           end
           expanded = nil if rest && !count
-          explicit = site.metadata.dig('arguments', 'keywords')
+          explicit = keyword_names(site)
           forwarded = excluded ? keys && (keys - excluded) : []
           if self.class.pack_keywords?(signature)
             if explicit.empty? && expanded

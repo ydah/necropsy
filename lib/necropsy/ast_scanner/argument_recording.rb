@@ -385,17 +385,28 @@ module Necropsy
             record_forwarded_keywords(metadata, context, fact, keywords, excluded)
           elsif fact&.origin == 'container_write' && (entries = context.flow_result&.literal_containers&.[](fact)).is_a?(Hash)
             entries.each do |(kind, name), value|
-              record_keyword_value(metadata, context, keywords, name, value) if kind == 'symbol'
+              if kind == 'symbol'
+                record_keyword_value(metadata, context, keywords, name, value)
+              else
+                metadata['non_symbol_keywords'] = true
+              end
             end
             add_keyword_names(metadata, keywords.keys)
             metadata['possible_arguments'] = true
           elsif (key = @collection_flow.record_splat_result(metadata, "keys:#{pair.location.start_offset}", pair.value, fact))
             (metadata['keyword_sources'] ||= []) << { 'from_result' => key }
-          elsif metadata['keyword_sources']
-            metadata['possible_arguments'] = true
+          elsif fact&.kind != :nil
+            metadata['uncertain_keyword_splat'] = true
+            metadata['possible_arguments'] = true if metadata['keyword_sources']
           end
+          next
         end
-        next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+        next unless pair.is_a?(Prism::AssocNode)
+
+        unless pair.key.is_a?(Prism::SymbolNode)
+          metadata['non_symbol_keywords'] = true
+          next
+        end
 
         record_keyword_value(metadata, context, keywords, pair.key.unescaped, pair.value)
       end
