@@ -210,4 +210,82 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     RUBY
     expect(statuses(report)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
   end
+
+  [
+    'receiver.method(:run).call(Callback.new)',
+    'receiver.public_method(:run)[Callback.new]',
+    'Consumer.instance_method(:run).bind(receiver).call(Callback.new)',
+    'Consumer.instance_method(:run).bind_call(receiver, Callback.new)'
+  ].each do |invocation|
+    it "finds the effective converter in #{invocation}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def run(value) = [1].map(&value)
+        end
+        receiver = Consumer.new
+        #{invocation}
+      RUBY
+    end
+  end
+
+  it 'distinguishes getting a Method from invoking one with a default operand' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def run(value = Callback.new) = [1].map(&value)
+      end
+      Consumer.new.method(:run)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+  end
+
+  it 'propagates a conversion through chained aliases of the original definition' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(value) = [1].map(&value)
+        alias first run
+        alias_method :second, :first
+        def run(value) = :replacement
+      end
+      Consumer.new.second(Callback.new)
+      Consumer.new.run(Other.new)
+    RUBY
+  end
+
+  it 'follows implicit argument forwarding through super' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Parent
+        def run(value) = [1].map(&value)
+      end
+      class Consumer < Parent
+        def run(value) = super
+      end
+      Consumer.new.run(Callback.new)
+    RUBY
+  end
+
+  it 'keeps an earlier converter when a replacement is conditional' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(value) = [1].map(&value)
+        if ARGV.any?
+          def run(value) = :replacement
+        end
+      end
+      Consumer.new.run(Callback.new)
+    RUBY
+  end
+
+  it 'keeps the implementation captured by a Method before redefinition' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(value) = [1].map(&value)
+      end
+      saved = Consumer.new.method(:run)
+      class Consumer
+        def run(value) = :replacement
+      end
+      saved.call(Callback.new)
+      Consumer.new.run(Other.new)
+    RUBY
+  end
 end

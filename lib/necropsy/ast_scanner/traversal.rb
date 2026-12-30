@@ -293,6 +293,7 @@ module Necropsy
         @definition_macro_overrides[[context.relative_file, owner, node.name]] = { groups: [], direct: direct }
       end
       signature = method_signature(node.parameters)
+      signature['conditional_definition'] = true unless context.static_ancestry && context.current_caller_id == context.root_id
       if node.name == :to_ary && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
         signature['conversion_result'] = 'array' if expression.is_a?(Prism::ArrayNode)

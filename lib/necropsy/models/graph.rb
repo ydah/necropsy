@@ -354,8 +354,15 @@ module Necropsy
     def direct_lookup?
       unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true || metadata['core_container'] == true ||
         metadata['relative_lifecycle_receiver'] == true || metadata['value_factory'] == true ||
-        !metadata['physical_target_definition_id'].nil? ||
+        !metadata['physical_target_definition_id'].nil? || bound_method_invocation? ||
         (case_comparison? && receiver_kind != :self)
+    end
+
+    def bound_method_invocation?
+      return false unless %w[call [] ===].include?(message)
+
+      fact = metadata['receiver_value_fact']
+      fact.is_a?(Hash) && fact['kind'] == 'callable_set' && fact['exact'] && %w[method public_method].include?(fact.dig('summary', 'reflection_kind'))
     end
 
     def public_only_reference?

@@ -69,17 +69,72 @@ module Necropsy
         end
 
         def forwarded_block_conversions(graph)
-          names = graph.method_signatures.filter_map do |id, signature|
-            graph.nodes.exact(id)&.name if signature['block_conversions']
+          pending = []
+          graph.method_signatures.each do |id, signature|
+            signature['block_conversions']&.each { |slot| pending << [id, slot] }
           end
-          names.uniq.flat_map do |name|
-            graph.call_sites_for_message(name).flat_map do |site|
-              next [] unless site.metadata['arguments']
+          return [] if pending.empty?
 
-              slots = rta_candidates(graph, site).flat_map { |node| graph.method_signatures.dig(node.graph_id, 'block_conversions') || [] }
-              operands = slots.filter_map { |slot| block_operand(site, slot) }
-              operands.uniq.flat_map.with_index { |(receiver, fact), index| block_conversion(graph, site, receiver, fact, index) }
+          callers = conversion_callers(graph)
+          seen = Set.new
+          inputs = {}
+          pending.each do |request|
+            next unless seen.add?(request)
+
+            id, slot = request
+            target = graph.nodes.exact(id)
+            next unless target
+
+            callers[target.name].fetch(id, []).each do |site|
+              if site.metadata['alias_method'] || site.metadata['zsuper']
+                pending << [site.caller_id, slot]
+              elsif (operand = block_operand(site, slot))
+                (inputs[site.call_site_id] ||= [site, []]).last << operand
+              end
             end
+          end
+          inputs.values.flat_map do |site, operands|
+            operands.uniq.flat_map.with_index { |(receiver, fact), index| block_conversion(graph, site, receiver, fact, index) }
+          end
+        end
+
+        def conversion_callers(graph)
+          reflected = {}
+          %w[call [] === bind_call].each do |message|
+            graph.call_sites_for_message(message).each do |site|
+              fact = site.metadata['receiver_value_fact']
+              next unless fact&.dig('summary', 'reflection_kind')
+
+              fact.fetch('values').each { |name| (reflected[name] ||= []) << site }
+            end
+          end
+
+          Hash.new do |cache, name|
+            callers = {}
+            (graph.call_sites_for_message(name) + reflected.fetch(name, [])).each do |site|
+              next if site.metadata['symbol_reference']
+              next unless site.metadata['arguments'] || site.metadata['alias_method']
+
+              conversion_targets(graph, site).each { |target| (callers[target.graph_id] ||= []) << site }
+            end
+            cache[name] = callers
+          end
+        end
+
+        def conversion_targets(graph, site)
+          targets = rta_candidates(graph, site)
+          return targets unless targets.size > 1 && graph.nodes.exact(site.caller_id)&.file_root?
+          return targets if site.metadata['receiver_value_fact']&.dig('kind') == 'callable_set'
+
+          targets.group_by(&:symbol_id).values.flat_map do |definitions|
+            ordered = definitions.all? do |definition|
+              definition.defined_via == :def && definition.file == site.file && definition.end_line < site.line &&
+                !graph.method_signatures.dig(definition.graph_id, 'conditional_definition')
+            end
+            next definitions unless ordered
+
+            latest = definitions.map(&:line).max
+            definitions.select { |definition| definition.line == latest }
           end
         end
 
@@ -91,10 +146,11 @@ module Necropsy
             supplied = arguments.fetch('keywords').include?(position)
             fact = site.metadata.dig('keyword_value_facts', position)
           else
-            count = arguments.fetch('positional_count')
+            bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
+            count = arguments.fetch('positional_count') - bound_receiver
             position += count if position.negative?
             supplied = position >= 0 && position < count - slot.fetch('trailing', 0)
-            index = site.metadata['dynamic_dispatch'] ? position + 1 : position
+            index = position + bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
             receiver = [:argument, index]
             fact = site.metadata.dig('argument_value_facts', index) if supplied
           end
