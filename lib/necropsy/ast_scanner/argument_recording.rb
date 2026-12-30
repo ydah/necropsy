@@ -466,7 +466,9 @@ module Necropsy
     end
 
     def bound_parameter_slot(parameter, position, context)
+      position, array_path = position if position.is_a?(Array)
       slot = { 'position' => position }
+      slot['array_path'] = array_path if array_path
       while parameter.respond_to?(:value)
         trailing = context.method_parameters.posts.size
         slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
@@ -480,7 +482,7 @@ module Necropsy
           break
         end
 
-        earlier, position = parameter_binding(context.method_parameters, default.summary.fetch('local').to_sym)
+        earlier, position = parameter_binding(context.method_parameters, default.summary.fetch('local').to_sym, before_destructuring: true)
         break unless earlier && earlier.location.start_offset < parameter.location.start_offset
 
         (slot['default_positions'] ||= []) << position
@@ -507,9 +509,11 @@ module Necropsy
       parameter_binding(parameters, name)
     end
 
-    def parameter_binding(parameters, name)
+    def parameter_binding(parameters, name, before_destructuring: false)
       indices = (@parameter_bindings ||= {}.compare_by_identity)
-      (indices[parameters] ||= index_parameter_bindings(parameters))[name]
+      bindings = indices[parameters] ||= index_parameter_bindings(parameters)
+      bindings = @default_bindings.fetch(parameters, bindings) if before_destructuring && @default_bindings
+      bindings[name]
     end
 
     def index_parameter_bindings(parameters)
@@ -521,17 +525,47 @@ module Necropsy
       end
 
       bindings = {}
+      destructured = nil
       parameters.requireds.each_with_index do |parameter, index|
-        bindings[parameter.name] ||= [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode)
+        if parameter.is_a?(Prism::MultiTargetNode)
+          (destructured ||= []) << [parameter, index]
+        else
+          bindings[parameter.name] ||= [parameter, index]
+        end
       end
       parameters.optionals.each_with_index do |parameter, index|
         bindings[parameter.name] ||= [parameter, parameters.requireds.size + index]
       end
       parameters.posts.each_with_index do |parameter, index|
-        bindings[parameter.name] ||= [parameter, index - parameters.posts.size] if parameter.is_a?(Prism::RequiredParameterNode)
+        position = index - parameters.posts.size
+        if parameter.is_a?(Prism::MultiTargetNode)
+          (destructured ||= []) << [parameter, position]
+        else
+          bindings[parameter.name] ||= [parameter, position]
+        end
       end
       parameters.keywords.each { |parameter| bindings[parameter.name] ||= [parameter, parameter.name.to_s] }
+      if destructured
+        # Defaults read the ordinary binding before the pattern assigns any locals.
+        (@default_bindings ||= {}.compare_by_identity)[parameters] = bindings.dup
+        destructured.each { |parameter, position| index_destructured_parameter(bindings, parameter, position, []) }
+      end
       bindings
+    end
+
+    def index_destructured_parameter(bindings, parameter, position, path)
+      if parameter.is_a?(Prism::RequiredParameterNode)
+        bindings[parameter.name] = [parameter, [position, path]]
+      elsif parameter.is_a?(Prism::MultiTargetNode) && path.size < FlowInterpreter::MAX_ATOMS
+        parameter.lefts.each_with_index { |part, index| index_destructured_parameter(bindings, part, position, path + [index]) }
+        rest = parameter.rest
+        bindings.delete(rest.expression.name) if rest.is_a?(Prism::SplatNode) && rest.expression
+        parameter.rights.each_with_index do |part, index|
+          from_end = index - parameter.rights.size
+          minimum = parameter.lefts.size + index
+          index_destructured_parameter(bindings, part, position, path + [[from_end, minimum]])
+        end
+      end
     end
   end
 end

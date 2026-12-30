@@ -143,7 +143,7 @@ module Necropsy
         def implicit_sites(site, graph: nil)
           return [] if site.metadata['symbol_reference'] && site.metadata['original_message'] == 'respond_to?'
           return enumerator_calls(graph, site) if site.metadata['enumerator_methods']
-          return kernel_collection_calls(graph, site) if graph && %w[Array Hash].include?(site.message)
+          return kernel_conversion_calls(graph, site) if graph && KERNEL_CONVERSIONS.key?(site.message)
 
           if graph && site.metadata['implicit_from'] && RubyProtocols::CONVERSION_TYPES.key?(site.message)
             hooks = conversion_hooks(graph, site)

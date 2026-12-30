@@ -1,0 +1,105 @@
+# frozen_string_literal: true
+
+RSpec.describe 'implicit string and symbol interpolation' do
+  def analyze(source)
+    with_project(files: { 'bin/run.rb' => source }, config: { cache: { enabled: false } }) do |root|
+      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+    end
+  end
+
+  def runtime_methods(report)
+    report.graph.method_nodes.select { |node| report.reachability.runtime_paths.key?(node.graph_id) }.map(&:symbol_id)
+  end
+
+  it 'calls private to_s on the instance and class receivers' do
+    report = analyze(<<~'SOURCE')
+      class Label
+        private def to_s = 'instance'
+        private def to_str = 'other conversion'
+
+        class << self
+          private def to_s = 'class'
+        end
+      end
+
+      logging = "log #{Label.new}"
+      event = :"on_#{Label}"
+      [logging, event]
+    SOURCE
+
+    expect(runtime_methods(report)).to contain_exactly('Label#to_s', 'Label.to_s')
+    expect(report.graph.call_sites).to include(
+      have_attributes(
+        message: 'to_s',
+        receiver_name: 'Label',
+        metadata: include('implicit_from' => 'interpolation', 'implicit_private_dispatch' => true)
+      )
+    )
+  end
+
+  it 'uses the last value of each interpolation and visits nested interpolation' do
+    report = analyze(<<~'SOURCE')
+      class Ignored
+        def to_s = 'ignored'
+      end
+
+      class Label
+        def to_s = 'label'
+      end
+
+      class Nested
+        def to_s = 'nested'
+      end
+
+      "log #{Ignored.new; value = Label.new; 'assigned'} #{"nested #{Nested.new}"} #{(value)}"
+    SOURCE
+
+    expect(runtime_methods(report)).to contain_exactly('Label#to_s', 'Nested#to_s')
+  end
+
+  it 'uses known branch alternatives and skips native String objects' do
+    report = analyze(<<~'SOURCE')
+      class Label
+        def to_s = 'label'
+      end
+
+      class NativeString < String
+        def to_s = 'unused'
+      end
+
+      class Unrelated
+        def to_s = 'unused'
+      end
+
+      value = ARGV.empty? ? Label.new : unknown_value
+      "log #{value} #{NativeString.new('native')}"
+    SOURCE
+
+    expect(runtime_methods(report)).to contain_exactly('Label#to_s')
+  end
+
+  it 'keeps cold callers and skipped interpolations unreachable' do
+    report = analyze(<<~'SOURCE')
+      class Cold
+        def to_s = 'cold'
+      end
+
+      class Skipped
+        def to_s = 'skipped'
+      end
+
+      class Entry
+        def self.cold = "#{Cold.new}"
+        def self.active
+          receiver = nil
+          receiver&.call("#{Skipped.new}")
+          "#{return Skipped.new} #{Skipped.new}"
+        end
+      end
+
+      Entry.active
+    SOURCE
+
+    expect(runtime_methods(report)).to contain_exactly('Entry.active')
+  end
+end

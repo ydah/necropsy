@@ -7,7 +7,8 @@ module Necropsy
     module Static
       module ProtocolSites
         PROTOCOL_ARITIES = {
-          'to_s' => 0, 'to_proc' => 0, 'to_ary' => 0, 'to_a' => 0, 'to_hash' => 0, '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2
+          'to_s' => 0, 'to_str' => 0, 'to_proc' => 0, 'to_ary' => 0, 'to_a' => 0, 'to_hash' => 0,
+          '==' => 1, '<=>' => 1, 'respond_to_missing?' => 2
         }.freeze
 
         private

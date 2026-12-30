@@ -107,6 +107,8 @@ module Necropsy
       value = case node
               when Prism::ProgramNode, Prism::EmbeddedStatementsNode
                 evaluate(node.statements)
+              when Prism::EmbeddedVariableNode
+                evaluate(node.variable)
               when Prism::StatementsNode
                 evaluate_statements(node)
               when Prism::ClassNode, Prism::ModuleNode, Prism::DefNode, Prism::SingletonClassNode
@@ -464,6 +466,11 @@ module Necropsy
     def evaluate_interpolated(node)
       parts = node.parts.map do |part|
         fact = evaluate(part)
+        if transfer?(fact)
+          @value_facts[part] = ValueFact.unknown(:interpolation_control_transfer)
+          return fact
+        end
+
         fact.values if fact.exact && %i[string_set symbol_set].include?(fact.kind)
       end
       return ValueFact.unknown(:dynamic_interpolation) if parts.any?(&:nil?)

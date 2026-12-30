@@ -90,6 +90,8 @@ module Necropsy
         kind = context.singleton_scope ? :constant : :instance
         record_method_change(node, context, :undef_method, node.names, Array(context.owner), kind)
         visit_children(node, context)
+      when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
+        visit_interpolation(node, context)
       when Prism::SplatNode
         record_syntax_call(node.expression, context, 'to_a', 'splat')
         visit_children(node, context)
@@ -145,6 +147,21 @@ module Necropsy
       context
     end
 
+    def visit_interpolation(node, context)
+      node.parts.each do |part|
+        visit(part, context)
+        fact = context.flow_result&.fact_for(part)
+        break if fact&.origin == 'interpolation_control_transfer'
+
+        operand = case part
+                  when Prism::EmbeddedStatementsNode then part.statements&.body&.last
+                  when Prism::EmbeddedVariableNode then part.variable
+                  end
+        operand = operand.body&.body&.last while operand.is_a?(Prism::ParenthesesNode)
+        record_syntax_call(operand, context, 'to_s', 'interpolation', fact)
+      end
+    end
+
     def record_syntax_call(operand, context, message, operation, fact = context.flow_result&.fact_for(operand))
       return if !operand || operand.is_a?(Prism::SplatNode)
 
@@ -174,7 +191,9 @@ module Necropsy
         end
       end
 
-      if kind == :instance && (type = RubyProtocols::CONVERSION_TYPES[message])
+      type = operation == 'interpolation' ? 'String' : RubyProtocols::CONVERSION_TYPES[message]
+      instance = kind == :instance || (operation == 'interpolation' && kind == :self && context.current_kind == :instance_method)
+      if instance && type
         owners.reject! { |owner| native_container?(owner, type) }
         return if owners.empty?
       end
@@ -345,6 +364,10 @@ module Necropsy
       )
       signature = method_signatures.fetch(definition.graph_id)
       result = method_context.flow_result.return_fact
+      if definition.name == 'to_str' && result.exact
+        signature['conversion_result'] = 'nil' if result.kind == :nil
+        signature['conversion_result'] = 'non_nil' if %w[literal literal_array literal_hash interpolation].include?(result.origin) && !result.nilable
+      end
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
       elsif (possible = @collection_flow.possible_receivers(result))

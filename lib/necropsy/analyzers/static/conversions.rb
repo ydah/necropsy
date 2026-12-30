@@ -6,15 +6,17 @@ module Necropsy
   module Analyzers
     module Static
       module Conversions
+        KERNEL_CONVERSIONS = { 'Array' => 'to_ary', 'Hash' => 'to_hash', 'String' => 'to_str' }.freeze
+
         private
 
-        def kernel_collection_calls(graph, site)
+        def kernel_conversion_calls(graph, site)
           arguments = site.metadata['arguments']
           return [] unless arguments && arguments['positional_count'] == 1 && arguments['keywords'].empty?
 
           index = site.metadata['dynamic_dispatch'] ? 1 : 0
           fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index))
-          return [] unless fact && native_kernel_collection?(graph, site)
+          return [] unless fact && native_kernel_conversion?(graph, site)
 
           receivers = ValueFact.receiver_choices(fact).flat_map do |choice|
             kind, _, metadata = receiver_from_fact(choice)
@@ -22,10 +24,10 @@ module Necropsy
               choice.merge('values' => [owner]) unless kind == :instance && native_type?(graph, owner, site.message)
             end
           end
-          receivers.flat_map.with_index { |receiver, position| kernel_collection_argument(graph, site, receiver, position) }
+          receivers.flat_map.with_index { |receiver, position| kernel_conversion_argument(graph, site, receiver, position) }
         end
 
-        def native_kernel_collection?(graph, site)
+        def native_kernel_conversion?(graph, site)
           case site.receiver_kind
           when :constant
             return false unless site.receiver_name == 'Kernel'
@@ -45,28 +47,38 @@ module Necropsy
           lookup.targets.none? { |target| target.name == site.message } && lookup.rejected_targets.empty?
         end
 
-        def kernel_collection_argument(graph, site, fact, index)
-          message = site.message == 'Array' ? 'to_ary' : 'to_hash'
+        def kernel_conversion_argument(graph, site, fact, index)
+          message = KERNEL_CONVERSIONS.fetch(site.message)
           conversion = derived_protocol_site(site, message, [:argument, 0], index: index, receiver_fact: fact)
           lookup = graph.method_lookup(conversion)
           return [] if lookup.reason == 'constructor_result_unproven'
 
           targets = site.test ? lookup.targets : lookup.targets.reject(&:test)
+          string = message == 'to_str'
           calls = conversion_hooks(graph, conversion)
-          custom = calls.any?
-          conversion.metadata['possible_conversion'] = true if custom
+          uncertain = calls.any?
+          if string
+            uncertain ||= targets.any? { |target| !lookup.complete? || graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+          end
+          conversion.metadata['possible_conversion'] = true if uncertain
           calls << conversion if targets.any?
-          return calls if message == 'to_hash' || lookup.rejected_targets.any? { |target| target.reason == 'arity_mismatch' }
+          return calls if message == 'to_hash'
+
+          arity_mismatch = lookup.rejected_targets.any? do |target|
+            target.reason == 'arity_mismatch' && (!string || !graph.method_signatures.dig(target.definition_id, 'conditional_definition'))
+          end
+          return calls if arity_mismatch && (!string || !uncertain)
 
           results = targets.map { |target| graph.method_signatures.dig(target.graph_id, 'conversion_result') }.uniq
-          return calls if !custom && results == ['array']
+          return calls if !uncertain && results == [string ? 'non_nil' : 'array']
 
-          fallback = derived_protocol_site(site, 'to_a', [:argument, 0], index: index, receiver_fact: fact)
-          callbacks = [fallback, *implicit_sites(fallback, graph: graph)].select do |callback|
+          fallback = derived_protocol_site(site, string ? 'to_s' : 'to_a', [:argument, 0], index: index, receiver_fact: fact)
+          hooks = string ? conversion_hooks(graph, fallback) : implicit_sites(fallback, graph: graph)
+          callbacks = [fallback, *hooks].select do |callback|
             result = graph.method_lookup(callback)
             result.reason == 'core_protocol' || result.targets.any? { |target| callback.test || !target.test }
           end
-          callbacks.each { |call| call.metadata['possible_conversion'] = true } if custom || (!results.empty? && results != ['nil'])
+          callbacks.each { |call| call.metadata['possible_conversion'] = true } if uncertain || (!results.empty? && results != ['nil'])
           calls.concat(callbacks)
         end
 
@@ -399,7 +411,7 @@ module Necropsy
           signature = graph.method_signatures[id]
           slot = slot.merge('possible' => true) if site.metadata['possible_arguments']
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
-          if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
+          if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any? { |pos| !pos.is_a?(String) })
             arities.each_size(site, requirement, id) do |call, projection, required, origins|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
               operand = block_operand(graph, call, input, signature, projection)
@@ -416,6 +428,7 @@ module Necropsy
 
         def block_operand(graph, site, slot, signature = nil, projection = nil)
           position = slot.fetch('position')
+          array_path = slot['array_path']
           receiver = fact = source = forwarded = nil
           step = 0
           loop do
@@ -457,6 +470,10 @@ module Necropsy
               source = slot['default_source']
               break
             end
+            if position.is_a?(Array)
+              position, fallback_path = position
+              array_path = [*fallback_path, *array_path]
+            end
             step += 1
           end
 
@@ -465,11 +482,43 @@ module Necropsy
             source['possible'] = true if site.metadata['uncertain_super_keywords']
             fact = nil
           end
+          if array_path
+            fact = destructured_argument(fact, array_path)
+            source = destructured_source(source, array_path) if source
+          end
           if slot['possible']
             fact = fact.merge('origin' => 'possible_collection_input') if fact
             source = source.merge('possible' => true) if source
           end
           [receiver, fact, source]
+        end
+
+        def destructured_argument(fact, path)
+          path.each do |index|
+            return nil unless fact&.fetch('exact') && fact.dig('summary', 'type') == 'array'
+
+            entries = fact.dig('summary', 'entries')
+            return nil unless entries
+
+            if index.is_a?(Array)
+              from_end, minimum = index
+              index = [entries.size + from_end, minimum].max
+            end
+            fact = entries[index.to_s]
+          end
+          fact
+        end
+
+        def destructured_source(source, path)
+          if (alternatives = source['alternatives'])
+            projected = alternatives.filter_map { |input| destructured_source(input, path) }
+            return source.merge('alternatives' => projected) if projected.any?
+
+            return
+          end
+
+          indices = [*source['array_path'], *path]
+          source.merge('array_path' => indices) if indices.size <= FlowInterpreter::MAX_ATOMS
         end
 
         def forwarded_keyword_slot(positions, source, fact)
@@ -488,7 +537,8 @@ module Necropsy
 
           slot = { 'position' => positions.shift }
           if source
-            positions << source.fetch('position')
+            position = source.fetch('position')
+            positions << (source['array_path'] ? [position, source['array_path']] : position)
             positions.concat(source.fetch('default_positions', []))
             slot.merge!(source.slice('default', 'default_source', 'trailing', 'possible'))
           elsif fact
