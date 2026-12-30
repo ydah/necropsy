@@ -113,9 +113,10 @@ module Necropsy
               when Prism::AndNode, Prism::OrNode
                 evaluate_logical(node)
               when Prism::LocalVariableAndWriteNode, Prism::LocalVariableOrWriteNode
-                current = @locals.fetch(node.name) { nil_fact }
-                evaluate_unsupported(node)
-                @locals[node.name] = uncertain_join(node.type, [current, @value_facts[node.value]].compact)
+                current = @locals.fetch(node.name) { read_local(node) }
+                right = evaluate_branch(node.value)
+                join_branch_results([[current, @locals.dup, nil], right])
+                @locals[node.name] = right.last ? current : uncertain_join(node.type, [current, right.first])
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
@@ -259,7 +260,7 @@ module Necropsy
       branch_locals = normal_branches.map { |branch| branch[1] }
       names = branch_locals.flat_map(&:keys).uniq
       @locals = names.to_h do |name|
-        join = join_facts(branch_locals.map { |locals| locals.fetch(name, ValueFact.unknown(:branch_unbound)) })
+        join = join_facts(branch_locals.map { |locals| locals.fetch(name) { missing_local(name) } })
         [name, join]
       end
       join_facts(values)
@@ -276,6 +277,12 @@ module Necropsy
       end
 
       value
+    end
+
+    def missing_local(name)
+      return ValueFact.unknown(:branch_unbound) if !@parameters || @block_scopes&.any? { |block, _| block.locals.include?(name) }
+
+      unbound_local(name)
     end
 
     def read_local(node)
@@ -342,6 +349,10 @@ module Necropsy
         element = rest_element(node, receiver_fact, arguments)
         return element if element
       end
+      if receiver_fact&.origin == 'unbound_local' && arguments.empty? && %i[itself dup clone].include?(node.name)
+        return uncertain_join(:call_result, [receiver_fact])
+      end
+
       invalidate_mutable_fact(receiver_fact) if mutates
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
 
@@ -587,7 +598,8 @@ module Necropsy
       entries = sources.filter_map do |source|
         entries = @container_entries[source] || source.summary&.fetch('entries', {}) || {}
         entries = entries.fetch(kind, {}) if kind
-        entry = entries[key]
+        index = !kind && key.start_with?('-') ? (entries.size + key.to_i).to_s : key
+        entry = entries[index]
         entry.is_a?(Hash) ? ValueFact.from_h(entry) : entry
       end
       join_facts(entries) if entries.size == sources.size
@@ -751,7 +763,7 @@ module Necropsy
       end
       if array_iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
         element = join_facts(entries.values)
-        if %i[instance_types class_object container].include?(element.kind) || entries.each_value.any?(&:conversion_source?)
+        if !entries.empty? && %i[instance_types class_object container unknown].include?(element.kind)
           locals[parameter] = @native_array_methods.include?(array_iterator) ? element : uncertain_join(:custom_iterator, [element])
           evaluate_body = true
         end

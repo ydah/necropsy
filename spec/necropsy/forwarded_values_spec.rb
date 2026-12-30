@@ -140,4 +140,29 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
       expect(findings).to include('Other#to_proc' => :unreachable)
     end
   end
+
+  [
+    'take(cb.itself)', 'cb = cb.itself; take(cb)', 'take(cb.dup)', 'take(cb.clone)',
+    'cb ||= Other.new; take(cb)', 'cb &&= cb; named(cb: cb)',
+    'cb = Other.new unless ARGV.empty?; take(cb)',
+    '[ARGV.empty? ? cb : Other.new].each { |item| take(item) }',
+    'take([Other.new, cb][-1])', 'named(cb: [cb, Other.new].fetch(-2))',
+    'a = ARGV.empty? ? [Other.new, cb] : [cb]; take(a[-1])'
+  ].each do |operation|
+    it "retains the parameter after #{operation}" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect([nil, :blocked]).to include(findings['Callback#to_proc'])
+    end
+  end
+
+  it 'keeps a replacement returned by a custom identity method' do
+    prelude = 'class Callback; def itself = Other.new; end'
+    findings = analyze('def start(cb); take(cb.itself); end', prelude: prelude)
+    expect([nil, :blocked]).to include(findings['Other#to_proc'])
+  end
+
+  it 'does not turn a conditional block-local assignment into a method argument' do
+    findings = analyze('def start(cb); [Other.new].each { |cb| cb ||= Other.new; take((cb)) }; end')
+    expect(findings).to include('Callback#to_proc' => :unreachable)
+  end
 end

@@ -180,6 +180,7 @@ module Necropsy
       return unless operand
 
       if (choices = @collection_flow.alternatives(fact))
+        @collection_flow.convert_block_result(operand, fact, true) if fact.origin == 'call_result'
         return choices.each { |choice| record_block_argument(operand, context, choice, possible: true) }
       end
 
