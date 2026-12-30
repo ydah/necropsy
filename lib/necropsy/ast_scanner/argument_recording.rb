@@ -1,0 +1,400 @@
+# frozen_string_literal: true
+
+module Necropsy
+  class AstScanner
+    private
+
+    def record_call_arguments(metadata, context, node, offset: 0)
+      if (variants = @collection_flow.splat_variants(node, context))
+        metadata['conversion_arguments'] = variants.map do |values|
+          variant = context.dup
+          variant.flow_result = context.flow_result.with(value_facts: context.flow_result.value_facts.merge(values))
+          arguments = { 'possible_arguments' => true }
+          record_expanded_arguments(arguments, variant, node, offset)
+          arguments
+        end
+      end
+      record_expanded_arguments(metadata, context, node, offset)
+    end
+
+    def record_expanded_arguments(metadata, context, node, offset)
+      complete = true
+      mutable_positionals = false
+      values = @collection_flow.expanded_arguments(node, context) do |kind|
+        complete = false
+        mutable_positionals = true if kind == :positional
+      end
+      metadata['arguments'] = call_arguments(values, offset: offset, complete: complete)
+      record_argument_facts(metadata, context, values) unless values.empty?
+      if mutable_positionals
+        original = node.arguments.arguments
+        fallback = { 'arguments' => call_arguments(original, offset: offset) }
+        record_argument_facts(fallback, context, original)
+        if fallback['argument_value_facts'] || fallback['forwarded_parameters'] || fallback['argument_result_ids']
+          metadata['unexpanded_positional_arguments'] = fallback
+        end
+      end
+      values
+    end
+
+    def implicit_super_arguments(node, context)
+      parameters = context.method_parameters
+      return [{ 'arguments' => call_arguments([]) }] unless parameters
+
+      variants = [context.flow_result&.super_locals&.[](node) || {}]
+      [parameters.rest, parameters.keyword_rest].each do |rest|
+        next unless rest.respond_to?(:name) && rest.name
+
+        value = variants.first[rest.name]
+        choices = @collection_flow.alternatives(value)
+        next unless choices && choices.size <= FlowInterpreter::MAX_ATOMS
+
+        variants = variants.flat_map { |locals| choices.map { |choice| locals.merge(rest.name => choice) } }
+      end
+      arguments = variants.map { |locals| super_arguments_for(context, parameters, locals) }.uniq
+      arguments.each { |variant| variant['possible_arguments'] = true } if arguments.size > 1
+      arguments
+    end
+
+    def super_arguments_for(context, parameters, locals)
+      metadata = {}
+      leading = parameters.requireds + parameters.optionals
+      positionals = leading.map.with_index do |parameter, index|
+        super_argument_fact(metadata, context, locals, parameter, index)
+      end
+      forwarding = parameters.keyword_rest.is_a?(Prism::ForwardingParameterNode)
+      if parameters.rest.is_a?(Prism::RestParameterNode) || forwarding
+        rest = reassigned_super_rest(locals, parameters.rest&.name)
+        if rest&.exact && rest.summary&.fetch('type', nil) == 'array' && rest.summary.key?('entries')
+          rest.summary.fetch('entries').each_value do |entry|
+            positionals << super_rest_entry(metadata, context, positionals.size, entry)
+          end
+        elsif rest&.kind != :nil
+          metadata['uncertain_super_rest'] = true if rest
+          metadata['forwarded_rest'] = {
+            'indices' => [positionals.size], 'leading' => leading.size, 'trailing' => parameters.posts.size
+          }
+          record_rest_writes(metadata, metadata.fetch('forwarded_rest'), context, locals[parameters.rest.name]) unless forwarding
+          positionals << nil
+        end
+      end
+      parameters.posts.each_with_index do |parameter, index|
+        positionals << super_argument_fact(metadata, context, locals, parameter, positionals.size, index - parameters.posts.size)
+      end
+      metadata['argument_value_facts'] = positionals if positionals.any?
+      keywords = implicit_super_keywords(metadata, context, locals, parameters, forwarding)
+      metadata['arguments'] = {
+        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] || metadata['non_symbol_keywords']),
+        'positional_count' => positionals.size,
+        'keywords' => keywords
+      }
+      metadata
+    end
+
+    def implicit_super_keywords(metadata, context, locals, parameters, forwarding)
+      keywords = {}
+      signature_keywords = parameters.keywords.map { |parameter| parameter.name.to_s }
+      if parameters.keyword_rest.is_a?(Prism::KeywordRestParameterNode) || forwarding
+        rest = reassigned_super_rest(locals, parameters.keyword_rest.name) unless forwarding
+        if rest&.exact && rest.summary&.fetch('type', nil) == 'hash' && rest.summary.key?('entries')
+          rest.summary.fetch('entries').fetch('symbol').each do |name, entry|
+            keywords[name] = super_rest_entry(metadata, context, name, entry) unless signature_keywords.include?(name)
+          end
+          metadata['non_symbol_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
+        elsif rest&.kind != :nil
+          metadata['uncertain_super_keywords'] = true if rest
+          metadata['forwarded_keywords_except'] = signature_keywords
+          record_keyword_writes(metadata, context, locals[parameters.keyword_rest.name], keywords) unless forwarding
+        end
+      end
+
+      parameters.keywords.each do |parameter|
+        name = parameter.name.to_s
+        keywords[name] = super_argument_fact(metadata, context, locals, parameter, name)
+      end
+      metadata['keyword_value_facts'] = keywords if keywords.values.any?
+      keywords.keys.sort
+    end
+
+    def super_argument_fact(metadata, context, locals, parameter, index, position = index)
+      name = parameter.name if parameter.respond_to?(:name)
+      fact = locals[name]
+      fact = nil if fact && name.start_with?('_') && parameter_binding(context.method_parameters, name)&.first != parameter
+      if !fact || fact.origin == 'unbound_local'
+        binding = fact ? parameter_binding(context.method_parameters, fact.summary.fetch('local').to_sym) : [parameter, position]
+        return unless binding
+
+        parameters = (metadata['forwarded_parameters'] ||= {})
+        slot = bound_parameter_slot(*binding, context)
+        if parameter.is_a?(Prism::OptionalParameterNode) && name.start_with?('_')
+          _, first = parameter_binding(context.method_parameters, name)
+          if first != position && parameters.key?(first.to_s)
+            parameters[first.to_s] = slot.merge('position' => first, 'presence_index' => position)
+            slot = slot.slice('position', 'trailing')
+          end
+        end
+        parameters[index.to_s] = slot
+        return
+      end
+      value = argument_value_fact(nil, context, fact)
+      @collection_flow.record_argument_result(metadata, index, nil, fact) if !value && fact.origin == 'call_result'
+      unless fact.exact
+        slot = bound_parameter_slot(parameter, position, context).merge('possible' => true)
+        slot['fallback'] = true if fact.origin == 'call_result'
+        (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
+      end
+      value
+    end
+
+    def super_rest_entry(metadata, context, index, entry)
+      return entry if entry['exact']
+
+      binding = parameter_binding(context.method_parameters, entry.dig('summary', 'local').to_sym) if entry['origin'] == 'unbound_local'
+      slot = if entry['origin'] == 'rest_element'
+               entry.fetch('summary')
+             elsif binding
+               bound_parameter_slot(*binding, context)
+             else
+               { 'position' => index, 'possible' => true }
+             end
+      (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
+      nil
+    end
+
+    def reassigned_super_rest(locals, name)
+      fact = locals[name]
+      return if fact&.origin == 'unbound_local' && fact.summary.fetch('local') == name.to_s
+
+      fact
+    end
+
+    def record_argument_facts(metadata, context, values)
+      facts = []
+      values.each do |argument|
+        case argument
+        when Prism::KeywordHashNode
+          record_keyword_arguments(metadata, argument, context)
+          facts << nil
+        when Prism::SplatNode, Prism::ForwardingArgumentsNode
+          record_argument_forwarding(metadata, argument, context, facts.size)
+          facts << nil
+        else
+          facts << call_argument_fact(argument, context, metadata, facts.size)
+        end
+      end
+      metadata['argument_value_facts'] = facts if facts.any?
+    end
+
+    def record_argument_forwarding(metadata, argument, context, index)
+      parameters = context.method_parameters
+      return unless parameters
+
+      if argument.is_a?(Prism::ForwardingArgumentsNode)
+        metadata['forwarded_keywords_except'] = []
+      elsif !forwarded_rest?(parameters.rest, argument.expression, context)
+        return
+      end
+
+      rest = metadata['forwarded_rest'] ||= {
+        'indices' => [], 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
+      }
+      record_rest_writes(metadata, rest, context, context.flow_result&.fact_for(argument.expression)) if argument.is_a?(Prism::SplatNode)
+      rest.fetch('indices') << index
+    end
+
+    def forwarded_rest?(rest, operand, context)
+      return false unless rest.is_a?(Prism::RestParameterNode) || rest.is_a?(Prism::KeywordRestParameterNode)
+      return rest.name.nil? unless operand
+
+      rest.name && parameter_name(operand, context, context.flow_result&.fact_for(operand)) == rest.name
+    end
+
+    def record_rest_writes(metadata, rest, context, fact)
+      writes = context.flow_result&.writes_for(fact)
+      return unless writes
+
+      changes = writes.filter_map do |call|
+        if call.is_a?(Prism::ArrayNode)
+          index = call.elements.index { |element| element.is_a?(Prism::SplatNode) }
+          next {
+            'prepend' => call.elements.take(index).map { |element| rest_value(metadata, element, context) },
+            'append' => call.elements.drop(index + 1).map { |element| rest_value(metadata, element, context) }
+          }
+        end
+        args = arguments(call)
+        case call.name
+        when :[]=
+          next unless args.size == 2 && args.first.is_a?(Prism::IntegerNode)
+
+          { 'store' => args.first.value, 'value' => rest_value(metadata, args.last, context) }
+        when :clear then { 'replace' => [] }
+        when :concat, :replace
+          next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
+
+          operation = call.name == :concat ? 'append' : 'replace'
+          { operation => args.first.elements.map { |element| rest_value(metadata, element, context) } }
+        when :<<, :append, :push, :prepend, :unshift
+          next if args.any?(Prism::SplatNode)
+
+          operation = %i[prepend unshift].include?(call.name) ? 'prepend' : 'append'
+          { operation => args.map { |arg| rest_value(metadata, arg, context) } }
+        end
+      end
+      rest['writes'] = changes unless changes.empty?
+    end
+
+    def rest_value(metadata, node, context)
+      fact = context.flow_result.fact_for(node)
+      if fact&.origin == 'call_result'
+        key = "rest:#{node.location.start_offset}"
+        @collection_flow.record_argument_result(metadata, key, node, fact)
+        return { 'argument_result' => key }
+      end
+      parameter_slot(node, context, fact) || argument_value_fact(node, context, fact)
+    end
+
+    def record_keyword_writes(metadata, context, fact, keywords)
+      writes = context.flow_result&.writes_for(fact)
+      return unless writes
+
+      entries = {}
+      writes.each do |call|
+        args = arguments(call)
+        case call.name
+        when :[]=, :store
+          entries[args.first.unescaped] = args.last if args.size == 2 && args.first.is_a?(Prism::SymbolNode)
+        when :delete
+          next unless args.first.is_a?(Prism::SymbolNode)
+
+          name = args.first.unescaped
+          entries.delete(name)
+          metadata['forwarded_keywords_except']&.push(name)
+        when :clear
+          metadata.delete('forwarded_keywords_except')
+          entries.clear
+        when :update, :merge!, :replace
+          next unless args.one? && !call.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
+
+          if call.name == :replace
+            metadata.delete('forwarded_keywords_except')
+            entries.clear
+          end
+          args.first.elements.each do |pair|
+            entries[pair.key.unescaped] = pair.value if pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+          end
+        end
+      end
+      entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
+      if (arguments = metadata['arguments'])
+        metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | entries.keys).sort)
+      end
+    end
+
+    def record_keyword_value(metadata, context, keywords, name, argument)
+      metadata['forwarded_keywords_except']&.push(name)
+      metadata['forwarded_parameters']&.delete(name)
+      metadata['argument_result_ids']&.delete(name)
+      keywords[name] = call_argument_fact(argument, context, metadata, name)
+    end
+
+    def record_keyword_arguments(metadata, argument, context)
+      keywords = {}
+      argument.elements.each do |pair|
+        if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
+          metadata['forwarded_keywords_except'] = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+          record_keyword_writes(metadata, context, context.flow_result&.fact_for(pair.value), keywords)
+        end
+        next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+
+        record_keyword_value(metadata, context, keywords, pair.key.unescaped, pair.value)
+      end
+      keywords.compact!
+      metadata['keyword_value_facts'] = keywords unless keywords.empty?
+    end
+
+    def call_argument_fact(argument, context, metadata, position)
+      fact = context.flow_result&.fact_for(argument)
+      if context.method_parameters && (slot = parameter_slot(argument, context, fact))
+        (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
+        return
+      end
+      value = argument_value_fact(argument, context, fact)
+      @collection_flow.record_argument_result(metadata, position, argument, fact) if !value && (fact.nil? || fact.origin == 'call_result')
+      value
+    end
+
+    def argument_value_fact(argument, context, fact = context.flow_result&.fact_for(argument))
+      return fact.to_h if fact&.exact_class_object?
+      return compact_receiver_fact(fact) if fact&.exact
+      return @collection_flow.possible_instances(fact) if fact
+      return unless argument.is_a?(Prism::CallNode) && argument.name == :new
+
+      target = classify_receiver(argument, context)
+      ValueFact.instance_types([target[:name]]).to_h if target[:kind] == :instance && target[:name]
+    end
+
+    def parameter_slot(operand, context, fact)
+      return fact.summary.dup if fact&.origin == 'rest_element'
+
+      parameter, position = argument_parameter(operand, context, fact)
+      return unless parameter
+
+      bound_parameter_slot(parameter, position, context)
+    end
+
+    def bound_parameter_slot(parameter, position, context)
+      slot = { 'position' => position }
+      while parameter.respond_to?(:value)
+        trailing = context.method_parameters.posts.size
+        slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
+        default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
+        unless default.origin == 'unbound_local'
+          value = argument_value_fact(parameter.value, context, default)
+          slot['default'] = value if value
+          break
+        end
+
+        earlier, position = parameter_binding(context.method_parameters, default.summary.fetch('local').to_sym)
+        break unless earlier && earlier.location.start_offset < parameter.location.start_offset
+
+        (slot['default_positions'] ||= []) << position
+        parameter = earlier
+      end
+      slot
+    end
+
+    def parameter_name(operand, context, fact)
+      return unless operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
+      return if context.shadowed_parameters&.include?(operand.name)
+
+      fact&.summary ? fact.summary.fetch('local').to_sym : operand.name
+    end
+
+    def argument_parameter(operand, context, fact)
+      parameters = context.method_parameters
+      return unless parameters && (name = parameter_name(operand, context, fact))
+
+      parameter_binding(parameters, name)
+    end
+
+    def parameter_binding(parameters, name)
+      indices = (@parameter_bindings ||= {}.compare_by_identity)
+      (indices[parameters] ||= index_parameter_bindings(parameters))[name]
+    end
+
+    def index_parameter_bindings(parameters)
+      bindings = {}
+      parameters.requireds.each_with_index do |parameter, index|
+        bindings[parameter.name] ||= [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode)
+      end
+      parameters.optionals.each_with_index do |parameter, index|
+        bindings[parameter.name] ||= [parameter, parameters.requireds.size + index]
+      end
+      parameters.posts.each_with_index do |parameter, index|
+        bindings[parameter.name] ||= [parameter, index - parameters.posts.size] if parameter.is_a?(Prism::RequiredParameterNode)
+      end
+      parameters.keywords.each { |parameter| bindings[parameter.name] ||= [parameter, parameter.name.to_s] }
+      bindings
+    end
+  end
+end
