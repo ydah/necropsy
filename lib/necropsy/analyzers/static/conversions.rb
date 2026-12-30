@@ -220,10 +220,12 @@ module Necropsy
           end
         end
 
-        def returned_arguments(graph, site, key, readers: nil)
+        def returned_arguments(graph, site, key, &)
           id = site.metadata.dig('argument_result_ids', key)
-          return if id.is_a?(Array)
+          arguments_from_result(graph, site, id, &) unless id.is_a?(Array)
+        end
 
+        def arguments_from_result(graph, site, id, readers: nil)
           source = graph.unique_call_site(id)
           return unless source
 
@@ -388,8 +390,19 @@ module Necropsy
         end
 
         def returned_element(graph, call, index)
+          ids = call.metadata.dig('argument_result_ids', 'receiver:element')
+          return unless ids
+          return element_from_result(graph, call, index, ids) unless ids.is_a?(Array)
+
+          elements = ids.filter_map { |id| element_from_result(graph, call, index, id) }
+          return if elements.empty?
+
+          [elements.first.first, ValueFact.possible_receivers(elements.map(&:last))]
+        end
+
+        def element_from_result(graph, call, index, id)
           readers = []
-          values = returned_arguments(graph, call, 'receiver:element', readers: readers)
+          values = arguments_from_result(graph, call, id, readers: readers)
           changed = call.metadata.dig('argument_result_ids', 'receiver:element:writes') || call.metadata['opaque_element_write']
           if values.is_a?(Array) && index.is_a?(Integer)
             owner = 'Array'

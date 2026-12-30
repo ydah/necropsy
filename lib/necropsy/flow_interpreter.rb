@@ -1118,7 +1118,7 @@ module Necropsy
       ValueFact.new(kind: :nil, exact: true, nilable: true, origin: :implicit_nil)
     end
 
-    def join_facts(facts)
+    def join_facts(facts, unknown: :unknown_join)
       facts = Array(facts).compact.map { |fact| current_fact(fact) }
       return ValueFact.unknown(:empty_join) if facts.empty?
       return facts.first if facts.all? { |fact| fact.equal?(facts.first) }
@@ -1133,7 +1133,7 @@ module Necropsy
           joined = ValueFact.new(kind: :container, origin: :container_write, exact: false, summary: summary)
           return track_joined_fact(joined, facts)
         end
-        return uncertain_join(:unknown_join, facts)
+        return uncertain_join(unknown, facts)
       end
 
       return uncertain_join(:mixed_join, facts) unless kinds.one?

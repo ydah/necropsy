@@ -311,4 +311,40 @@ RSpec.describe 'conversions of factory return values' do
       expect_conversions(ids)
     end
   end
+
+  [
+    'items = Factory.items; read = -> { items.first }; read.call; read.call',
+    'items = Factory.items; read = -> { items[0] }; read.call; items = Factory.items; read.call',
+    'items = [Other.new]; read = -> { items[0] }; read.call; items = Factory.items; read.call',
+    'items = Factory.items; read = -> { items[0] }; result = read.call; items = [Other.new]; read.call; result',
+    'items = Factory.items; read = -> { items[0] }; read.call; items = Factory.more; read.call'
+  ].each do |expression|
+    it "links the returned element to its producer for #{expression}" do
+      ids = analyze(<<~RUBY, expression)
+        def self.items = [Callback.new, Other.new]
+        def self.more = [Callback.new]
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'retains writes to a returned array in a later invocation' do
+    expression = 'items = []; edit = -> { items[0] = Callback.new; items[0] }; edit.call; items = Factory.items; edit.call'
+    ids = analyze('def self.items = [Other.new]', expression)
+    expect(ids & %w[Callback#to_s Callback#to_proc Callback#to_hash Callback#to_ary]).to be_empty
+  end
+
+  it 'keeps edits to both returned arrays used at one lambda call site' do
+    ids = analyze('def self.items = []', <<~RUBY)
+      items = Factory.items
+      read = -> { items.first }
+      items << Callback.new
+      String(read.call)
+      items = Factory.items
+      items << Other.new
+      read.call
+    RUBY
+    expect(ids & %w[Callback#to_s Other#to_s]).to be_empty
+  end
 end

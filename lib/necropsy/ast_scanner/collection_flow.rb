@@ -230,7 +230,7 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
-        if receiver_fact&.origin == 'call_result'
+        if receiver_fact&.origin == 'call_result' || (receiver_fact&.origin == 'invocation_result' && @joins&.key?(receiver_fact))
           (@used_results ||= {}.compare_by_identity)[receiver_fact] = true if node.receiver.is_a?(Prism::LocalVariableReadNode)
           if site && (index = element_index(node))
             site.metadata['element_index'] = index
@@ -244,6 +244,9 @@ module Necropsy
           @results ||= {}.compare_by_identity
           previous = @results[key]
           @results[key] = previous ? Array(previous) << site : site
+          if key.is_a?(ValueFact) && key.origin == 'invocation_result'
+            @joins.fetch(key).each { |input| @results[input] ||= site if input.origin == 'call_result' }
+          end
         end
         if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
            !RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
@@ -368,13 +371,22 @@ module Necropsy
           writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
         end
         @element_reads.each do |fact, node, site|
-          writes = @element_writes&.[](fact)
-          opaque = @opaque_element_writes&.[](fact)
-          next unless writes || opaque
+          if fact.origin == 'invocation_result'
+            sources = @joins.fetch(fact)
+            writes = sources.flat_map { |source| @element_writes&.[](source) || [] }.uniq { |_, mutation| mutation.call_site_id }
+            next if writes.empty? && sources.none? { |source| @opaque_element_writes&.key?(source) }
+
+            captured = true
+          else
+            writes = @element_writes&.[](fact)
+            opaque = @opaque_element_writes&.[](fact)
+            next unless writes || opaque
+
+            captured = captured_read?(node.receiver)
+          end
 
           # A read inside the mutation's arguments precedes the write.
           offset = node.location.end_offset
-          captured = captured_read?(node.receiver)
           site.metadata['opaque_element_write'] = true if captured || (opaque && opaque < offset)
           next unless writes
 

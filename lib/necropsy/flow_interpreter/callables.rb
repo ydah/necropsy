@@ -136,12 +136,11 @@ module Necropsy
       @replaying = previous_replay
     end
 
-    # Evaluation needs each invocation's bindings, while the scanner visits the body only once.
     def merge_invocation_facts(table, observations)
       observations.each do |node, values|
         next if values.one?
 
-        merged = table[node] = join_facts(values)
+        merged = table[node] = join_facts(values, unknown: :invocation_result)
         next unless merged.readable_container? && (literal = @literal_containers&.[](values.first))
 
         @literal_containers[merged] = literal if values.all? { |value| literal.equal?(@literal_containers[value]) }
