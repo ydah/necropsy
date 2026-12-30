@@ -395,7 +395,7 @@ module Necropsy
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))
       return fact.to_h if fact&.exact_class_object?
       return compact_receiver_fact(fact) if fact&.exact
-      return @collection_flow.possible_instances(fact) if fact
+      return @collection_flow.possible_receivers(fact) if fact
       return unless argument.is_a?(Prism::CallNode) && argument.name == :new
 
       target = classify_receiver(argument, context)

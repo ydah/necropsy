@@ -80,6 +80,13 @@ module Necropsy
         ValueFact.instance_types(owners, origin: :possible_collection_input).to_h if owners.any?
       end
 
+      def possible_receivers(fact)
+        inputs = alternatives(fact)
+        return unless inputs
+
+        ValueFact.possible_receivers(inputs.filter_map { |input| input.to_h if input.exact_instance_types? || input.exact_class_object? })
+      end
+
       def record_syntax_read(node, fact, &emit)
         key = source_key(node, fact)
         (@possible_reads ||= []) << fact if captured_read?(node) && fact&.kind == :container

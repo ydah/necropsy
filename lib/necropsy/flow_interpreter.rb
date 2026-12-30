@@ -358,7 +358,7 @@ module Necropsy
         element = rest_element(node, receiver_fact, arguments)
         return element if element
       end
-      if receiver_fact&.origin == 'unbound_local' && arguments.empty? && %i[itself dup clone].include?(node.name)
+      if arguments.empty? && %i[itself dup clone].include?(node.name) && receiver_fact && receiver_fact.kind != :container
         return uncertain_join(:call_result, [receiver_fact])
       end
 

@@ -323,7 +323,7 @@ module Necropsy
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
-      elsif (possible = @collection_flow.possible_instances(result))
+      elsif (possible = @collection_flow.possible_receivers(result))
         signature['conversion_return'] = possible
       elsif (returned = returned_arguments(result))
         signature['returned_arguments'] = returned

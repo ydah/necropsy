@@ -14,15 +14,15 @@ module Necropsy
 
           index = site.metadata['dynamic_dispatch'] ? 1 : 0
           fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index))
-          kind, _, metadata = receiver_from_fact(fact)
-          return [] if kind == :unknown || !native_kernel_collection?(graph, site)
+          return [] unless fact && native_kernel_collection?(graph, site)
 
-          metadata.fetch('receiver_candidates').flat_map.with_index do |owner, position|
-            next [] if kind == :instance && native_type?(graph, owner, site.message)
-
-            # Each branch may have a different to_ary result and therefore a different fallback.
-            kernel_collection_argument(graph, site, fact.merge('values' => [owner]), position)
+          receivers = ValueFact.receiver_choices(fact).flat_map do |choice|
+            kind, _, metadata = receiver_from_fact(choice)
+            metadata.fetch('receiver_candidates').filter_map do |owner|
+              choice.merge('values' => [owner]) unless kind == :instance && native_type?(graph, owner, site.message)
+            end
           end
+          receivers.flat_map.with_index { |receiver, position| kernel_collection_argument(graph, site, receiver, position) }
         end
 
         def native_kernel_collection?(graph, site)
@@ -76,7 +76,7 @@ module Necropsy
           return direct || conversion_result(graph, graph.unique_call_site(id)) unless id.is_a?(Array)
 
           results = id.map { |source| conversion_result(graph, graph.unique_call_site(source)) }
-          possible_results(results << direct)
+          ValueFact.possible_receivers(results << direct)
         end
 
         def conversion_result(graph, site)
@@ -93,14 +93,7 @@ module Necropsy
           end.uniq
           return results.first if results.one?
 
-          possible_results(results)
-        end
-
-        def possible_results(results)
-          values = results.compact
-          return unless values.any? && values.map { |fact| fact.fetch('kind') }.uniq.one?
-
-          values.first.merge('values' => values.flat_map { |fact| fact.fetch('values') }.uniq.sort, 'origin' => 'possible_collection_input')
+          ValueFact.possible_receivers(results)
         end
 
         def result_block_conversions(graph, site)
@@ -108,7 +101,7 @@ module Necropsy
           return [] unless fact
 
           fact = fact.merge('origin' => 'possible_collection_input') if site.metadata['convert_block_result'] == 'possible'
-          block_conversion(graph, site, :return_value, fact, 0)
+          ValueFact.receiver_choices(fact).flat_map.with_index { |choice, index| block_conversion(graph, site, :return_value, choice, index) }
         end
 
         def forwarded_block_conversions(graph, sites)
@@ -151,7 +144,8 @@ module Necropsy
             end
           end
           inputs.values.flat_map do |site, operands|
-            operands.uniq.flat_map.with_index { |(receiver, fact), index| block_conversion(graph, site, receiver, fact, index) }
+            choices = operands.flat_map { |receiver, fact| ValueFact.receiver_choices(fact).map { |choice| [receiver, choice] } }
+            choices.uniq.flat_map.with_index { |(receiver, fact), index| block_conversion(graph, site, receiver, fact, index) }
           end
         end
 

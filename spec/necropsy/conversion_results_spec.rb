@@ -187,4 +187,35 @@ RSpec.describe 'implicit conversions on method results' do
       end
     end
   end
+
+  [
+    ['Factory.consume(ARGV.empty? ? Callback.new : Factory.klass)', 'to_proc'],
+    ['Factory.consume((ARGV.empty? ? Factory.build : Factory.klass).itself)', 'to_proc'],
+    ['Factory.consume(ARGV.empty? ? Factory.build : Factory.klass)', 'to_proc'],
+    ['Factory.consume(ARGV.empty? ? Callback.new : Other)', 'to_proc'],
+    ['Factory.consume(Factory.either)', 'to_proc'],
+    ['[1].map(&Factory.either)', 'to_proc'],
+    ['Array(ARGV.empty? ? Callback.new : Factory.klass)', 'to_ary'],
+    ['Hash(ARGV.empty? ? Factory.klass : Callback.new)', 'to_hash']
+  ].each do |call, conversion|
+    it "keeps both class and instance receivers for #{call}" do
+      report = analyze(<<~RUBY, call)
+        class Other
+          def self.to_proc = ->(x) { x }
+          def self.to_ary = []
+          def self.to_hash = {}
+        end
+        class Factory
+          def self.build = Callback.new
+          def self.klass = Other
+          def self.either = ARGV.empty? ? Callback.new : Other
+          def self.consume(value) = [1].map(&value)
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include("Callback##{conversion}")
+      expect(ids).not_to include("Other.#{conversion}")
+      expect(ids).to include("Other##{conversion}")
+    end
+  end
 end

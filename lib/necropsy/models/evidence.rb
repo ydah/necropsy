@@ -136,6 +136,22 @@ module Necropsy
       )
     end
 
+    def self.receiver_choices(fact)
+      fact.dig('summary', 'receiver_choices') || [fact]
+    end
+
+    def self.possible_receivers(facts)
+      groups = facts.compact.flat_map { |fact| receiver_choices(fact) }.group_by { |fact| fact.fetch('kind') }
+      choices = groups.filter_map do |kind, group|
+        next unless %w[instance_types class_object].include?(kind)
+
+        new(kind: kind, values: group.flat_map { |fact| fact.fetch('values') }, origin: :possible_collection_input).to_h
+      end
+      return choices.first if choices.size <= 1
+
+      unknown(:possible_collection_input).with(summary: { 'receiver_choices' => choices }).to_h
+    end
+
     def conversion_source?
       %w[unbound_local rest_element lambda_parameter call_result].include?(origin)
     end
