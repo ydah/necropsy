@@ -5,7 +5,8 @@ module Necropsy
     private
 
     def record_call_arguments(metadata, context, node, offset: 0)
-      if (variants = @collection_flow.splat_variants(node, context))
+      expanded = record_expanded_arguments(metadata, context, node, offset)
+      if (variants = @collection_flow.splat_variants(expanded, context))
         metadata['conversion_arguments'] = variants.map do |values|
           variant = context.dup
           variant.argument_overrides = values
@@ -14,7 +15,7 @@ module Necropsy
           arguments
         end
       end
-      record_expanded_arguments(metadata, context, node, offset)
+      expanded
     end
 
     def record_expanded_arguments(metadata, context, node, offset)
@@ -397,7 +398,6 @@ module Necropsy
             (metadata['keyword_sources'] ||= []) << { 'from_result' => key }
           elsif fact&.kind != :nil
             metadata['uncertain_keyword_splat'] = true
-            metadata['possible_arguments'] = true if metadata['keyword_sources']
           end
           next
         end

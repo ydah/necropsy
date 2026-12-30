@@ -115,7 +115,7 @@ module Necropsy
         return unless node && fact
 
         if fact.origin == 'call_result'
-          metadata['possible_arguments'] = true if @escaped[fact] || @used_results&.key?(fact) || captured_read?(node)
+          metadata['uncertain_splat_result'] = true if @escaped[fact] || @used_results&.key?(fact) || captured_read?(node)
           record_argument_result(metadata, position, node, fact)
         elsif fact.exact_instance_types? || fact.exact_class_object? || (fact.kind == :nil && @custom_nil_splat)
           record_argument_source(metadata, position, [node, fact])
@@ -154,11 +154,11 @@ module Necropsy
         (@possible_reads ||= []) << container if context.current_method_name && flow&.return_fact.equal?(container)
       end
 
-      def splat_variants(node, context)
-        return unless node.arguments && context.flow_result && (@joins || context.flow_result.literal_containers)
+      def splat_variants(arguments, context)
+        return if arguments.empty? || !context.flow_result || !(@joins || context.flow_result.literal_containers)
 
         reads = nil
-        node.arguments.arguments.each do |arg|
+        arguments.each do |arg|
           if arg.is_a?(Prism::SplatNode)
             record_splat_read(reads ||= {}.compare_by_identity, context, arg.expression)
           elsif arg.is_a?(Prism::KeywordHashNode)

@@ -5,6 +5,11 @@ module Necropsy
     CORE_ENUMERABLE_RECEIVERS = %w[Array Enumerator Hash Range Set].freeze
     CONTAINER_OWNERS = { 'array' => 'Array', 'hash' => 'Hash' }.freeze
     CONVERSION_TYPES = { 'to_a' => 'Array', 'to_ary' => 'Array', 'to_hash' => 'Hash', 'to_proc' => 'Proc' }.freeze
+    ARGUMENT_METADATA = %w[
+      arguments argument_value_facts keyword_value_facts argument_result_ids forwarded_parameters forwarded_rest
+      forwarded_keywords_except keyword_sources uncertain_keyword_writes unexpanded_positional_arguments
+      non_symbol_keywords uncertain_keyword_splat uncertain_splat_result
+    ].freeze
     ENUMERATOR_FACTORIES = %w[enum_for to_enum].freeze
     PASSIVE_ENUMERATOR_READS = %w[size inspect class object_id __id__ equal? frozen? nil? rewind feed respond_to?].to_set.freeze
     DELEGATING_ENUMERATOR_READS = %w[size inspect rewind].to_set.freeze

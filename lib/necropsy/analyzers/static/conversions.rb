@@ -214,11 +214,12 @@ module Necropsy
           if (sources = metadata['keyword_sources'])
             metadata = merge_returned_keywords(graph, site, metadata, sources) { unknown_keywords = true }
           end
-          if !metadata.equal?(site.metadata) && (site.metadata['possible_arguments'] || unknown_keywords)
+          uncertain_keys = metadata['uncertain_keyword_splat'] || unknown_keywords
+          if !metadata.equal?(site.metadata) && (metadata['uncertain_splat_result'] || uncertain_keys)
+            metadata = metadata.merge('possible_arguments' => true)
             yield site.with(metadata: site.metadata.merge('possible_arguments' => true))
           end
-          if (metadata['uncertain_keyword_splat'] || unknown_keywords) && !metadata['non_symbol_keywords'] &&
-             metadata.dig('arguments', 'keywords').empty?
+          if uncertain_keys && !metadata['non_symbol_keywords'] && metadata.dig('arguments', 'keywords').empty?
             metadata = metadata.merge('possible_arguments' => true)
             yield site.with(metadata: metadata.merge('non_symbol_keywords' => true))
           end
@@ -271,9 +272,7 @@ module Necropsy
           variants = site.metadata['conversion_arguments']
           return each_returned_call(graph, site, &) unless variants
 
-          context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources',
-                                         'uncertain_keyword_writes', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
-                                         'unexpanded_positional_arguments', 'non_symbol_keywords', 'uncertain_keyword_splat')
+          context = site.metadata.except(*RubyProtocols::ARGUMENT_METADATA)
           variants.each do |arguments|
             each_returned_call(graph, site.with(metadata: context.merge(arguments)), &)
           end

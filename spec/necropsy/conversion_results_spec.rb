@@ -456,4 +456,25 @@ RSpec.describe 'implicit conversions on method results' do
     expect(ids).to include('Callback#to_proc')
     expect(ids).not_to include('Other#to_proc')
   end
+
+  ['**value', '**{**value}', '**{**{**value}}'].each do |splat|
+    it "leaves the overwritten callback removable when both branches supply it through #{splat}" do
+      report = analyze(<<~RUBY, 'Factory.start(Callback.new)')
+        class Box
+          def to_hash = { cb: Other.new }
+        end
+        class Factory
+          def self.to_hash = { cb: Other.new }
+          def self.named(cb:) = [1].map(&cb)
+          def self.start(cb)
+            value = ARGV.empty? ? Box.new : Factory
+            named(cb: cb, #{splat})
+          end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Callback#to_proc')
+      expect(ids).not_to include('Other#to_proc')
+    end
+  end
 end
