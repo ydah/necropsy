@@ -640,6 +640,41 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  ['def self.new(...) = super', 'def self.new(*args) = super(*args)', 'def self.new(...) = super(...)'].each do |delegate|
+    it "tracks a returned positional argument through two levels of #{delegate}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new(Other.new, Callback.new)')
+        class Parent
+          def self.new(first, second) = second
+        end
+        class Child < Parent
+          #{delegate}
+        end
+        class Grandchild < Child
+          #{delegate}
+        end
+        def self.owner = Grandchild
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'uses the new argument count after reordering arguments before super' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new(Callback.new)')
+      class Parent
+        def self.new(first, second) = second
+      end
+      class Child < Parent
+        def self.new(...) = super
+      end
+      class Grandchild < Child
+        def self.new(item) = super(Other.new, item)
+      end
+      def self.owner = Grandchild
+    RUBY
+    expect_conversions(ids)
+  end
+
   it 'retains a return that exits before calling the parent constructor' do
     ids = analyze(<<~RUBY, 'Factory.owner.new')
       class Child

@@ -128,33 +128,53 @@ module Necropsy
         end
 
         def returned_parameter(graph, site, slot, signature, pending, parents)
+          path = [[site, signature]]
+          while parents
+            signature = graph.method_signatures[site.caller_id]
+            site, parents = parents
+            path << [site, signature]
+          end
+
           slots = [slot]
           facts = []
-          loop do
+          return_bindings(graph, path).reverse_each do |calls|
             forwarded = []
-            each_conversion_call(graph, site) do |call|
-              projection = return_projection(graph, call, parents)
+            calls.each do |call, signature, projection|
               slots.each do |input|
                 _, value, source = block_operand(graph, call, input, signature, projection, pending: pending)
                 facts << value if value
-                forwarded.concat(source['alternatives'] || [source]) if source && parents
+                forwarded.concat(source['alternatives'] || [source]) if source
               end
             end
             break if forwarded.empty?
 
             slots = forwarded.uniq
-            signature = graph.method_signatures[site.caller_id]
-            site, parents = parents
           end
           facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
         end
 
-        def return_projection(graph, call, parents)
-          rest = call.metadata['forwarded_rest']
-          return unless rest && (parents || rest['writes'])
-
-          count = parents ? ForwardedArities.positional_count(parents.first, graph.method_signatures[call.caller_id]) : 0
-          ForwardedRest.new(rest, [count - rest.fetch('leading') - rest.fetch('trailing'), 0].max)
+        def return_bindings(graph, path)
+          widths = nil
+          path.reverse_each.map do |site, signature|
+            calls = []
+            each_conversion_call(graph, site) do |call|
+              rest = call.metadata['forwarded_rest']
+              if rest && (widths || rest['writes'])
+                (widths || [0]).each do |count|
+                  size = [count - rest.fetch('leading') - rest.fetch('trailing'), 0].max
+                  calls << [call, signature, ForwardedRest.new(rest, size)]
+                end
+              else
+                calls << [call, signature]
+              end
+            end
+            unless site.equal?(path.first.first)
+              widths = calls.map do |call, callee, projection|
+                ForwardedArities.positional_count(call, callee) + (projection&.size_delta || 0)
+              end.uniq
+            end
+            calls
+          end
         end
 
         def result_conversions(graph, site)
