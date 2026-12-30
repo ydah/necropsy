@@ -505,24 +505,33 @@ module Necropsy
         end
 
         def element_from_result(graph, call, index, id, binding)
-          pending = [[graph.unique_call_site(id), binding, call, []]]
+          pending = [[graph.unique_call_site(id), binding, call]]
           elements = []
-          seen = Set.new
+          histories = {}
+          widened = {}
           until pending.empty?
-            source, receiver, reader, path, invocations = pending.pop
+            source, receiver, reader, invocations = pending.pop
             next unless source
 
-            # A producer cycle can append the same mutations repeatedly.
-            next if path.include?(source.call_site_id)
-            next unless seen.add?([source.call_site_id, receiver, reader.metadata])
+            key = [source.call_site_id, receiver]
+            writes = Array(reader.metadata.dig('argument_result_ids', 'receiver:element:writes'))
+            seen = histories[key] ||= Set.new
+            if reader.metadata['opaque_element_write'] || seen.size >= FlowInterpreter::MAX_ATOMS
+              known = widened[key]
+              next if known && writes.all? { |write| known.include?(write) }
 
-            path += [source.call_site_id]
+              (widened[key] ||= Set.new).merge(writes)
+              reader = reader.with(metadata: reader.metadata.merge('opaque_element_write' => true))
+            else
+              next unless seen.add?(writes)
+            end
+
             returned_values(graph, source, binding: receiver, incoming: invocations) do |signature, producer, _, parents, context|
               next unless signature
 
               if signature['returned_parameter'] && producer.metadata['arguments']
                 elements.concat(parameter_elements(graph, reader, index, signature, producer, parents, context) do |origin, owner, projected|
-                  pending << [origin, owner, projected, path, parents.last]
+                  pending << [origin, owner, projected, parents.last]
                 end)
               else
                 elements << element_from_signature(graph, reader, index, signature)
@@ -560,8 +569,8 @@ module Necropsy
           if incoming
             sources = metadata.fetch('argument_result_ids')
             writes = incoming + Array(sources['receiver:element:writes'])
-            opaque ||= writes.size > FlowInterpreter::MAX_ATOMS
-            metadata['argument_result_ids'] = sources.merge('receiver:element:writes' => writes)
+            opaque ||= metadata['opaque_element_write'] || writes.size > FlowInterpreter::MAX_ATOMS
+            metadata['argument_result_ids'] = sources.merge('receiver:element:writes' => opaque ? writes.uniq : writes)
           end
           metadata['opaque_element_write'] = true if opaque
           reader.with(metadata: metadata)

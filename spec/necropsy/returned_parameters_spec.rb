@@ -13,6 +13,7 @@ RSpec.describe 'element conversions through a returned parameter' do
     ['items', 'Data.wrap({a: ARGV.empty? ? A.new : Data.replacement})[:a]', %w[A C]],
     ['items[:a] = Data.replacement; items', 'result = Data.wrap(Data.hash); result[:a] = B.new; result[:a]', %w[B]],
     ['return items if ARGV.empty?; items[:a] = Data.replacement; items', 'Data.wrap(Data.hash)[:a]', %w[A C]],
+    ['items.rotate!; items', 'Data.rotate(2).first', %w[A B C]],
     ['items', 'Data.wrap(Data.recursive)[:a]', %w[A]]
   ].each do |body, expression, used|
     it "tracks #{expression} from a wrapper that runs #{body}" do
@@ -33,6 +34,9 @@ RSpec.describe 'element conversions through a returned parameter' do
             def self.replacement = C.new
             def self.wrap(items)
               #{body}
+            end
+            def self.rotate(count)
+              count.zero? ? [A.new, B.new, C.new] : wrap(rotate(count - 1))
             end
             def self.recursive
               ARGV.empty? ? hash : wrap(recursive)
