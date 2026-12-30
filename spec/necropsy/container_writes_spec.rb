@@ -112,4 +112,21 @@ RSpec.describe 'conversions after local container writes' do
       expect(analyze(operation, methods: methods)).not_to include('Callback#to_proc')
     end
   end
+
+  ['discard(a)', 'a.itself.clear', 'a.to_a.clear'].product(['**opts', '*tail']).each do |mutation, forwarded|
+    it "keeps the original positions across #{mutation} before forwarding #{forwarded}" do
+      methods = <<~RUBY
+        def discard(values) = values.clear
+        def accept(first, item, **rest) = take(item)
+        def relay(cb, *tail, **opts)
+          a = []
+          a << Other.new
+          #{mutation}
+          a << Other.new
+          accept(*a, cb, #{forwarded})
+        end
+      RUBY
+      expect(analyze('relay(cb)', methods: methods)).not_to include('Callback#to_proc')
+    end
+  end
 end

@@ -182,7 +182,13 @@ module Necropsy
           metadata.merge('forwarded_rest' => rest.merge('indices' => indices, 'writes' => writes))
         end
 
-        def each_returned_call(graph, site)
+        def each_returned_call(graph, site, &)
+          if (original = site.metadata['unexpanded_positional_arguments'])
+            fallback = site.metadata.except('argument_value_facts', 'argument_result_ids', 'forwarded_parameters',
+                                            'forwarded_rest', 'unexpanded_positional_arguments')
+            each_returned_call(graph, site.with(metadata: fallback.merge(original, 'possible_arguments' => true)), &)
+          end
+
           metadata = expand_result_splats(graph, site)
           unknown_rest = metadata.dig('forwarded_rest', 'uncertain')
           unknown_keywords = metadata['uncertain_keyword_writes']
@@ -318,16 +324,6 @@ module Necropsy
 
           operand = block_operand(graph, site, slot, signature)
           yield(*operand) if operand
-
-          original = site.metadata['unexpanded_positional_arguments']
-          return unless original && slot.fetch('position').is_a?(Integer)
-
-          metadata = site.metadata.except('argument_value_facts', 'argument_result_ids', 'forwarded_parameters', 'forwarded_rest').merge(original)
-          fallback = block_operand(graph, site.with(metadata: metadata), slot, signature)
-          return unless fallback && fallback != operand
-
-          receiver, fact, source = fallback
-          yield receiver, fact&.merge('origin' => 'possible_collection_input'), source&.merge('possible' => true)
         end
 
         def block_operand(graph, site, slot, signature = nil, projection = nil)
