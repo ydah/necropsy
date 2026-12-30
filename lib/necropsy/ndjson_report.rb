@@ -34,7 +34,7 @@ module Necropsy
         if type == 'graph_metadata'
           raise ArgumentError, 'NDJSON contains data after graph_metadata' unless io.eof?
 
-          validate_counts!(report, counts)
+          validate_counts!(report, data, counts)
           return report.merge('graph' => graph)
         end
 
@@ -49,13 +49,22 @@ module Necropsy
       raise ArgumentError, "Invalid NDJSON syntax on line #{io.lineno}"
     end
 
-    def validate_counts!(report, counts)
+    def validate_counts!(report, metadata, counts)
       summary = report['summary']
       raise ArgumentError, 'NDJSON requires a summary and findings' unless summary.is_a?(Hash) && report['findings'].is_a?(Array)
 
       counts['findings'] = report['findings'].size
       %w[nodes edges entry_points findings].each do |field|
         raise ArgumentError, "NDJSON #{field} count differs from summary" unless summary[field] == counts[field]
+      end
+
+      resolutions = metadata.dig('observation', 'call_site_resolutions')
+      return unless resolutions.is_a?(Hash) && resolutions.key?('status_counts')
+
+      statuses = resolutions['status_counts']
+      unless statuses.is_a?(Hash) && statuses.values.all? { |value| value.is_a?(Integer) && value >= 0 } &&
+             statuses.values.sum == counts['resolutions']
+        raise ArgumentError, 'NDJSON resolution count differs from graph_metadata'
       end
     end
 

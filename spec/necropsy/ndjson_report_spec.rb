@@ -54,16 +54,29 @@ RSpec.describe 'NDJSON report input' do
     header, *rows, footer = records
     malformed = [
       [header], [header, *rows], [header, *rows.drop(1), footer], [header, header, footer], [header, footer, footer],
-      [header, '{', footer], [header, 'null', footer],
-      [header, rows.first.sub('"node"', '"unknown"'), footer],
-      [header, rows.first.sub('ndjson.v1', 'ndjson.v2'), footer],
-      [header, JSON.generate(JSON.parse(rows.first).merge('record' => 'call_site', 'data' => [])), footer]
+      [header, '{', *rows, footer], [header, 'null', *rows, footer],
+      [header, rows.first.sub('"node"', '"unknown"'), *rows, footer],
+      [header, rows.first.sub('ndjson.v1', 'ndjson.v2'), *rows.drop(1), footer],
+      [header, JSON.generate(JSON.parse(rows.first).merge('record' => 'call_site', 'data' => [])), *rows, footer]
     ]
 
     malformed.each do |lines|
       write_stream(lines)
       expect { compare(path, path) }.to raise_error(Necropsy::Error, /base diff report.*NDJSON/i)
     end
+  end
+
+  it 'rejects missing resolutions and malformed resolution counters when the footer supplies counts' do
+    footer = JSON.parse(records.last)
+    counts = footer.dig('data', 'observation', 'call_site_resolutions', 'status_counts')
+    expect(counts.values.sum).to be_positive
+
+    write_stream(records.reject { |line| JSON.parse(line)['record'] == 'resolution' })
+    expect { compare(path, path) }.to raise_error(Necropsy::Error, /NDJSON resolution/)
+
+    counts['complete'] = counts.fetch('complete').to_s
+    write_stream([*records[0...-1], JSON.generate(footer)])
+    expect { compare(path, path) }.to raise_error(Necropsy::Error, /NDJSON resolution/)
   end
 
   it 'keeps ordinary JSON independent of graph schema references in nested data' do
