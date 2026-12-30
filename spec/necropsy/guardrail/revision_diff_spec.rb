@@ -51,6 +51,22 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     expect(described_class.compare(root: root, base_revision: 'HEAD').dig('validation', 'comparable')).to be(true)
   end
 
+  it 'uses Git extended paths for long filenames and deeply nested Ruby files' do
+    root = create_project(files: {
+                            "lib/#{'価格表' * 13}\ninfo.rb" => "class Price\n  def total = 2\nend\n",
+                            "#{'lib/deep/' * 30}other.rb" => "class Offer\n  def price = 1\nend\n",
+                            'lib/ordinary.rb' => "class Normal\n  def live = 3\nend\n"
+                          })
+    git_run(root, 'init', '-q')
+    git_run(root, 'add', '.')
+    git_run(root, '-c', 'user.name=Necropsy Test', '-c', 'user.email=necropsy@example.test', 'commit', '-qm', 'long names')
+
+    result = described_class.compare(root: root, base_revision: 'HEAD')
+
+    expect(result.fetch('public_surface_changed')).to eq('added' => [], 'removed' => [], 'visibility_changed' => [])
+    expect(result.fetch('newly_unreachable')).to be_empty
+  end
+
   it 'supports a revision base against the current worktree' do
     Dir.mktmpdir do |root|
       write_project_file(root, '.necropsy.yml', { cache: { enabled: false } }.to_yaml)

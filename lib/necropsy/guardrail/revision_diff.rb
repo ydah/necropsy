@@ -95,8 +95,15 @@ module Necropsy
       end
 
       def extract_archive(archive, destination)
+        extended_path = nil
         Gem::Package::TarReader.new(archive).each do |entry|
-          relative = entry.full_name.to_s.sub(%r{\A\./}, '')
+          if entry.header.typeflag == 'x'
+            extended_path = pax_path(entry.read)
+            next
+          end
+
+          relative = (extended_path || entry.full_name).sub(%r{\A\./}, '')
+          extended_path = nil
           path = safe_archive_path(destination, relative)
           if entry.directory?
             FileUtils.mkdir_p(path)
@@ -111,6 +118,25 @@ module Necropsy
         end
       rescue Gem::Package::TarInvalidError, IOError => e
         raise Error, "Could not extract Git revision: #{e.message}"
+      end
+
+      def pax_path(data)
+        # PAX counts bytes including the length prefix and allows newlines in paths.
+        data = data.b
+        offset = 0
+        path = nil
+        while offset < data.bytesize
+          prefix = /\G(\d+) ([^=]+)=/.match(data, offset)
+          raise Error, 'Invalid Git archive extended header' unless prefix
+
+          offset += prefix[1].to_i
+          unless offset > prefix.end(0) && offset <= data.bytesize && data.getbyte(offset - 1) == 10
+            raise Error, 'Invalid Git archive extended record length'
+          end
+
+          path = data.byteslice(prefix.end(0)...(offset - 1)) if prefix[2] == 'path'
+        end
+        path
       end
 
       def safe_archive_path(destination, relative)
