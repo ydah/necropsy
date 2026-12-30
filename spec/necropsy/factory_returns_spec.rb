@@ -250,6 +250,27 @@ RSpec.describe 'conversions of factory return values' do
     expect_conversions(ids)
   end
 
+  [
+    ['{ key: Other.new }', 'items[:key] = Other.new', 'items[:key] = Factory.make', 'items[:key]'],
+    ['[Other.new]', 'items.push(Other.new)', 'items[0] = Factory.make', 'items.first']
+  ].each do |collection, edit, update, read|
+    it "keeps a new producer when #{edit} exhausts the edit history" do
+      body = "def self.items = #{collection}; def self.make = Callback.new"
+      repeated = "#{edit}; " * 24
+      ids = analyze(body, "items = Factory.items; #{repeated} #{update}; #{read}")
+      expect(ids & %w[Callback#to_s Callback#to_proc]).to be_empty
+      before = analyze(body, "items = Factory.items; #{repeated} selected = #{read}; #{update}; selected")
+      expect(before).to include('Callback#to_s', 'Callback#to_proc')
+    end
+  end
+
+  it 'falls back to possible values if a compacted write follows a different value' do
+    changes = 'items[:key] = Callback.new; items[:key] = Other.new; items[:key] = Callback.new;'
+    expression = "items = Factory.items; #{changes} selected = items[:key]; #{changes * 4} selected"
+    ids = analyze('def self.items = {}', expression)
+    expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
+  end
+
   it 'preserves possible converters when a write value may alias the selected element' do
     expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
     ids = analyze('def self.items = [Callback.new]', expression)
