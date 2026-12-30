@@ -156,12 +156,34 @@ module Necropsy
           source = graph.unique_call_site(id)
           return unless source
 
-          results = conversion_targets(graph, source).map { |target| graph.method_signatures.dig(target.graph_id, 'returned_arguments') }.uniq
+          targets = conversion_targets(graph, source)
+          return [] if targets.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
+
+          results = targets.map { |target| graph.method_signatures.dig(target.graph_id, 'returned_arguments') }.uniq
           results.first if results.one?
         end
 
-        def each_returned_call(graph, site)
+        def expand_result_splats(graph, site)
           metadata = site.metadata
+          expansions = nil
+          metadata['argument_result_ids']&.each_key do |key|
+            next unless key.start_with?('splat:')
+
+            values = returned_arguments(graph, site, key)
+            next unless values.is_a?(Array)
+
+            (expansions ||= {})[key.delete_prefix('splat:')] = [{ 'replace' => values }]
+          end
+          return metadata unless expansions
+
+          rest = metadata['forwarded_rest'] || { 'indices' => [], 'leading' => 0, 'trailing' => 0 }
+          indices = (rest.fetch('indices') + expansions.keys.map(&:to_i)).sort
+          writes = rest.fetch('writes', {}).merge(expansions)
+          metadata.merge('forwarded_rest' => rest.merge('indices' => indices, 'writes' => writes))
+        end
+
+        def each_returned_call(graph, site)
+          metadata = expand_result_splats(graph, site)
           unknown_rest = metadata.dig('forwarded_rest', 'uncertain')
           unknown_keywords = metadata['uncertain_keyword_writes']
           if (writes = metadata.dig('forwarded_rest', 'writes')) && writes.any? { |_, edits| edits.any? { |edit| edit['from_result'] } }

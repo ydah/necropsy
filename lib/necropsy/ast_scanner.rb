@@ -330,7 +330,7 @@ module Necropsy
     end
 
     def scan_file(file, parsed)
-      @collection_flow = CollectionFlow.new
+      @collection_flow = CollectionFlow.new(custom_nil_splat: class_data.key?('NilClass'))
       FileScanner.new(
         project: project,
         file: file,

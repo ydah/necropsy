@@ -187,6 +187,9 @@ module Necropsy
     end
 
     def record_argument_forwarding(metadata, argument, context, index)
+      if argument.is_a?(Prism::SplatNode) && (operand = argument.expression)
+        @collection_flow.record_splat_result(metadata, "splat:#{index}", operand, context.argument_fact(operand))
+      end
       parameters = context.method_parameters
       return unless parameters
 
@@ -386,6 +389,8 @@ module Necropsy
             end
             add_keyword_names(metadata, keywords.keys)
             metadata['possible_arguments'] = true
+          elsif (key = @collection_flow.record_splat_result(metadata, "keys:#{pair.location.start_offset}", pair.value, fact))
+            (metadata['keyword_sources'] ||= []) << { 'from_result' => key }
           end
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)

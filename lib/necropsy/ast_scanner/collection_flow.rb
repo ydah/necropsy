@@ -10,7 +10,8 @@ module Necropsy
       ITERATION_LIMITS = %w[cycle drop each_cons each_slice first max max_by min min_by take].to_set.freeze
       TABLE_CHANGES = %w[extend singleton_class define_singleton_method instance_eval instance_exec].freeze
 
-      def initialize
+      def initialize(custom_nil_splat:)
+        @custom_nil_splat = custom_nil_splat
         @sources = {}.compare_by_identity
         @argument_reads = []
         @reads = []
@@ -110,15 +111,32 @@ module Necropsy
         @converted_blocks[key] = possible ? 'possible' : 'direct' unless @converted_blocks[key] == 'direct'
       end
 
+      def record_splat_result(metadata, position, node, fact)
+        return unless node && fact
+
+        if fact.origin == 'call_result'
+          record_argument_result(metadata, position, node, fact)
+        elsif fact.exact_instance_types? || fact.exact_class_object? || (fact.kind == :nil && @custom_nil_splat)
+          record_argument_source(metadata, position, node)
+        end
+      end
+
+      def record_splat_conversion(operand, site)
+        (@results ||= {}.compare_by_identity)[operand] = site
+      end
+
       def record_argument_result(metadata, position, node, fact)
         key = source_key(node, fact)
-        return unless key
+        record_argument_source(metadata, position, key) if key
+      end
 
+      def record_argument_source(metadata, position, key)
         unless metadata.key?('argument_result_ids')
           metadata['argument_result_ids'] = {}
           (@argument_results ||= []) << metadata['argument_result_ids']
         end
         metadata['argument_result_ids'][position.to_s] = key
+        position
       end
 
       def record_container(node, context)
@@ -332,7 +350,7 @@ module Necropsy
           next argument unless argument.is_a?(Prism::SplatNode)
 
           fact = context.argument_fact(argument.expression)
-          if fact&.kind == :nil || fact&.origin == 'empty_splat'
+          if (fact&.kind == :nil && !@custom_nil_splat) || fact&.origin == 'empty_splat'
             yield :positional
             next []
           end

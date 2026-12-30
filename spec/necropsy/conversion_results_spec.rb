@@ -286,4 +286,68 @@ RSpec.describe 'implicit conversions on method results' do
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
     end
   end
+
+  [
+    'run(*items)', 'list = items; run(*list)', 'run(*empty, *items)', 'run(*empty, Callback.new)',
+    'first(*items, Other.new)', 'last(Other.new, *items)', 'first(*items, *args)', 'last(*args, *items)',
+    'named(**options)', 'keys = options; named(**keys)', 'named(cb: Other.new, **options)',
+    'named(**opts, **options)', 'named(**options, **opts)', 'new(*items)', 'send(:run, *items)',
+    'run(*Box.new)', 'named(**Box.new)', 'run(*[*items])', 'named(**{**options})'
+  ].each do |operation|
+    it "binds arguments expanded from a return value in #{operation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Other.new)')
+        class Box
+          def to_a = [Callback.new]
+          def to_hash = { cb: Callback.new }
+        end
+        class Factory
+          def initialize(cb) = [1].map(&cb)
+          def self.items = [Callback.new]
+          def self.options = { cb: Callback.new }
+          def self.empty = []
+          def self.run(cb) = [1].map(&cb)
+          def self.first(cb, other) = run(cb)
+          def self.last(other, cb) = run(cb)
+          def self.named(cb:) = run(cb)
+          def self.start(*args, **opts); #{operation}; end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc')
+    end
+  end
+
+  ['run(*nil)', 'value = nil; run(*value)', 'run(*nil, Callback.new)'].each do |operation|
+    it "uses a project-defined NilClass#to_a for #{operation}" do
+      returned = operation.include?('Callback.new') ? '[]' : '[Callback.new]'
+      report = analyze(<<~RUBY, 'Factory.start')
+        class NilClass
+          def to_a = #{returned}
+        end
+        class Factory
+          def self.run(cb) = [1].map(&cb)
+          def self.start; #{operation}; end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).not_to include('NilClass#to_a')
+    end
+  end
+
+  it 'preserves a trailing callback when NilClass keeps the built-in splat behavior' do
+    report = analyze(<<~RUBY, 'Factory.start')
+      class NilClass
+        def unrelated = true
+      end
+      class Factory
+        def self.run(cb) = [1].map(&cb)
+        def self.start = run(*nil, Callback.new)
+      end
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Callback#to_proc')
+    expect(ids).to include('NilClass#unrelated')
+  end
 end

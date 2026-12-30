@@ -143,6 +143,10 @@ module Necropsy
         return alternatives.each { |input| record_syntax_call(operand, context, message, operation, input) }
       end
 
+      if operation == 'splat' && fact&.kind == :nil && class_data.key?('NilClass')
+        instantiated_classes << 'NilClass'
+        fact = ValueFact.instance_types(['NilClass'])
+      end
       if fact&.exact_instance_types? || fact&.exact_class_object?
         owners = fact.values.select { |owner| class_data.key?(owner) }
         kind = fact.kind == :instance_types ? :instance : :constant
@@ -223,6 +227,7 @@ module Necropsy
         source_node: operand, context: context, role: :call, message: message,
         receiver_kind: kind, receiver_name: owners.first, metadata: metadata
       )
+      @collection_flow.record_splat_conversion(operand, site) if %w[splat keyword_splat].include?(operation)
       call_sites << site
       site
     end
