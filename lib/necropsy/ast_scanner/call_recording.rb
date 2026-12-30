@@ -91,8 +91,12 @@ module Necropsy
 
       facts = []
       values.each do |argument|
-        if argument.is_a?(Prism::KeywordHashNode)
+        case argument
+        when Prism::KeywordHashNode
           record_keyword_arguments(metadata, argument, context)
+          facts << nil
+        when Prism::SplatNode, Prism::ForwardingArgumentsNode
+          record_argument_forwarding(metadata, argument, context, facts.size)
           facts << nil
         else
           facts << call_argument_fact(argument, context, metadata, facts.size)
@@ -101,12 +105,38 @@ module Necropsy
       metadata['argument_value_facts'] = facts if facts.any?
     end
 
+    def record_argument_forwarding(metadata, argument, context, index)
+      parameters = context.method_parameters
+      return unless parameters
+
+      if argument.is_a?(Prism::ForwardingArgumentsNode)
+        metadata['forwarded_keywords_except'] = []
+      elsif !forwarded_rest?(parameters.rest, argument.expression, context)
+        return
+      end
+
+      metadata['forwarded_rest'] = {
+        'index' => index, 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
+      }
+    end
+
+    def forwarded_rest?(rest, operand, context)
+      return false unless rest.is_a?(Prism::RestParameterNode) || rest.is_a?(Prism::KeywordRestParameterNode)
+      return rest.name.nil? unless operand
+
+      rest.name && parameter_name(operand, context, context.flow_result&.fact_for(operand)) == rest.name
+    end
+
     def record_keyword_arguments(metadata, argument, context)
       keywords = {}
       argument.elements.each do |pair|
+        if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
+          metadata['forwarded_keywords_except'] = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+        end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 
         name = pair.key.unescaped
+        metadata['forwarded_keywords_except']&.push(name)
         metadata['forwarded_parameters']&.delete(name)
         keywords[name] = call_argument_fact(pair.value, context, metadata, name)
       end
@@ -274,7 +304,9 @@ module Necropsy
     def record_initialize_call(node, context, receiver, site)
       return unless node.name == :new
 
-      metadata = site.metadata.slice('arguments', 'argument_value_facts', 'keyword_value_facts', 'forwarded_parameters').merge(
+      metadata = site.metadata.slice(
+        'arguments', 'argument_value_facts', 'keyword_value_facts', 'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except'
+      ).merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true
       )

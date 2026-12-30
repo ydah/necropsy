@@ -443,4 +443,106 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     RUBY
     expect(statuses(report)).to include('Other#to_proc' => :unreachable)
   end
+
+  [
+    ['value', '...', 'run(...)', 'Callback.new'],
+    ['value', '*args', 'run(*args)', 'Callback.new'],
+    ['value', '*', 'run(*)', 'Callback.new'],
+    ['value', '...', 'send(:run, ...)', 'Callback.new'],
+    ['value', '...', 'Consumer.instance_method(:run).bind_call(self, ...)', 'Callback.new'],
+    ['value', 'ignored, ...', 'run(...)', 'Other.new, Callback.new'],
+    ['ignored, value', '...', 'run(Other.new, ...)', 'Callback.new'],
+    ['*ignored, value', '*args, tail', 'run(*args)', 'Callback.new, Other.new'],
+    ['value = Callback.new', '*args', 'run(*args)', ''],
+    ['value = Other.new', '*args', 'run(*args)', 'Callback.new'],
+    ['value:', '...', 'run(...)', 'value: Callback.new'],
+    ['value:', '**', 'run(**)', 'value: Callback.new'],
+    ['value:', '**opts', 'run(**opts)', 'value: Callback.new'],
+    ['value:', '**opts', 'run(value: Other.new, **opts)', 'value: Callback.new'],
+    ['value:', '**opts', 'run(**opts, value: Callback.new)', 'value: Other.new'],
+    ['value: Callback.new', 'value:, **opts', 'run(**opts)', 'value: Other.new'],
+    ['value: Other.new', '**opts', 'run(**opts)', 'value: Callback.new'],
+    ['value', '*args', 'copy = args; run(*copy)', 'Callback.new'],
+    ['value', '*args', 'args = [Callback.new]; run(*args)', 'Other.new'],
+    ['value', '*args', '[[Callback.new]].each { |args| run(*args) }', 'Other.new']
+  ].each do |parameters, relay, dispatch, arguments|
+    it "binds #{parameters} via #{relay} and #{dispatch} with (#{arguments})" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def run(#{parameters}) = [1].map(&value)
+          def start(#{relay})
+            #{dispatch}
+          end
+        end
+        Consumer.new.start(#{arguments})
+      RUBY
+    end
+  end
+
+  it 'does not activate a keyword default overridden by forwarded nil' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(value: Callback.new) = [1].map(&value)
+        def self.start(**opts) = run(**opts)
+      end
+      Consumer.start(value: nil)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+  end
+
+  it 'follows forwarding across a constructor' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def initialize(value) = [1].map(&value)
+        def self.build(...) = new(...)
+      end
+      Consumer.build(Callback.new)
+    RUBY
+  end
+
+  it 'terminates a recursive forwarding chain that drops parameters' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(value) = [1].map(&value)
+        def self.start(first, ...)
+          return start(...) if first == :skip
+
+          run(...)
+        end
+      end
+      Consumer.start(:skip, :ok, Callback.new)
+    RUBY
+  end
+
+  it 'uses a leading argument for a required post parameter when forwarding an empty array' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(*others, value) = [1].map(&value)
+        def self.start(*args) = run(Callback.new, *args)
+      end
+      Consumer.start
+    RUBY
+  end
+
+  it 'does not convert a trailing literal if every direct call forwards too many arguments' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(other, value) = [1].map(&value)
+        def self.start(*args) = run(*args, Callback.new)
+      end
+      Consumer.start(nil, nil) rescue nil
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+  end
+
+  it 'keeps a trailing literal if any call forwards the right number of arguments' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(other, value) = [1].map(&value)
+        def self.start(*args) = run(*args, Callback.new)
+      end
+      Consumer.start(nil, nil) rescue nil
+      Consumer.start(nil)
+    RUBY
+  end
 end

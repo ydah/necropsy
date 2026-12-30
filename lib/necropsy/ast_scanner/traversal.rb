@@ -184,13 +184,17 @@ module Necropsy
       slot
     end
 
-    def argument_parameter(operand, context, fact)
-      parameters = context.method_parameters
-      return unless parameters && operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
-
+    def parameter_name(operand, context, fact)
+      return unless operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
       return if context.shadowed_parameters&.include?(operand.name)
 
-      name = fact&.summary ? fact.summary.fetch('local').to_sym : operand.name
+      fact&.summary ? fact.summary.fetch('local').to_sym : operand.name
+    end
+
+    def argument_parameter(operand, context, fact)
+      parameters = context.method_parameters
+      return unless parameters && (name = parameter_name(operand, context, fact))
+
       parameters.requireds.each_with_index do |parameter, index|
         return [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
       end

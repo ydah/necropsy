@@ -76,6 +76,7 @@ module Necropsy
           return [] if pending.empty?
 
           callers = conversion_callers(graph)
+          position_limit = nil
           seen = Set.new
           inputs = {}
           pending.each do |request|
@@ -91,7 +92,15 @@ module Necropsy
                 next
               end
 
-              receiver, fact, source = block_operand(site, slot)
+              signature = graph.method_signatures[id]
+              next if site.metadata['forwarded_rest'] && impossible_rest_call?(graph, callers, site, signature)
+
+              receiver, fact, source = block_operand(site, slot, signature)
+              if source && site.metadata['forwarded_rest'] && source['position'].is_a?(Integer)
+                # Recursive forwarding can shift a slot beyond every concrete call in the project.
+                position_limit ||= graph.call_sites.lazy.map { |call| call.metadata.dig('arguments', 'positional_count').to_i }.max + 1
+                next if source['position'].abs > position_limit || source.fetch('trailing', 0) > position_limit
+              end
               pending << [site.caller_id, source] if source
               (inputs[site.call_site_id] ||= [site, []]).last << [receiver, fact] if fact
             end
@@ -141,7 +150,29 @@ module Necropsy
           end
         end
 
-        def block_operand(site, slot)
+        def impossible_rest_call?(graph, callers, site, signature)
+          return false unless signature&.fetch('complete', false) && site.metadata.dig('arguments', 'keywords').empty?
+          return false if site.metadata['unbound_receiver']
+
+          wrapper = graph.nodes.exact(site.caller_id)
+          incoming = callers[wrapper.name][site.caller_id] if wrapper
+          return false unless incoming
+
+          rest = site.metadata.fetch('forwarded_rest')
+          fixed = site.metadata.dig('arguments', 'positional_count') - 1
+          allowed = signature.fetch('minimum_positionals')..signature['maximum_positionals']
+          incoming.each do |call|
+            arguments = call.metadata['arguments']
+            return false unless arguments&.fetch('complete', false) && arguments.fetch('keywords').empty?
+            return false if call.metadata['unbound_receiver']
+
+            count = [arguments.fetch('positional_count') - rest.fetch('leading') - rest.fetch('trailing'), 0].max
+            return false if allowed.cover?(fixed + count)
+          end
+          graph.entry_points.none? { |entry| entry.definition_id == wrapper.graph_id || entry.node_id == wrapper.symbol_id }
+        end
+
+        def block_operand(site, slot, signature)
           position = slot.fetch('position')
           arguments = site.metadata.fetch('arguments')
           if position.is_a?(String)
@@ -149,12 +180,24 @@ module Necropsy
             receiver = "keyword_#{position}"
             supplied = arguments.fetch('keywords').include?(position)
             fact = site.metadata.dig('keyword_value_facts', position)
+            excluded = site.metadata['forwarded_keywords_except']
+            return [nil, nil, supplied ? slot.merge('default' => fact) : slot] if excluded && !excluded.include?(position)
           else
             bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
+            offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
             count = arguments.fetch('positional_count') - bound_receiver
+            if (rest = site.metadata['forwarded_rest'])
+              leading = rest.fetch('index') - offset
+              trailing = count - leading - 1
+              maximum = signature['maximum_positionals'] if signature&.fetch('complete', false)
+              position -= maximum if position >= 0 && maximum && position >= maximum - trailing
+              if position >= leading || (position.negative? && -position > trailing)
+                return [nil, nil, rest_slot(site, slot, position, leading, trailing)]
+              end
+            end
             position += count if position.negative?
-            supplied = position >= 0 && position < count - slot.fetch('trailing', 0)
-            index = position + bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
+            supplied = position >= slot.fetch('leading', 0) && position < count - slot.fetch('trailing', 0)
+            index = position + offset
             receiver = [:argument, index]
             fact = site.metadata.dig('argument_value_facts', index) if supplied
           end
@@ -168,6 +211,20 @@ module Necropsy
             source = source.merge('possible' => true) if source
           end
           [receiver, fact, source]
+        end
+
+        def rest_slot(site, slot, position, leading, trailing)
+          rest = site.metadata.fetch('forwarded_rest')
+          if position.negative?
+            source = slot.merge('position' => position + trailing - rest.fetch('trailing'), 'leading' => rest.fetch('leading'))
+            if -position <= leading + trailing
+              source['default'] = site.metadata.dig('argument_value_facts', rest.fetch('index') + position + trailing)
+            end
+            source
+          else
+            reserved = [slot.fetch('trailing', 0) - trailing, 0].max + rest.fetch('trailing')
+            slot.merge('position' => position - leading + rest.fetch('leading'), 'trailing' => reserved)
+          end
         end
 
         def block_conversion(graph, site, receiver, fact, index)
