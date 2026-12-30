@@ -21,6 +21,10 @@ RSpec.describe 'conversions after writes through a nested container alias' do
   end
 
   [
+    'items = [Original.new]; items << items; items[0] = Replacement.new; String(items[1][0])',
+    'items = { value: Original.new }; items[:self] = items; items[:value] = Replacement.new; String(items[:self][:value])',
+    'items = [Original.new]; outer = { items: items }; items << outer; items[0] = Replacement.new; String(outer[:items][1][:items][0])',
+    'items = [[Original.new]]; items << items; items[1][0][0] = Replacement.new; String(items[1][0][0])',
     'outer = [[Original.new]]; alias_of_inner = outer[0]; alias_of_inner[0] = Replacement.new; String(outer[0][0])',
     'outer = { items: [Original.new] }; items = outer[:items]; items[0] = Replacement.new; String(outer[:items][0])',
     'outer = [{ "item" => Original.new }]; items = outer[0]; items["item"] = Replacement.new; String(outer[0]["item"])',
@@ -34,6 +38,81 @@ RSpec.describe 'conversions after writes through a nested container alias' do
       candidates = analyze(operation)
       expect(candidates).not_to include('Replacement#to_str')
       expect(candidates).to include('Original#to_str')
+    end
+  end
+
+  it 'keeps the current value after repeated writes through a recursive path' do
+    candidates = analyze(<<~RUBY)
+      items = [Original.new]
+      outer = [items]
+      middle = [outer]
+      items << middle
+      #{'items[1][0][0][0] = Replacement.new; ' * 32}
+      String(items[1][0][0][0])
+    RUBY
+    expect(candidates).not_to include('Replacement#to_str')
+    expect(candidates).to include('Original#to_str')
+  end
+
+  it 'keeps the unchanged sibling across a recursive write' do
+    candidates = analyze(<<~RUBY)
+      items = [nil, [Original.new]]
+      items << items
+      items[0] = [Replacement.new]
+      String(items[2][1][0])
+    RUBY
+    expect(candidates).not_to include('Original#to_str')
+    expect(candidates).to include('Replacement#to_str')
+  end
+
+  it 'retains the original recursive entries in the branch without the write' do
+    candidates = analyze(<<~RUBY)
+      items = [Original.new]
+      items << items
+      if ARGV.empty?
+        items[0] = Replacement.new
+      else
+        String(items[1][0])
+      end
+    RUBY
+    expect(candidates).not_to include('Original#to_str')
+    expect(candidates).to include('Replacement#to_str')
+  end
+
+  it 'keeps both values when a recursive receiver may be an alias' do
+    candidates = analyze(<<~RUBY)
+      items = [Original.new]
+      items << items
+      other = [Original.new]
+      other << other
+      selected = ARGV.empty? ? items : other
+      selected[0] = Replacement.new
+      String(items[1][0])
+    RUBY
+    expect(candidates).not_to include('Original#to_str', 'Replacement#to_str')
+  end
+
+  it 'round-trips recursive array arguments through the scan cache' do
+    source = <<~RUBY
+      class Original; private def to_proc = ->(value) { value }; end
+      class Replacement; private def to_proc = ->(value) { value }; end
+      class Consumer
+        def self.call(((_, callback), _)) = [1].map(&callback)
+      end
+      items = [nil, Original.new]
+      items[0] = items
+      items[1] = Replacement.new
+      Consumer.call(items)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      reports = Array.new(2) { Necropsy.analyze(root: root, profile: true) }
+      expect(reports.map { |report| report.performance_profile.fetch('scan_cache_status') }).to eq(%w[miss hit])
+      reports.each do |report|
+        candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+        expect(candidates).not_to include('Replacement#to_proc')
+        expect(candidates).to include('Original#to_proc')
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
     end
   end
 

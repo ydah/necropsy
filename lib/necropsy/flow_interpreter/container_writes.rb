@@ -97,16 +97,17 @@ module Necropsy
     def update_literal_container(receiver, node, arguments)
       return if node.block
 
+      pending = {}.compare_by_identity
       if (sources = @joined_facts[receiver])
         outcomes = sources.map do |source|
           consume_step!
-          update_container_source(source, node.name, arguments)
+          update_container_source(source, node.name, arguments, pending)
         end
         return if outcomes.any?(&:nil?)
 
         updated = join_facts(outcomes)
       else
-        updated = update_container_source(receiver, node.name, arguments)
+        updated = update_container_source(receiver, node.name, arguments, pending)
         return unless updated
       end
 
@@ -115,7 +116,10 @@ module Necropsy
         updated = join_facts([receiver, written]) if overrides.include?(node.name)
         @literal_overrides[updated] = overrides
       end
-      replacements = updated_container_aliases(receiver, updated, written, sources, outcomes)
+      replacements = updated_container_aliases(receiver, updated, sources, outcomes, pending)
+      pending.each do |fact, (literal, elements, source)|
+        register_container_write(fact, literal, elements, replacements, source)
+      end
       @locals.each do |name, value|
         next unless replacements.key?(value)
 
@@ -126,88 +130,102 @@ module Necropsy
       updated
     end
 
-    def updated_container_aliases(receiver, updated, written, sources, outcomes)
+    def updated_container_aliases(receiver, updated, sources, outcomes, pending)
       replacements = {}.compare_by_identity
       replacements[receiver] = updated
       return replacements unless sources || @fact_dependents.key?(receiver)
 
-      seen = {}.compare_by_identity
-      [updated, written, *outcomes].each { |fact| seen[fact] = true }
-      dependents = []
-      collect_container_dependents(receiver, seen, dependents)
-      sources&.each { |source| collect_container_dependents(source, seen, dependents) }
-
+      dependents = collect_container_dependents([receiver, *sources], updated)
       sources&.zip(outcomes)&.each { |source, outcome| replacements[source] = join_facts([source, outcome]) }
-      dependents.reverse_each do |fact|
-        next if replacements.key?(fact) || !current_fact(fact).equal?(fact)
-
-        replacement = refresh_container_members(fact, replacements)
-        next unless replacement
-
-        @frozen_facts[replacement] = true if @frozen_facts.key?(fact)
-        overrides = @literal_overrides&.[](fact)
-        @literal_overrides[replacement] = overrides if overrides
-        replacements[fact] = replacement
+      literals, joins = dependents.reject { |fact| replacements.key?(fact) || !current_fact(fact).equal?(fact) }
+                                  .partition { |fact| !@joined_facts.key?(fact) }
+      literals.each do |fact|
+        replacement = stage_container_write(@literal_containers[fact], pending)
+        record_container_replacement(fact, replacement, replacements) if replacement
+      end
+      joins.each do |fact|
+        replacement = join_facts(@joined_facts.fetch(fact).map { |source| replacements.fetch(source, source) })
+        record_container_replacement(fact, replacement, replacements)
       end
       replacements
     end
 
-    def collect_container_dependents(fact, seen, dependents)
-      return if seen.key?(fact)
-
-      consume_step!
-      seen[fact] = true
-      @fact_dependents[fact]&.each { |dependent| collect_container_dependents(dependent, seen, dependents) }
-      dependents << fact
+    def record_container_replacement(fact, replacement, replacements)
+      @frozen_facts[replacement] = true if @frozen_facts.key?(fact)
+      overrides = @literal_overrides&.[](fact)
+      @literal_overrides[replacement] = overrides if overrides
+      replacements[fact] = replacement
     end
 
-    def refresh_container_members(fact, replacements)
-      if (sources = @joined_facts[fact])
-        return join_facts(sources.map { |source| replacements.fetch(source, source) })
-      end
+    def collect_container_dependents(pending, updated)
+      seen = {}.compare_by_identity
+      seen[updated] = true
+      dependents = []
+      until pending.empty?
+        fact = pending.pop
+        next if seen.key?(fact)
 
-      literal = @literal_containers[fact]
-      case literal
-      when Prism::ArrayNode
-        elements = literal.elements.map { |node| copy_element_with_replacement(node, replacements) }
-        track_array_write(literal, elements)
-      when Prism::HashNode, Hash
-        pairs = literal.is_a?(Hash) ? literal : literal_pairs(literal)
-        track_hash_write(pairs.transform_values { |node| copy_element_with_replacement(node, replacements) }) if pairs
+        consume_step!
+        seen[fact] = true
+        dependents << fact
+        pending.concat(@fact_dependents[fact]) if @fact_dependents.key?(fact)
       end
+      dependents
     end
 
-    def copy_element_with_replacement(node, replacements)
-      fact = @value_facts[node]
-      return node unless replacements.key?(fact)
+    def stage_container_write(literal, pending, source: nil, elements: nil)
+      literal = literal_pairs(literal) if literal.is_a?(Prism::HashNode)
+      return unless literal
+
+      array = literal.is_a?(Prism::ArrayNode)
+      elements ||= array ? literal.elements : literal.values
+      return unless elements.all? { |element| @value_facts.key?(element) }
+
+      fact = ValueFact.new(kind: :container, exact: false, origin: :container_write, summary: { 'type' => array ? 'array' : 'hash' })
+      pending[fact] = [literal, elements, source]
+      fact
+    end
+
+    def register_container_write(fact, literal, elements, replacements, source)
+      # Resolve back edges after all versions exist so earlier reads keep their original entries.
+      if fact.summary['type'] == 'array'
+        elements = elements.map { |node| copy_element_with_replacement(node, replacements, source, fact) }
+        entries = elements.each_with_index.to_h { |node, index| [index.to_s, @value_facts.fetch(node)] }
+        literal = literal.copy(elements: elements)
+        members = entries.values
+      else
+        literal = literal.transform_values { |node| copy_element_with_replacement(node, replacements, source, fact) }
+        entries = { 'symbol' => {}, 'string' => {} }
+        literal.each { |(kind, key), node| entries.fetch(kind)[key] = @value_facts.fetch(node) }
+        members = entries.values.flat_map(&:values)
+      end
+      members.reject! { |member| member.equal?(fact) }
+      track_container(fact, literal, entries, members)
+    end
+
+    def copy_element_with_replacement(node, replacements, source, written)
+      fact = @value_facts.fetch(node)
+      replacement = fact.equal?(source) ? written : replacements.fetch(fact, fact)
+      return node if replacement.equal?(fact)
 
       read = node.copy
-      @value_facts[read] = replacements.fetch(fact)
+      @value_facts[read] = replacement
       read
     end
 
-    def update_container_source(source, name, arguments)
+    def update_container_source(source, name, arguments, pending)
       literal = @literal_containers[source]
       return unless literal && !@frozen_facts.key?(source)
 
-      literal.is_a?(Prism::ArrayNode) ? update_array(literal, name, arguments) : update_hash(literal, name, arguments)
-    end
+      if literal.is_a?(Prism::ArrayNode)
+        elements = edited_array(literal.elements.dup, name, arguments)
+        return unless elements && elements.size <= MAX_ATOMS
+        return if elements.any? { |item| item.is_a?(Prism::SplatNode) || item.is_a?(Prism::KeywordHashNode) }
 
-    def update_array(literal, name, arguments)
-      elements = edited_array(literal.elements.dup, name, arguments)
-      return unless elements && elements.size <= MAX_ATOMS
-      return if elements.any? { |item| item.is_a?(Prism::SplatNode) || item.is_a?(Prism::KeywordHashNode) }
-
-      track_array_write(literal, elements)
-    end
-
-    def track_array_write(literal, elements)
-      members = @value_facts.values_at(*elements)
-      return if members.any?(&:nil?)
-
-      updated = ValueFact.new(kind: :container, exact: false, origin: :container_write, summary: { 'type' => 'array' })
-      entries = members.each_with_index.to_h { |member, index| [index.to_s, member] }
-      track_container(updated, literal.copy(elements: elements), entries, members)
+        stage_container_write(literal, pending, source: source, elements: elements)
+      else
+        stage_container_write(edited_hash(literal, name, arguments), pending, source: source)
+      end
     end
 
     def literal_pairs(node)
@@ -221,7 +239,7 @@ module Necropsy
       end
     end
 
-    def update_hash(literal, name, arguments)
+    def edited_hash(literal, name, arguments)
       pairs = literal.is_a?(Hash) ? literal.dup : literal_pairs(literal)
       return unless pairs
 
@@ -247,18 +265,7 @@ module Necropsy
       end
       return if pairs.size > MAX_ATOMS
 
-      track_hash_write(pairs)
-    end
-
-    def track_hash_write(pairs)
-      entries = { 'symbol' => {}, 'string' => {} }
-      pairs.each do |(kind, key), value|
-        return nil unless @value_facts.key?(value)
-
-        entries[kind][key] = @value_facts[value]
-      end
-      updated = ValueFact.new(kind: :container, exact: false, origin: :container_write, summary: { 'type' => 'hash' })
-      track_container(updated, pairs, entries, entries.values.flat_map(&:values))
+      pairs
     end
 
     def edited_array(elements, name, arguments)
