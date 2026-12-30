@@ -684,26 +684,27 @@ module Necropsy
         receiver_kind = hash_value(summary, 'receiver_kind').to_s
         owners = Array(hash_value(summary, 'receiver_values')).map(&:to_s)
         owners = [caller&.owner].compact if owners.empty? && receiver_kind != 'unknown'
+        metadata = { 'symbol_reference' => true, 'original_message' => reflection }
         if site.metadata['unbound_receiver']
           return fallback_method_lookup(site, reason: 'unknown_receiver') if overridden_unbound_lookup?(site)
+          return literal_callable_lookup unless owners.any? && %w[bind_call call].include?(site.message)
 
           kind = receiver_kind == 'singleton_class' ? :constant : :instance
-          return unbound_callable_lookup(site, names, owners, reflection, kind)
+          metadata['unbound_reference'] = kind == :constant ? 'singleton_class' : 'instance'
+          reason = 'flow_instance_lookup'
+        else
+          return incomplete_method_lookup([], [], 'callable_invocation_missing') if owners.empty?
+
+          singleton = receiver_kind == 'constant' || (receiver_kind != 'instance' && singleton_self?(caller))
+          kind = singleton ? :constant : :instance
+          metadata['arguments'] = site.metadata['arguments'] if site.bound_method_invocation?
+          reason = 'callable_invocation'
         end
 
-        separators = callable_separators(caller, receiver_kind)
-        targets = names.flat_map do |name|
-          owners.flat_map { |owner| separators.flat_map { |separator| definitions_for("#{owner}#{separator}#{name}") } }
-        end.uniq(&:graph_id)
-        targets.select! { |target| target.visibility == :public } if reflection == 'public_method'
-        return incomplete_method_lookup([], [], 'callable_invocation_missing') if targets.empty?
-
-        MethodLookup.new(
-          targets: targets.sort_by(&:graph_id),
-          status: targets.length == names.length ? :complete : :partial,
-          lookup_chain: targets.map(&:owner).uniq,
-          reason: 'callable_invocation'
-        )
+        lookups = owners.product(names).map do |owner, name|
+          method_lookup(site.with(message: name, receiver_kind: kind, receiver_name: owner, metadata: metadata))
+        end
+        merge_flow_method_lookups(lookups, reason: reason)
       end
 
       def overridden_unbound_lookup?(site)
@@ -723,31 +724,8 @@ module Necropsy
         end
       end
 
-      def unbound_callable_lookup(site, names, owners, reflection, kind)
-        return literal_callable_lookup unless owners.any? && %w[bind_call call].include?(site.message)
-
-        lookups = owners.product(names).map do |owner, name|
-          reference = site.with(
-            message: name, receiver_kind: kind, receiver_name: owner,
-            metadata: {
-              'symbol_reference' => true, 'original_message' => reflection,
-              'unbound_reference' => kind == :constant ? 'singleton_class' : 'instance'
-            }
-          )
-          method_lookup(reference)
-        end
-        merge_flow_method_lookups(lookups)
-      end
-
       def literal_callable_lookup
         incomplete_method_lookup([], [], 'literal_callable_invocation')
-      end
-
-      def callable_separators(caller, receiver_kind)
-        return ['.'] if receiver_kind == 'constant'
-        return ['#'] if receiver_kind == 'instance'
-
-        [caller&.kind == :singleton_method ? '.' : '#']
       end
 
       def rta_candidates_for_receiver(site)

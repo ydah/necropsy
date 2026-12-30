@@ -115,13 +115,23 @@ module Necropsy
         def return_receiver_binding(graph, caller_id, call)
           kind = call.receiver_kind
           fact = call.metadata['receiver_value_fact']
+          if call.bound_method_invocation?
+            summary = fact.fetch('summary')
+            kind = summary['receiver_kind']&.to_sym
+            owners = summary['receiver_values']
+            fact = nil
+          end
           if %i[implicit self super].include?(kind)
             caller = graph.nodes.exact(call.caller_id)
             kind = caller&.kind == :instance_method || caller&.defined_via == :dynamic_define_method ? :instance : :constant
             owner = caller&.owner
           elsif %i[constant instance].include?(kind)
-            candidates = call.metadata['receiver_candidates']
-            owner = candidates&.find { |name| graph.class_info(name) } || call.receiver_name
+            candidates = owners || call.metadata['receiver_candidates']
+            owner = candidates&.find { |name| graph.class_info(name) } || owners&.first || call.receiver_name
+            if owners && owners.size > 1
+              type = kind == :constant ? :class_object : :instance_types
+              fact = ValueFact.new(kind: type, values: owners).to_h
+            end
           end
           return unless owner
 
