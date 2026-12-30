@@ -509,9 +509,17 @@ module Necropsy
           elsif values.is_a?(Hash) && index.is_a?(Array)
             owner = 'Hash'
             entries = { 'symbol' => values, 'string' => signature.fetch('returned_string_entries', {}) }
-            present = changed || entries.fetch(index.first).key?(index.last)
+            kind, names = index
+            selected = if names
+                         entries.fetch(kind).slice(*names).values
+                       elsif kind
+                         entries.fetch(kind).values
+                       else
+                         entries.values.flat_map(&:values)
+                       end
+            present = changed || !selected.empty?
             writers = Array(signature.dig('returned_readers', 'hash_writers'))
-            value = returned_hash_element(graph, call, entries, index, writers) if present
+            value = returned_hash_element(graph, call, entries, index, writers, selected) if present
           end
           return unless owner && (present || reader)
 
@@ -559,29 +567,27 @@ module Necropsy
           end.uniq
           return ValueFact.possible_receivers(values + new_values) if results.any? { |fact| fact&.[]('kind') == 'unknown' }
 
-          results.one? ? results.first : ValueFact.possible_receivers(results)
+          results.size == 1 ? results.first : ValueFact.possible_receivers(results)
         end
 
-        def returned_hash_element(graph, call, entries, index, writers)
+        def returned_hash_element(graph, call, entries, index, writers, values)
           writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
           possible = call.metadata['opaque_element_write']
-          values = [entries.dig(*index)]
-          return values.first unless writes || possible
+          return values.first if !writes && !possible && values.size == 1
 
           fallback = entries.values.flat_map(&:values)
+          kind, names = index
           Array(writes).each do |id|
             site = graph.unique_call_site(id)
             change = site&.metadata&.[]('element_write')
             updates = change&.[]('hash_entries')
-            replace = site && %w[clear replace].include?(site.message)
-            if site&.message == 'clear' && change
-              updates = {}
-            elsif !updates
+            updates = [] if site&.message == 'clear' && change
+            unless updates
               possible = true
               next
             end
 
-            fallback.concat(updates.values.flat_map(&:values))
+            fallback.concat(updates.map(&:last))
             next if possible
 
             if writers.include?(FlowInterpreter::ANY_HASH_WRITER) || writers.include?(site.message) || !native_collection_write?(graph, site, 'Hash')
@@ -589,17 +595,21 @@ module Necropsy
               next
             end
 
-            keys = updates.fetch(index.first, {})
-            next unless replace || keys.key?(index.last)
+            previous = values
+            values = [] if %w[clear replace].include?(site.message)
+            updates.each do |type, keys, value|
+              next if kind && type && type != kind
+              next if names && keys && !names.intersect?(keys)
 
-            value = keys[index.last]
-            possible = true if value&.[]('kind') == 'unknown'
-            alternative = keys.size > 1 && %w[[]= store].include?(site.message)
-            values = alternative || site.metadata['possible_element_write'] ? values | [value] : [value]
+              possible = true if value&.[]('kind') == 'unknown'
+              exact = kind && type && names&.one? && keys&.one?
+              values = exact ? [value] : values | [value]
+            end
+            values |= previous if site.metadata['possible_element_write']
           end
           return ValueFact.possible_receivers(fallback) if possible
 
-          values.one? ? values.first : ValueFact.possible_receivers(values)
+          values.size == 1 ? values.first : ValueFact.possible_receivers(values)
         end
 
         def native_collection_write?(graph, site, owner)
@@ -613,7 +623,7 @@ module Necropsy
           if ids
             classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false, binding: binding) }
             classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
-            result = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+            result = classes.size == 1 ? classes.first : ValueFact.possible_receivers(classes)
           elsif call.receiver_kind == :constant && call.receiver_name
             result = call.metadata['receiver_value_fact'] ||
                      ValueFact.new(kind: :class_object, values: [call.receiver_name], exact: true).to_h

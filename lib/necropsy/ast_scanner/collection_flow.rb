@@ -424,21 +424,20 @@ module Necropsy
       def hash_edit(args, message, context)
         case message
         when '[]=', 'store'
-          return unless args.size == 2 && (keys = hash_keys(args.first, context))
+          return unless args.size == 2 && (key = hash_key(args.first, context))
 
-          value = element_value(args.last, context)
-          { 'hash_entries' => { keys.first => keys.last.to_h { |name| [name, value] } } }
+          { 'hash_entries' => [[*key, element_value(args.last, context)]] }
         when 'replace', 'merge!', 'update'
           return if message == 'replace' && !args.one?
           return unless args.all? { |arg| arg.is_a?(Prism::HashNode) || arg.is_a?(Prism::KeywordHashNode) }
           return if args.sum { |arg| arg.elements.size } > FlowInterpreter::MAX_ATOMS
 
-          entries = {}
+          entries = []
           args.each do |arg|
             arg.elements.each do |pair|
               return nil unless pair.is_a?(Prism::AssocNode) && (key = hash_key(pair.key, context))
 
-              (entries[key.first] ||= {})[key.last] = element_value(pair.value, context)
+              entries << [*key, element_value(pair.value, context)]
             end
           end
           { 'hash_entries' => entries }
@@ -498,20 +497,18 @@ module Necropsy
       end
 
       def hash_key(node, context)
-        kind, names = hash_keys(node, context)
-        [kind, names.first] if names&.one?
-      end
-
-      def hash_keys(node, context)
         case node
         when Prism::SymbolNode then ['symbol', [node.unescaped]] if node.unescaped.valid_encoding?
         when Prism::StringNode then ['string', [node.unescaped]] if node.unescaped.valid_encoding?
         else
           fact = context.argument_fact(node)
-          return unless fact&.exact && !fact.nilable && %i[symbol_set string_set].include?(fact.kind)
+          return ['string', nil] if fact&.kind == :string_set
+
+          return [nil, nil] if node.is_a?(Prism::LocalVariableReadNode) && fact&.kind == :unknown
+          return unless fact&.kind == :symbol_set && fact.exact && !fact.nilable
           return unless fact.values.size.between?(1, FlowInterpreter::MAX_ATOMS) && fact.values.all?(&:valid_encoding?)
 
-          [fact.kind == :symbol_set ? 'symbol' : 'string', fact.values]
+          ['symbol', fact.values]
         end
       end
 

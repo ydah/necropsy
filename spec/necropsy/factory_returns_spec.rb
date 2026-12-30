@@ -231,6 +231,44 @@ RSpec.describe 'conversions of factory return values' do
     expect_conversions(ids)
   end
 
+  [
+    'items[key] = (key.replace("second"); Callback.new); items["first"]',
+    'items.store(key, (key.replace("second"); Callback.new)); items["second"]',
+    'key.replace("second"); items[key] = Callback.new; items[key]',
+    'Factory.change(key); items[key] = Callback.new; items["first"]',
+    'Factory.change(key); items.merge!(key => Callback.new); items["second"]'
+  ].each do |operation|
+    it "keeps both possible string entries for #{operation}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; key = 'first'; #{operation}")
+        def self.items = { "first" => Other.new, "second" => Other.new }
+        def self.change(key) = key.replace('second')
+      RUBY
+      expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+    end
+  end
+
+  it 'keeps symbol entries separate from writes with a mutable string key' do
+    ids = analyze('def self.items = { key: Callback.new }', 'items = Factory.items; key = "key"; items[key] = Other.new; items[:key]')
+    expect_conversions(ids)
+  end
+
+  it 'allows any of the possible symbol keys to be read after a conditional assignment' do
+    ids = analyze(<<~RUBY, 'items = Factory.items; key = ARGV.empty? ? :a : :b; items.update(key => Callback.new); items[key]')
+      def self.items = { a: nil, b: nil, c: Other.new, "a" => Other.new }
+    RUBY
+    expect_conversions(ids)
+  end
+
+  [
+    ['[nil]', 'items[0] = Callback.new if ARGV.empty?; items.first'],
+    ['{ key: nil }', 'items[:key] = Callback.new if ARGV.empty?; items[:key]']
+  ].each do |collection, operation|
+    it "retains a possible converter when the previous element is nil in #{collection}" do
+      ids = analyze("def self.items = #{collection}", "items = Factory.items; #{operation}")
+      expect_conversions(ids)
+    end
+  end
+
   it 'retains only the requested key across alternative hash factories' do
     ids = analyze(<<~RUBY, 'Factory.items[:key]')
       def self.left = { key: Callback.new, "key" => Other.new }
