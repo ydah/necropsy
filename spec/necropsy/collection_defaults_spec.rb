@@ -2,6 +2,33 @@
 
 RSpec.describe 'element conversions through returned collection parameters' do
   [
+    ['a = first, b = outer([a, a]).first, items = [b]', 'Factory.wrap.first', %w[First]],
+    ['a = first, b = outer([a, a]).first, items = [b]', 'Factory.wrap(Second.new).first', %w[Second]],
+    ['a = first, b = outer({ key: a })[:key], items = [b]', 'ChildFactory.forward.first', %w[Second]],
+    ['a = first, b = outer([a]).first, c = outer([b]).first, items = [c]', 'Factory.wrap.first', %w[First]],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[Second], '{ key: item }'],
+    ['item', 'Factory.wrap(Second.new)["key"]', %w[Second], '{ "key" => item }'],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[First], '{ key: first }'],
+    ['item', 'ChildFactory.forward(First.new)[:key]', %w[Second], '{ key: first }'],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[Second], '{ key: outer({ key: item })[:key] }'],
+    ['item, other = first', 'Factory.wrap(Second.new).first', %w[First Second], '[ARGV.empty? ? item : other]'],
+    ['item', 'Factory.wrap(Second.new).first', %w[First Second], '[ARGV.empty? ? item : first]'],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[First Second], '{ key: ARGV.empty? ? item : first }'],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[First Second], 'outer({ key: ARGV.empty? ? item : first })'],
+    ['item', 'Factory.wrap(Second.new).first', %w[First Second], '(v = [item]; def v.first = First.new; v)'],
+    ['item', 'Factory.wrap(Second.new)[:key]', %w[First Second], '(v = { key: item }; def v.[](k) = First.new; v)'],
+    ['item = first, items = [outer([item]).first]', 'Factory.wrap.first', %w[First]],
+    ['item = first, items = [outer([item]).first]', 'ChildFactory.forward.first', %w[Second]],
+    ['item = first, items = [outer([item]).first]', 'Factory.forward(Second.new).first', %w[Second]],
+    ['item = first, items = [outer([item]).first]', 'Factory.wrap(Factory.second).first', %w[Second]],
+    ['item = first, items = [outer([item]).first]', 'Factory.wrap(nil).first', []],
+    ['item = first, items = { key: outer({ key: item })[:key] }', 'Factory.wrap[:key]', %w[First]],
+    ['item = first, items = [outer([outer([item]).first]).first]', 'Factory.wrap(Second.new).first', %w[Second]],
+    ['item', 'Factory.wrap(Second.new).first', %w[Second], 'outer([item])'],
+    ['item', 'Factory.wrap(Second.new).first', %w[Second], 'outer(outer([item]))'],
+    ['item', 'Factory.wrap(Second.new).first', %w[Second], 'outer([outer([item]).first])'],
+    ['item', 'Factory.wrap(Second.new).first', %w[Second], '[item]'],
+    ['item', 'Factory.wrap(Second.new).first', %w[Second], '[outer([item]).first]'],
     ['items = [outer([first, unused]).first, unused]', 'Factory.wrap.first', %w[First]],
     ['items: [outer([first]).first, unused]', 'ChildFactory.forward.first', %w[Second]],
     ['items = { selected: pair.first }', 'Factory.wrap[:selected]', %w[First]],
@@ -63,7 +90,7 @@ RSpec.describe 'element conversions through returned collection parameters' do
     ['items = (ARGV.empty? ? [first] : nil)', 'Factory.wrap([Second.new])&.first', %w[Second]],
     ['items = (ARGV.empty? ? [first, unused] : [second])', 'Factory.wrap.first', %w[First Second]]
   ].each do |parameters, expression, expected, body, status|
-    it "tracks converters in String(#{expression}) with #{parameters}" do
+    it "tracks converters in String(#{expression}) with #{parameters} through #{body || 'items'}" do
       library = <<~SOURCE
         class First
           private def to_s = 'first'

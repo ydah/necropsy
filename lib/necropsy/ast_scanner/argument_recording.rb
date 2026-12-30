@@ -520,12 +520,18 @@ module Necropsy
       literal.each do |(kind, name), node|
         next if fact.summary.dig('entries', kind, name, 'exact')
 
-        item = context.argument_fact(node) if context.default_expression
-        entries.fetch(kind)[name] = if item&.origin == 'unbound_local'
-                                      default_member_input(item, context, metadata)
-                                    else
-                                      @collection_flow.element_value(node, context, metadata)
-                                    end
+        item = context.argument_fact(node)
+        if context.default_expression && item&.origin == 'unbound_local'
+          entries.fetch(kind)[name] = default_member_input(item, context, metadata)
+          next
+        end
+
+        input = @collection_flow.element_value(node, context, metadata)
+        if input && item && !context.default_expression
+          slot = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)
+          input['parameter'] = slot if slot
+        end
+        entries.fetch(kind)[name] = input
       end
       value
     end

@@ -253,17 +253,20 @@ module Necropsy
       choices = sources.map { |source| returned_entries(flow, source) }
       return if choices.empty? || choices.include?(nil)
 
-      entries = choices.first.first
-      if choices.one? && entries.is_a?(Array) && entries.any? { |item| !item['exact'] || item['kind'] == 'container' } &&
-         flow.literal_containers&.key?(result)
+      values, strings = choices.first
+      if choices.one? && flow.literal_containers&.key?(result)
         metadata = method_signatures.fetch(context.current_caller_id)
-        signature['returned_array'] = array_argument_fact(result, context, metadata, returned: true)
+        if values.is_a?(Array) && values.any? { |item| !item['exact'] || item['kind'] == 'container' }
+          signature['returned_array'] = array_argument_fact(result, context, metadata, returned: true)
+        elsif strings && (values.values + strings.values).any? { |item| !item['exact'] }
+          signature['returned_hash'] = hash_argument_fact(result, context, metadata)
+          return
+        end
       end
       return unless choices.all? do |entries,|
         (entries.is_a?(Array) ? entries : entries.values).all? { |fact| fact['exact'] || fact['kind'] == 'container' }
       end
 
-      values, strings = choices.first
       compact = ->(fact) { fact if fact && (%w[instance_types class_object].include?(fact['kind']) || fact.dig('summary', 'receiver_choices')) }
       if choices.size > 1
         arrays = choices.map(&:first)
