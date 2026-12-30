@@ -320,6 +320,8 @@ It also follows the hooks on each known module passed to a mixin operation.
 For `Job = Class.new(Parent) { ... }` and `Feature = Module.new { ... }`,
 methods defined in the block belong to the new class or module. Constant
 lookup in the block still uses the surrounding lexical scope.
+With an explicit receiver, `Job.define_method(:run) { prepare }` defines
+`Job#run`. Necropsy records `Job#run` as the caller of `prepare`.
 
 Defining a method can call `method_added`. Removing or undefining one can
 call `method_removed` or `method_undefined`. Necropsy follows these hooks
@@ -349,6 +351,33 @@ Necropsy also follows `each` in a `for` loop and conversion methods such
 as `to_a` in `[*items]`, `to_hash` in `{ **options }` and `to_ary` in
 `first, second = pair`. Passing a known object as `&callback` can reach
 its `to_proc` method even if the receiving method never yields.
+
+`Array(items)` tries `to_ary` first. If that method is missing or returns
+`nil`, Ruby can call `to_a`. `Hash(options)` can call `to_hash`. Necropsy
+checks these conversions for known inputs, including simple factory
+results.
+
+For example, the call to `Report.rows` reaches `Formatter#to_proc` through
+a forwarded keyword argument.
+
+```ruby
+class Formatter
+  def self.build = new
+  def to_proc = ->(number) { number.to_s }
+end
+
+class Report
+  def self.render(formatter:) = [1, 2].map(&formatter)
+  def self.rows(...) = render(...)
+end
+
+Report.rows(formatter: Formatter.build)
+```
+
+Necropsy tracks positional and keyword arguments through `...`, `*args`
+and `**options`. Omitting an argument can activate a default that passing
+`nil` would skip. If a wrapper mutates the arguments or a factory returns
+different types, check the possible values before removing a converter.
 
 For a class that includes `Enumerable`, the point where iteration starts
 matters. In this example `first` can reach `Jobs#each`.
