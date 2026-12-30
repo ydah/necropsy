@@ -394,8 +394,21 @@ Report.rows(formatter: Formatter.build)
 
 Necropsy tracks positional and keyword arguments through `...`, `*args`
 and `**options`. Omitting an argument can activate a default that passing
-`nil` would skip. If a wrapper mutates the arguments or a factory returns
-different types, check the possible values before removing a converter.
+`nil` would skip. It also follows simple lambda calls and arguments
+expanded from arrays and hashes returned by a method.
+
+The same call can pass the formatter through a local hash.
+
+```ruby
+options = {}
+options[:formatter] = Formatter.build
+Report.rows(**options)
+```
+
+Necropsy tracks writes to small arrays and hashes, including writes
+through local aliases. When the contents can change before the call,
+the converter can appear as `blocked`. Check which values reach the
+call before removing it.
 
 For a class that includes `Enumerable`, the point where iteration starts
 matters. In this example `first` can reach `Jobs#each`.

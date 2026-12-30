@@ -13,7 +13,9 @@ All notable changes to Necropsy are documented in this file.
 - Track `Array()`, `Hash()` and `&callback` conversions on known factory
   results. Follow callback arguments through defaults, aliases, `super`,
   method objects and wrappers that forward positional or keyword arguments.
-  Keep arity checks conservative for splats of mutable arrays and hashes.
+  Trace simple lambda calls, local array and hash updates, and splats of
+  returned collections. Account for keyword hashes passed as positional
+  arguments across forwarding methods.
 - Follow implicit conversions in loops, splats, parallel assignment and
   block arguments. Track `Comparable`, `case` matchers and `method_missing`.
 - Track when readers consume lazy enumerators, including nested `chain`,
