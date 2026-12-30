@@ -79,6 +79,10 @@ module Necropsy
     private_constant :DEFINE_METHOD_DISPATCH
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
     CORE_CONSTANTS = %w[Object Class Module Kernel Struct Data Enumerable Comparable].freeze
+    ARRAY_REOPENING_CALLS = %i[
+      prepend class_eval class_exec module_eval module_exec define_method alias_method remove_method undef_method
+    ].freeze
+    private_constant :ARRAY_REOPENING_CALLS
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
       new: %w[inherited],
@@ -228,6 +232,8 @@ module Necropsy
       @unresolved_constant_writes = Set.new
       @uncertain_constant_ancestry = Set.new
       @const_get_overrides = Set.new
+      @array_reopenings = []
+      @native_array_iteration = false
       @dynamic_const_get_override = false
       @const_get_lookup = method(:reflected_constant_fact)
       @constant_mixins = {}
@@ -275,6 +281,9 @@ module Necropsy
       rescue EncodingError, SystemStackError
         next
       end
+      @native_array_iteration = !class_data.key?('Array') && @array_reopenings.none? do |name, nesting|
+        name.delete_prefix('::') == 'Array' || constant_namespace(constant_fact_for(name, nesting)) == 'Array'
+      end
       failures
     end
 
@@ -299,6 +308,7 @@ module Necropsy
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
+        native_array_iteration: @native_array_iteration,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
       ).analyze(node)
@@ -368,6 +378,10 @@ module Necropsy
         writes << [node.target, nil, nesting, file]
       when Prism::CallNode
         record_constant_mutation(node)
+        if node.receiver && (ARRAY_REOPENING_CALLS.include?(node.name) || DYNAMIC_SENDS.include?(node.name))
+          receiver = constant_name(node.receiver)
+          @array_reopenings << [receiver, nesting] if receiver
+        end
         case node.name
         when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
           mark_const_get_override(node.receiver, nesting, owner)

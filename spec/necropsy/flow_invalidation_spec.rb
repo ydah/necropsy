@@ -168,4 +168,28 @@ RSpec.describe 'Invalidation of reflective flow facts' do
       end
     end
   end
+
+  [
+    ['lib/z_override.rb', 'class Array; def each = yield(Callback.new); end'],
+    ['lib/z_override.rb', 'module Hooks; def each = yield(Callback.new); end; Array.prepend(Hooks)'],
+    ['lib/z_override.rb', 'Array.class_eval { def each = yield(Callback.new) }'],
+    ['lib/z_override.rb', 'List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }'],
+    ['spec/override_spec.rb', 'class Array; def each = yield(Callback.new); end']
+  ].each do |file, override|
+    it "does not assume literal yields after #{override} in #{file}" do
+      code = <<~RUBY
+        class Callback
+          def fire = 1
+        end
+        class Other
+          def fire = 2
+        end
+        [Other.new].each { |item| item.fire }
+      RUBY
+      with_project(files: { 'bin/run.rb' => code, file => override }) do |root|
+        report = Necropsy.analyze(root: root)
+        expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#fire')
+      end
+    end
+  end
 end

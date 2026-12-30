@@ -20,11 +20,12 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil)
+                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iteration: true)
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
       @on_uncertain_join = on_uncertain_join
+      @native_array_iteration = native_array_iteration
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -285,7 +286,7 @@ module Necropsy
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       if node.block.is_a?(Prism::BlockNode)
-        iteration = node.name if node.receiver.is_a?(Prism::ArrayNode) && arguments.empty?
+        iteration = node.name if @native_array_iteration && node.receiver.is_a?(Prism::ArrayNode) && arguments.empty?
         invalidate_block_effects(node.block, receiver_fact, arguments, iteration)
       end
       return callable_result(receiver_fact) if lambda
