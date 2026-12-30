@@ -456,6 +456,8 @@ module Necropsy
               pending << item
               indices.size
             end
+          elsif item.exact && item.kind == :container && item.summary&.[]('type') == 'hash'
+            hash_argument_fact(item, context, metadata)
           elsif %i[container callable_set].include?(item.kind)
             compact_receiver_fact(item)
           elsif item.exact

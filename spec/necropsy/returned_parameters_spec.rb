@@ -9,6 +9,10 @@ RSpec.describe 'element conversions through a returned parameter' do
     ['items.method(:store).call(:a, Data.replacement); items', 'Data.wrap(Data.hash)[:a]', %w[A C]],
     ['put = items.public_method(:[]=); put[0, Data.replacement]; items', 'Data.wrap(Data.array).first', %w[A C]],
     ['items', 'Data.select([Data.array, Data.array]).first', %w[B C]],
+    ['items', 'Data.select([[A.new], [A.new]]).first', %w[B C]],
+    ['items', 'Data.right([[A.new], [B.new, C.new]]).last', %w[C]],
+    ['items', 'Data.right([A.new, {a: B.new, b: A.new}])[:a]', %w[B]],
+    ['items', 'Data.right([A.new, [Data.replacement]]).first', %w[C]],
     ['items[0] = Data.replacement; items', 'Data.wrap(Data.array).first', %w[C]],
     ['items[0] = Data.replacement; items', 'Data.wrap([A.new, B.new]).first', %w[C]],
     ['items', 'Data.wrap({"a" => Data.replacement})["a"]', %w[C]],
@@ -38,6 +42,7 @@ RSpec.describe 'element conversions through a returned parameter' do
             def self.wrap(items)
               #{body}
             end
+            def self.right((_, items)) = items
             def self.select((left, right))
               left[0] = B.new
               right[0] = C.new

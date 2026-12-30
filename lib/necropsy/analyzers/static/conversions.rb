@@ -584,7 +584,7 @@ module Necropsy
           end
           case argument&.dig('summary', 'type')
           when 'array'
-            items = entries&.values || argument.dig('summary', 'arrays', 0)
+            items = entries&.values || argument.dig('summary', 'arrays', argument.dig('summary', 'root') || 0)
             { 'returned_arguments' => items.map(&resolve) } if items
           when 'hash'
             if entries
@@ -1073,7 +1073,7 @@ module Necropsy
             return nested_receivers(fact)
           end
 
-          fact = 0 if arrays
+          fact = fact.dig('summary', 'root') || 0 if arrays
           path.each_with_index do |index, depth|
             entries = if fact.is_a?(Integer)
                         arrays[fact]
@@ -1089,7 +1089,10 @@ module Necropsy
             fact = entries[index]
             yield fact['parameter'], path.drop(depth + 1) if fact.is_a?(Hash) && fact['parameter']
           end
-          fact if fact.is_a?(Hash)
+          return fact if fact.is_a?(Hash)
+          return unless fact.is_a?(Integer)
+
+          ValueFact.new(kind: :container, summary: { 'type' => 'array', 'arrays' => arrays, 'root' => fact }).to_h
         end
 
         def nested_receivers(fact)
