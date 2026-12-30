@@ -32,7 +32,8 @@ module Necropsy
         metadata['receiver_candidates'] = [receiver[:name]]
         metadata['unbound_receiver'] = true
       end
-      metadata['arguments'] = call_arguments(node, offset: reflective ? 1 : 0)
+      values = @collection_flow.expanded_arguments(node, context)
+      record_call_arguments(metadata, node, context, values, offset: reflective ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
@@ -40,11 +41,6 @@ module Necropsy
       end
       compact_receiver_fact = compact_receiver_fact(receiver_fact)
       metadata['receiver_value_fact'] = compact_receiver_fact if compact_receiver_fact
-      argument_facts = arguments(node).map do |argument|
-        fact = context.flow_result&.fact_for(argument)
-        fact&.exact_class_object? ? fact.to_h : compact_receiver_fact(fact)
-      end
-      metadata['argument_value_facts'] = argument_facts if argument_facts.any?
       load_reference = load_reference_metadata(node)
       metadata['load_reference'] = load_reference if load_reference
 
@@ -69,7 +65,6 @@ module Necropsy
       end
       if factory || RubyProtocols::ENUMERATOR_FACTORIES.include?(message)
         offset = metadata['dynamic_dispatch'] ? 1 : 0
-        values = @collection_flow.expanded_arguments(node, context)
         metadata['enumerator_methods'] = enumerator_methods(values[offset], context)
         metadata['enumerator_arguments'] = call_arguments(node, values: values, offset: offset + 1)
         count = values[offset + 1]
@@ -85,16 +80,28 @@ module Necropsy
         dynamic: dynamic,
         metadata: metadata
       )
-      @collection_flow.record_arguments(node, context, site) do |argument, fact|
-        if !fact && argument.is_a?(Prism::CallNode) && argument.name == :new
-          target = classify_receiver(argument, context)
-          ValueFact.instance_types([target[:name]]).to_h if target[:kind] == :instance && target[:name]
-        else
-          compact_receiver_fact(fact)
-        end
-      end
+      @collection_flow.record_arguments(node, context, site, values)
       @collection_flow.record_call(node, context, site, receiver_fact)
       site
+    end
+
+    def record_call_arguments(metadata, node, context, values, offset: 0)
+      metadata['arguments'] = call_arguments(node, offset: offset, values: values)
+      return if values.empty?
+
+      facts = values.map { |argument| argument_value_fact(argument, context) }
+      metadata['argument_value_facts'] = facts if facts.any?
+    end
+
+    def argument_value_fact(argument, context)
+      fact = context.flow_result&.fact_for(argument)
+      return fact.to_h if fact&.exact_class_object?
+      return compact_receiver_fact(fact) if fact&.exact
+      return @collection_flow.possible_instances(fact) if fact
+      return unless argument.is_a?(Prism::CallNode) && argument.name == :new
+
+      target = classify_receiver(argument, context)
+      ValueFact.instance_types([target[:name]]).to_h if target[:kind] == :instance && target[:name]
     end
 
     def enumerator_methods(selector, context)
@@ -164,7 +171,7 @@ module Necropsy
       return unless fact&.exact
       return unless %i[instance_types callable_set container].include?(fact.kind)
 
-      fact.to_h.merge('summary' => fact.summary)
+      fact.to_h
     end
 
     def call_block_kind(node, context)
@@ -183,7 +190,7 @@ module Necropsy
       end
     end
 
-    def record_instantiation(node, context)
+    def record_instantiation(node, context, site)
       return record_factory_instantiation(node, context) unless %i[new []].include?(node.name)
 
       receiver_fact = context.flow_result&.fact_for(node.receiver)
@@ -196,7 +203,7 @@ module Necropsy
       Array(receiver[:candidates] || receiver[:name]).each do |name|
         instantiated_classes << name unless receiver[:relative] && class_data.dig(name, :kind) == :module
       end
-      record_initialize_call(node, context, receiver)
+      record_initialize_call(node, context, receiver, site)
     end
 
     def class_constructor?(node, receiver, context)
@@ -235,11 +242,13 @@ module Necropsy
       { kind: :constant, name: context.owner, candidates: [context.owner], relative: relative }
     end
 
-    def record_initialize_call(node, context, receiver)
+    def record_initialize_call(node, context, receiver, site)
       return unless node.name == :new
 
-      metadata = { 'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
-                   'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'arguments' => call_arguments(node) }
+      metadata = site.metadata.slice('arguments', 'argument_value_facts').merge(
+        'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
+        'implicit_from' => 'new', 'implicit_private_dispatch' => true
+      )
       metadata['receiver_value_fact'] = receiver[:value_fact] if receiver[:value_fact]
       metadata['relative_constructor_receiver'] = true if receiver[:relative]
       add_scanned_call_site(

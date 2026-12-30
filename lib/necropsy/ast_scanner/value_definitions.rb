@@ -23,8 +23,8 @@ module Necropsy
       end
       return visit_children(node, context) unless kind || struct_or_data_definition?(node.value, context.lexical_nesting)
 
-      record_instantiation(node.value, context) if kind
       factory = build_call_site(node.value, context)
+      record_instantiation(node.value, context, factory) if kind
       call_sites << factory.with(metadata: factory.metadata.merge('value_factory' => true))
       arguments(node.value).each { |argument| visit(argument, context) }
       if kind

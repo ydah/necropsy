@@ -106,18 +106,10 @@ module Necropsy
         arguments.any?(Prism::SplatNode) ? expand_splats(arguments, context.flow_result) : arguments
       end
 
-      def record_arguments(node, context, site = nil)
-        arguments = node.arguments&.arguments || []
+      def record_arguments(node, context, site = nil, expanded = nil)
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
         collection = site && %w[chain zip].include?(site.message) && !site.metadata['finite_dynamic_dispatch']
-        if collection
-          arguments = expand_splats(arguments, context.flow_result) if arguments.any?(Prism::SplatNode)
-          facts = arguments.map do |argument|
-            fact = context.flow_result&.fact_for(argument)
-            fact&.exact_class_object? ? fact.to_h : possible_instances(fact) || yield(argument, fact)
-          end
-          site.metadata['collection_argument_facts'] = facts if facts.any? && facts != site.metadata['argument_value_facts']
-        end
+        arguments = collection ? expanded : node.arguments&.arguments || []
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
           key = source_key(argument, fact)

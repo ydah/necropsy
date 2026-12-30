@@ -77,6 +77,7 @@ module Necropsy
               if message == 'each' && (uncertain || (site.metadata['enumerator_escaped'] && !site.metadata['enumerator_consumed']))
                 metadata['possible_iteration'] = true
               end
+              metadata['possible_conversion'] = true if uncertain && message != 'each'
               if (arity = PROTOCOL_ARITIES[message])
                 metadata['arguments'] = { 'complete' => true, 'positional_count' => arity, 'keywords' => [] }
               elsif message == 'each' && site.metadata['arguments']
@@ -118,10 +119,7 @@ module Necropsy
           return [:instance, 'Enumerator::Chain', { 'receiver_call_site_id' => site.call_site_id }] if receiver == :collection_result
 
           argument_index = receiver[1] if receiver.is_a?(Array) && %i[argument collection_argument].include?(receiver.first)
-          if argument_index
-            facts = site.metadata['collection_argument_facts'] if receiver.first == :collection_argument
-            fact = (facts || site.metadata['argument_value_facts'])&.[](argument_index)
-          end
+          fact = site.metadata['argument_value_facts']&.[](argument_index) if argument_index
           fact = site.metadata.dig('receiver_value_fact', 'summary', 'element_fact') if receiver == :element_receiver
           if receiver.is_a?(Array) && receiver.first == :collection_argument && fact&.fetch('kind', nil) == 'container'
             owner = RubyProtocols::CONTAINER_OWNERS[fact.dig('summary', 'type')]

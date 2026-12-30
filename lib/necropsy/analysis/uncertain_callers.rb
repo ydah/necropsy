@@ -11,7 +11,7 @@ module Necropsy
       def call
         origins = propagate_uncertainty
         protect_module_function_sources
-        graph.remove_uninvoked_iterations do |blocker|
+        graph.remove_uninvoked_implicit_calls do |blocker|
           caller_id = dispatch_caller(blocker)
           producer = graph.nodes.exact(caller_id)
           next false unless producer&.method? && graph.analyze_source?(producer.file)

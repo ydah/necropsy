@@ -46,7 +46,7 @@ module Necropsy
           resolutions = []
           edge_evidences = sites.flat_map do |site|
             targets = rta_candidates(graph, site)
-            if site.metadata['possible_iteration'] && targets.any?
+            if (site.metadata['possible_iteration'] || site.metadata['possible_conversion']) && targets.any?
               scope = UnknownScope.new(scope_kind: :symbol, scope_value: targets.map(&:symbol_id).uniq.sort, match: :exact)
               resolutions << resolution_record(site, [], [], unknown_scope: scope)
               next []
@@ -231,7 +231,7 @@ module Necropsy
           targets = site.test ? lookup.targets : lookup.targets.reject(&:test)
           calls = conversion_hooks(graph, conversion)
           custom = calls.any?
-          conversion.metadata['possible_iteration'] = true if custom
+          conversion.metadata['possible_conversion'] = true if custom
           calls << conversion if targets.any?
           return calls if message == 'to_hash' || lookup.rejected_targets.any? { |target| target.reason == 'arity_mismatch' }
 
@@ -243,7 +243,7 @@ module Necropsy
             result = graph.method_lookup(callback)
             result.reason == 'core_protocol' || result.targets.any? { |target| callback.test || !target.test }
           end
-          callbacks.each { |call| call.metadata['possible_iteration'] = true } if custom || (!results.empty? && results != ['nil'])
+          callbacks.each { |call| call.metadata['possible_conversion'] = true } if custom || (!results.empty? && results != ['nil'])
           calls.concat(callbacks)
         end
 

@@ -526,10 +526,10 @@ module Necropsy
         return
       end
 
-      record_instantiation(node, context)
+      sites = build_call_sites(node, context).compact
+      record_instantiation(node, context, sites.first)
       record_symbol_reference(node, context)
       record_symbol_to_proc(node, context)
-      sites = build_call_sites(node, context).compact
       call_sites.concat(sites)
       record_reflected_method_changes(node, context, sites) if DYNAMIC_SENDS.include?(node.name)
       sites.each { |site| record_uncertainty(site) if site.dynamic }
@@ -606,7 +606,12 @@ module Necropsy
       if method_name
         record_macro_super(node, context, method_name.to_sym) if context.current_kind == :singleton_method
         zsuper = node.is_a?(Prism::ForwardingSuperNode)
-        metadata = { 'super' => true, 'zsuper' => zsuper, 'arguments' => zsuper ? incomplete_arguments : call_arguments(node) }
+        metadata = { 'super' => true, 'zsuper' => zsuper }
+        if zsuper
+          metadata['arguments'] = incomplete_arguments
+        else
+          record_call_arguments(metadata, node, context, @collection_flow.expanded_arguments(node, context))
+        end
         if !zsuper && RubyProtocols::ENUMERATOR_FACTORIES.include?(method_name)
           metadata['forwarded_enumerator_methods'] = enumerator_methods(arguments(node).first, context)
         end
