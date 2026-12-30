@@ -108,11 +108,7 @@ module Necropsy
               when Prism::CallNode
                 evaluate_call(node)
               when Prism::ForwardingSuperNode
-                (@super_locals ||= {}.compare_by_identity)[node] = @locals.transform_values do |value|
-                  fact = current_fact(value)
-                  @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container && @joined_facts.key?(fact)
-                  fact
-                end
+                record_super_locals(node)
                 evaluate_unsupported(node)
               when Prism::ReturnNode
                 evaluate_return(node)
@@ -450,7 +446,18 @@ module Necropsy
       track_container(container, entries, entries.values.flat_map(&:values))
     end
 
+    def record_super_locals(node)
+      locals = @locals
+      @block_scopes&.reverse_each { |block, outer| locals = outer.merge(locals.except(*block.locals)) }
+      (@super_locals ||= {}.compare_by_identity)[node] = locals.transform_values do |value|
+        fact = current_fact(value)
+        @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container && @joined_facts.key?(fact)
+        fact
+      end
+    end
+
     def evaluate_callable(node, locals: nil)
+      (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
       previous_invalidations = @invalidated_facts
       previous_mutable_constants = @external_mutable_facts
@@ -462,6 +469,7 @@ module Necropsy
       ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                     summary: { 'return_fact' => value.to_h })
     ensure
+      @block_scopes.pop
       @return_facts = previous_returns
       @invalidated_facts = previous_invalidations
       @external_mutable_facts = previous_mutable_constants
@@ -633,7 +641,9 @@ module Necropsy
         next if node.is_a?(Prism::LambdaNode) && !invoked
 
         depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
-        if LOCAL_WRITE.match?(node.type)
+        if node.is_a?(Prism::ForwardingSuperNode)
+          evaluate_body = true
+        elsif LOCAL_WRITE.match?(node.type)
           writes[node.name] = true if node.depth >= depth
           evaluate_body = true if node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth

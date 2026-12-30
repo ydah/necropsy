@@ -193,4 +193,81 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions through bare su
       expect(findings).to include('Other#to_proc' => :unreachable)
     end
   end
+
+  [
+    ['cb', 'cb, *args', 'args = args.dup'],
+    ['cb', '*args, cb', 'args = args.itself'],
+    ['*args, cb', '*args, cb', 'args = args.dup'],
+    ['cb', '*args', 'args = args.dup'],
+    ['cb', '*args', 'args = [*args]'],
+    ['cb', '*args', 'args = [args.first]'],
+    ['cb', 'cb, *args', 'args = []; cb = cb.itself'],
+    ['cb', 'cb', 'cb = cb.dup'],
+    ['cb', 'cb', 'cb ||= Other.new'],
+    ['cb', 'cb', 'cb = Other.new unless ARGV.empty?'],
+    ['cb:', '**opts', 'opts = opts.dup', 'cb: Callback.new'],
+    ['cb:', '**opts', 'opts = {**opts}', 'cb: Callback.new'],
+    ['cb:', '**opts', 'opts = {cb: opts[:cb]}', 'cb: Callback.new'],
+    ['cb:', 'cb:', 'cb = cb.itself', 'cb: Callback.new'],
+    ['value, cb', 'value, *args', 'args = [value]', 'Callback.new, Other.new'],
+    ['cb:, **extra', 'x:, **opts', 'opts = {cb: x}', 'x: Callback.new']
+  ].each do |parent, child, assignment, arguments|
+    it "keeps the input after #{assignment} before forwarding #{child} to #{parent}" do
+      findings = analyze(<<~RUBY)
+        class Parent
+          def run(#{parent}) = [1].map(&cb)
+        end
+        class Child < Parent
+          def run(#{child})
+            #{assignment}
+            super
+          end
+        end
+        Child.new.run(#{arguments || 'Callback.new'})
+      RUBY
+      expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+    end
+  end
+
+  it 'uses a resolved reassignment without reviving the original input' do
+    findings = analyze(<<~RUBY)
+      class Parent
+        def run(cb) = [1].map(&cb)
+      end
+      class Child < Parent
+        def build = Callback.new
+        def run(cb)
+          cb = build
+          super
+        end
+      end
+      Child.new.run(Other.new)
+    RUBY
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
+
+  [
+    ['cb = Callback.new', '[1].each { |cb| return super }'],
+    ['cb = Callback.new', '[Other.new].each { |cb| return super }'],
+    ['cb = Callback.new', '[Other.new].each { [Other.new].each { |cb| return super } }'],
+    ['cb = Other.new', '[1].each { cb = Callback.new; return super }']
+  ].each do |before, body|
+    it "uses method arguments at bare super in #{body}" do
+      findings = analyze(<<~RUBY)
+        class Parent
+          def run(cb) = [1].map(&cb)
+        end
+        class Child < Parent
+          def run(cb)
+            #{before}
+            #{body}
+          end
+        end
+        Child.new.run(Other.new)
+      RUBY
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
 end

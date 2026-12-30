@@ -128,12 +128,13 @@ module Necropsy
       end
       forwarding = parameters.keyword_rest.is_a?(Prism::ForwardingParameterNode)
       if parameters.rest.is_a?(Prism::RestParameterNode) || forwarding
-        rest = reassigned_super_rest(locals, parameters.rest&.name, context)
+        rest = reassigned_super_rest(locals, parameters.rest&.name)
         if rest&.exact && rest.summary&.fetch('type', nil) == 'array' && rest.summary.key?('entries')
-          positionals.concat(rest.summary.fetch('entries').values)
-        elsif rest
-          metadata['unknown_zsuper_rest'] = true
-        else
+          rest.summary.fetch('entries').each_value do |entry|
+            positionals << super_rest_entry(metadata, context, positionals.size, entry)
+          end
+        elsif rest&.kind != :nil
+          metadata['uncertain_super_rest'] = true if rest
           metadata['forwarded_rest'] = {
             'indices' => [positionals.size], 'leading' => leading.size, 'trailing' => parameters.posts.size
           }
@@ -146,8 +147,7 @@ module Necropsy
       metadata['argument_value_facts'] = positionals if positionals.any?
       keywords = implicit_super_keywords(metadata, context, locals, parameters, forwarding)
       metadata['arguments'] = {
-        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] ||
-          metadata['unknown_zsuper_rest'] || metadata['unknown_zsuper_keywords']),
+        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] || metadata['unknown_zsuper_keywords']),
         'positional_count' => positionals.size,
         'keywords' => keywords
       }
@@ -158,13 +158,14 @@ module Necropsy
       keywords = {}
       signature_keywords = parameters.keywords.map { |parameter| parameter.name.to_s }
       if parameters.keyword_rest.is_a?(Prism::KeywordRestParameterNode) || forwarding
-        rest = reassigned_super_rest(locals, parameters.keyword_rest.name, context) unless forwarding
+        rest = reassigned_super_rest(locals, parameters.keyword_rest.name) unless forwarding
         if rest&.exact && rest.summary&.fetch('type', nil) == 'hash' && rest.summary.key?('entries')
-          keywords.merge!(rest.summary.fetch('entries').fetch('symbol'))
+          rest.summary.fetch('entries').fetch('symbol').each do |name, entry|
+            keywords[name] = super_rest_entry(metadata, context, name, entry) unless signature_keywords.include?(name)
+          end
           metadata['unknown_zsuper_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
-        elsif rest
-          metadata['unknown_zsuper_keywords'] = true
-        else
+        elsif rest&.kind != :nil
+          metadata['uncertain_super_keywords'] = true if rest
           metadata['forwarded_keywords_except'] = signature_keywords
         end
       end
@@ -179,7 +180,7 @@ module Necropsy
 
     def super_argument_fact(metadata, context, locals, parameter, index, position = index)
       name = parameter.name if parameter.respond_to?(:name)
-      fact = super_local(locals, name, context)
+      fact = locals[name]
       fact = nil if fact && name.start_with?('_') && parameter_binding(context.method_parameters, name)&.first != parameter
       if !fact || fact.origin == 'unbound_local'
         binding = fact ? parameter_binding(context.method_parameters, fact.summary.fetch('local').to_sym) : [parameter, position]
@@ -199,18 +200,28 @@ module Necropsy
       end
       value = argument_value_fact(nil, context, fact)
       @collection_flow.record_argument_result(metadata, index, nil, fact) if !value && fact.origin == 'call_result'
+      unless fact.exact
+        slot = bound_parameter_slot(parameter, position, context).merge('possible' => true)
+        slot['fallback'] = true if fact.origin == 'call_result'
+        (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
+      end
       value
     end
 
-    def reassigned_super_rest(locals, name, context)
-      fact = super_local(locals, name, context)
+    def super_rest_entry(metadata, context, index, entry)
+      return entry if entry['exact']
+
+      binding = parameter_binding(context.method_parameters, entry.dig('summary', 'local').to_sym) if entry['origin'] == 'unbound_local'
+      slot = binding ? bound_parameter_slot(*binding, context) : { 'position' => index, 'possible' => true }
+      (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
+      nil
+    end
+
+    def reassigned_super_rest(locals, name)
+      fact = locals[name]
       return if fact&.origin == 'unbound_local' && fact.summary.fetch('local') == name.to_s
 
       fact
-    end
-
-    def super_local(locals, name, context)
-      locals[name] if name && !context.shadowed_parameters&.include?(name)
     end
 
     def record_argument_facts(metadata, context, values)

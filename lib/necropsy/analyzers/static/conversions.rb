@@ -200,7 +200,7 @@ module Necropsy
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
           if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
             arities.each_size(site, requirement, id) do |call, size, required, origins|
-              input = required ? slot : slot.merge('possible' => true)
+              input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
               operand = block_operand(graph, call, input, signature, size)
               yield(*operand, required, origins) if operand
             end
@@ -252,6 +252,7 @@ module Necropsy
             end
             if supplied
               source = site.metadata['forwarded_parameters']&.[](index.to_s)
+              source = nil if fact && source&.fetch('fallback', false)
               break
             end
 
@@ -265,6 +266,7 @@ module Necropsy
 
           if forwarded
             source = forwarded_keyword_slot(forwarded, source, fact)
+            source['possible'] = true if site.metadata['uncertain_super_keywords']
             fact = nil
           end
           if slot['possible']
@@ -288,8 +290,6 @@ module Necropsy
         end
 
         def positional_input(site, slot, signature, rest_size, position)
-          return if site.metadata['unknown_zsuper_rest']
-
           from_end = position.negative?
           bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
