@@ -245,11 +245,19 @@ module Necropsy
       end
     end
 
-    def record_returned_arguments(signature, flow, result)
+    def record_returned_arguments(signature, context, result)
+      flow = context.flow_result
       signature['returned_readers'] = flow.returned_readers if flow.returned_readers
       sources = @collection_flow.alternatives(result) || [result]
       choices = sources.map { |source| returned_entries(flow, source) }
       return if choices.empty? || choices.include?(nil)
+
+      entries = choices.first.first
+      if choices.one? && entries.is_a?(Array) && entries.any? { |item| !item['exact'] || item['kind'] == 'container' } &&
+         flow.literal_containers&.key?(result)
+        metadata = method_signatures.fetch(context.current_caller_id)
+        signature['returned_array'] = array_argument_fact(result, context, metadata, returned: true)
+      end
       return unless choices.all? do |entries,|
         (entries.is_a?(Array) ? entries : entries.values).all? { |fact| fact['exact'] || fact['kind'] == 'container' }
       end
@@ -490,7 +498,7 @@ module Necropsy
       elsif %w[new allocate].include?(method_context.current_method_name) && %w[super_node forwarding_super_node].include?(result.origin)
         signature['returns_super'] = true
       elsif result.readable_container?
-        record_returned_arguments(signature, method_context.flow_result, result)
+        record_returned_arguments(signature, method_context, result)
       elsif method_context.current_kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
         last = body.body.last
         last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)

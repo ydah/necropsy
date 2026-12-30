@@ -13,6 +13,10 @@ RSpec.describe 'element conversions through a returned parameter' do
     ['items', 'Data.right([[A.new], [B.new, C.new]]).last', %w[C]],
     ['items', 'Data.right([A.new, {a: B.new, b: A.new}])[:a]', %w[B]],
     ['items', 'Data.right([A.new, [Data.replacement]]).first', %w[C]],
+    ['items', 'Data.right(Data.pair).first', %w[B]],
+    ['items', 'Data.right(Data.pair).last', %w[C]],
+    ['items', 'Data.right(Data.ordered).last', %w[B]],
+    ['items', 'Data.right(Data.keyed)[:a]', %w[C]],
     ['items[0] = Data.replacement; items', 'Data.wrap(Data.array).first', %w[C]],
     ['items[0] = Data.replacement; items', 'Data.wrap([A.new, B.new]).first', %w[C]],
     ['items', 'Data.wrap({"a" => Data.replacement})["a"]', %w[C]],
@@ -42,6 +46,9 @@ RSpec.describe 'element conversions through a returned parameter' do
             def self.wrap(items)
               #{body}
             end
+            def self.pair = [A.new, [B.new, Data.replacement]]
+            def self.ordered = [B.new, Data.array]
+            def self.keyed = [A.new, {a: Data.replacement, b: B.new}]
             def self.right((_, items)) = items
             def self.select((left, right))
               left[0] = B.new

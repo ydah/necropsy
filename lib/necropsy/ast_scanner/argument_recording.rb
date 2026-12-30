@@ -434,7 +434,7 @@ module Necropsy
       argument_value_fact(argument, context, fact)
     end
 
-    def array_argument_fact(fact, context, metadata)
+    def array_argument_fact(fact, context, metadata, returned: false)
       entries = fact.summary['entries']
       return fact.to_h if entries&.each_value&.all? { |entry| entry['exact'] && !%w[container callable_set].include?(entry['kind']) }
 
@@ -461,7 +461,7 @@ module Necropsy
           elsif %i[container callable_set].include?(item.kind)
             compact_receiver_fact(item)
           elsif item.exact
-            item.to_h
+            item.to_h if !returned || item.exact_instance_types? || item.exact_class_object?
           else
             key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, item)
             source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)

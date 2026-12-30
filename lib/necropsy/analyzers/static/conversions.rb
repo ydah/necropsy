@@ -578,7 +578,7 @@ module Necropsy
 
         def collection_argument_signature(graph, call, argument, binding)
           entries = argument&.dig('summary', 'entries')
-          ids = call.metadata['argument_result_ids']
+          ids = argument&.[]('argument_result_ids') || call.metadata['argument_result_ids']
           resolve = lambda do |item|
             collection_item_from_result(graph, ids, item, binding: binding) if item.is_a?(Hash)
           end
@@ -980,7 +980,7 @@ module Necropsy
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
           excluded = site.metadata['forwarded_keywords_except']
-          receiver = fact = source = forwarded = possible_default = nil
+          receiver = fact = source = forwarded = possible_default = member_ids = nil
           step = 0
           loop do
             if (override = slot['keyword_overrides']&.[](position.to_s))
@@ -1022,7 +1022,11 @@ module Necropsy
               fact_key = 'argument_value_facts'
             end
             if supplied
-              fact = argument_result(graph, site, index, site.metadata.dig(fact_key, index), pending: pending, binding: binding)
+              if array_path && (ids = site.metadata.dig('argument_result_ids', index.to_s))
+                fact, member_ids = returned_array_input(graph, ids, binding)
+              else
+                fact = argument_result(graph, site, index, site.metadata.dig(fact_key, index), pending: pending, binding: binding)
+              end
               source = site.metadata['forwarded_parameters']&.[](index.to_s)
               source = nil if fact && source&.fetch('fallback', false)
               fact = slot['default'] if slot['or_default'] && !fact && !source
@@ -1055,7 +1059,10 @@ module Necropsy
             end
             if fact && (key = fact['argument_result'])
               direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
-              fact = argument_result(graph, site, key, direct, pending: pending, binding: binding)
+              ids = member_ids || site.metadata['argument_result_ids']
+              fact = result_from_producers(graph, ids&.[](key), direct, pending: pending, binding: binding)
+            elsif member_ids && fact&.[]('kind') == 'container'
+              fact = fact.merge('argument_result_ids' => member_ids)
             end
           end
           if slot['possible']
@@ -1063,6 +1070,24 @@ module Necropsy
             source = source.merge('possible' => true) if source
           end
           [receiver, fact, source]
+        end
+
+        def returned_array_input(graph, ids, binding)
+          inputs = Array(ids).flat_map do |id|
+            source = graph.unique_call_site(id)
+            next [] unless source
+
+            returned_values(graph, source, binding: binding) do |signature, _|
+              next unless signature
+
+              array = signature['returned_array']
+              if !array && (items = signature['returned_arguments']).is_a?(Array)
+                array = ValueFact.new(kind: :container, summary: { 'type' => 'array', 'arrays' => [items] }).to_h
+              end
+              [array, signature['argument_result_ids']] if array
+            end
+          end.uniq
+          inputs.first if inputs.size == 1
         end
 
         def destructured_argument(fact, path)
