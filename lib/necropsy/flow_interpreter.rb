@@ -9,6 +9,7 @@ require_relative 'flow_interpreter/rest_arguments'
 module Necropsy
   class FlowInterpreter
     DEFAULT_MAX_STEPS = 512
+    MAX_LOCAL_VISITS = DEFAULT_MAX_STEPS**2
     MAX_ATOMS = 8
     # Prism distinguishes implicit it reads from an ordinary local named it.
     IT_PARAMETER = :'<it>'
@@ -37,7 +38,7 @@ module Necropsy
       MUTATING_CALLS.include?(name) || (name != :! && name.end_with?('!'))
     end
 
-    def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
+    def initialize(constant_resolver:, max_steps: nil, constant_facts: {}, allow_constant_writes: true,
                    constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true,
                    native_lambda: true, core_container_overrides: {})
       @constant_resolver = constant_resolver
@@ -48,7 +49,8 @@ module Necropsy
       @core_container_overrides = core_container_overrides
       @native_raise = native_raise
       @native_lambda = native_lambda
-      @max_steps = Integer(max_steps)
+      @fixed_budget = !max_steps.nil?
+      @max_steps = @fixed_budget ? Integer(max_steps) : DEFAULT_MAX_STEPS
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
     end
@@ -86,6 +88,7 @@ module Necropsy
       @constant_facts = @initial_constant_facts.dup
       @external_mutable_facts = {}.compare_by_identity
       @steps = 0
+      @local_visits = 0
       begin
         result = return_fact(evaluate(body))
         readers = returned_reader_values(result) if @literal_overrides
@@ -120,20 +123,20 @@ module Necropsy
     # shortcut: recover stable bindings from completed statements, until exhausted flow can resume.
     def recover_conversion_facts(body)
       body = body.statements if body.is_a?(Prism::ProgramNode)
-      return unless body.is_a?(Prism::StatementsNode) && body.body.size <= @max_steps
+      remaining = @fixed_budget ? @max_steps : MAX_LOCAL_VISITS
+      return unless body.is_a?(Prism::StatementsNode) && body.body.size <= remaining
 
       bindings = {}
       body.body.each do |node|
         next unless node.is_a?(Prism::LocalVariableWriteNode) && node.depth.zero?
 
         fact = @value_facts[node]
-        bindings[node.name] = node if fact&.exact_instance_types? || fact&.exact_class_object?
+        bindings[node.name] = node if fact&.exact_instance_types? || fact&.exact_class_object? || fact&.origin == 'call_result'
       end
       return if bindings.empty?
 
       reads = []
       pending = [[body, 0]]
-      remaining = @max_steps
       until pending.empty?
         node, depth = pending.pop
         remaining -= 1
@@ -391,6 +394,7 @@ module Necropsy
       previous = @locals
       possible_override = @possible_override
       @possible_override = true
+      count_local_visits(locals)
       @locals = locals.dup
       value = evaluate(branch)
       [value, @locals, transfer?(value) ? value.kind : nil]
@@ -413,14 +417,19 @@ module Necropsy
     end
 
     def join_locals(branches, uncertain:)
-      branches.flat_map(&:keys).uniq.to_h do |name|
-        inputs = branches.map { |locals| locals.fetch(name) { missing_local(name) } }
-        if uncertain && inputs.any? { |input| !input.equal?(inputs.first) }
-          [name, possible_assignment(:rescue_write, inputs)]
-        else
-          [name, join_facts(inputs)]
+      joined = branches.first.dup
+      branches.drop(1).each { |locals| joined.merge!(locals) }
+      joined.each do |name, value|
+        if branches.all? { |locals| locals[name].equal?(value) }
+          joined[name] = current_fact(value)
+          next
         end
+
+        inputs = branches.map { |locals| locals.fetch(name) { missing_local(name) } }
+        changed = uncertain && inputs.any? { |input| !input.equal?(inputs.first) }
+        joined[name] = changed ? possible_assignment(:rescue_write, inputs) : join_facts(inputs)
       end
+      joined
     end
 
     def evaluate_logical(node)
@@ -1391,9 +1400,19 @@ module Necropsy
       end
     end
 
+    # A single pass over the syntax tree can still copy a growing scope at every branch.
+    def count_local_visits(locals = @locals)
+      @local_visits += locals.size
+      raise StepBudgetExceeded if !@fixed_budget && @local_visits > MAX_LOCAL_VISITS
+    end
+
     def consume_step!
       @steps += 1
-      raise StepBudgetExceeded if @steps > @max_steps
+      return if @steps <= @max_steps
+      # Allow one visit per distinct node, keeping a fixed budget for replay and auxiliary work.
+      return if !@fixed_budget && @steps - @value_facts.size <= @max_steps
+
+      raise StepBudgetExceeded
     end
   end
 end

@@ -91,6 +91,7 @@ module Necropsy
       @possible_override = true
       branches = choices.map do |receiver|
         consume_step!
+        count_local_visits(locals)
         @locals = locals.dup
         @invalidated_facts = invalidations.dup
         value = invoke_callable(node, receiver, arguments)
@@ -155,6 +156,7 @@ module Necropsy
       return callable_override_value(invocation, expression) unless expression.is_a?(Prism::LocalVariableReadNode)
 
       captures = !declaration.is_a?(Prism::DefNode) && scope.equal?(@block_scopes&.last&.first)
+      count_local_visits if captures
       locals = captures ? @locals.except(*declaration.locals) : {}
       each_lambda_argument(declaration, arguments) do |name, value, parameter|
         consume_step!
@@ -241,6 +243,7 @@ module Necropsy
     end
 
     def lambda_locals(node, arguments)
+      count_local_visits
       locals = @locals.except(*block_local_names(node))
       each_lambda_argument(node, arguments) do |name, value, parameter|
         value, locals = evaluate_branch(parameter.value, locals) if !value && parameter.respond_to?(:value)

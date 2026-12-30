@@ -163,6 +163,7 @@ module Necropsy
         (@rest_writes ||= {}.compare_by_identity)[updated] = RestWrite.new(receiver, name, args, rest_key(args.first))
       end
       updated = uncertain_join(:conditional_rest_write, [receiver, updated]) if conditional
+      count_local_visits
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
     end

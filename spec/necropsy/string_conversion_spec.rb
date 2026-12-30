@@ -29,6 +29,63 @@ RSpec.describe 'Kernel String conversion' do
     end
   end
 
+  it 'follows a long series of reassignments through the same method' do
+    calls = +"x = Used.new\n"
+    calls << ("x = Factory.wrap(x)\n" * 140)
+    calls << 'String(x)'
+    report = analyze(<<~RUBY, calls)
+      class Used
+        private def to_s = 'used'
+      end
+      class Unused
+        private def to_s = 'unused'
+      end
+      class Factory
+        def self.wrap(value) = value
+      end
+    RUBY
+
+    candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(candidates).not_to include('Used#to_s')
+    expect(candidates).to include('Unused#to_s')
+  end
+
+  it 'recovers untouched locals and factory results after a wide branch exceeds the budget' do
+    width = Necropsy::FlowInterpreter::DEFAULT_MAX_STEPS
+    calls = +"direct = Direct.new; made = Factory.make; via_string = Factory.build; replaced = Unused.new\n"
+    width.times { |i| calls << "x#{i} = nil\n" }
+    calls << ("x0 = nil if test\n" * width)
+    calls << <<~'RUBY'
+      replaced = Object.new
+      String(direct)
+      String(made)
+      "#{via_string}"
+      String(replaced)
+    RUBY
+    report = analyze(<<~RUBY, calls)
+      class Direct
+        private def to_s = 'direct'
+      end
+      class Wrapped
+        private def to_s = 'made'
+      end
+      class Interpolated
+        private def to_s = 'text'
+      end
+      class Unused
+        private def to_s = 'unused'
+      end
+      class Factory
+        def self.make = Wrapped.new
+        def self.build = Interpolated.new
+      end
+    RUBY
+
+    candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(candidates & %w[Direct#to_s Wrapped#to_s Interpolated#to_s]).to be_empty
+    expect(candidates).to include('Unused#to_s')
+  end
+
   it 'retains receiver-specific conversions beyond the flow step budget' do
     calls = +<<~RUBY
       stringified = Stringified.new

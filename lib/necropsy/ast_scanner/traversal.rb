@@ -177,6 +177,7 @@ module Necropsy
                   when Prism::EmbeddedVariableNode then part.variable
                   end
         operand = operand.body&.body&.last while operand.is_a?(Prism::ParenthesesNode)
+        fact ||= context.flow_result&.conversion_facts&.[](operand)
         if fact&.origin == 'call_result'
           @collection_flow.convert_result(operand, fact, 'to_s', false)
         elsif (alternatives = @collection_flow.alternatives(fact))

@@ -88,6 +88,36 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.issues).to eq(['step_budget'])
   end
 
+  it 'lets a single pass visit a wide scope without enlarging explicit limits' do
+    limit = described_class::DEFAULT_MAX_STEPS
+    source = Prism.parse("#{'work; ' * limit}Last.new").value
+    resolver = ->(name) { name }
+    result = described_class.new(constant_resolver: resolver).analyze(source)
+    fixed = described_class.new(constant_resolver: resolver, max_steps: limit).analyze(source)
+
+    expect(result.issues).to be_empty
+    expect(result.return_fact).to have_attributes(kind: :instance_types, values: ['Last'])
+    expect(fixed.issues).to eq(['step_budget'])
+  end
+
+  it 'bounds repeated evaluation of an already visited lambda body' do
+    limit = described_class::DEFAULT_MAX_STEPS
+    source = Prism.parse("x = First.new; f = -> { x = Last.new }; #{'f.call; ' * limit}x").value
+    result = described_class.new(constant_resolver: ->(name) { name }, on_uncertain_join: ->(*) {}).analyze(source)
+
+    expect(result.issues).to include('step_budget')
+    expect(result.steps).to be <= limit + result.value_facts.size + 1
+  end
+
+  it 'bounds repeated copies of wide local scopes' do
+    size = described_class::DEFAULT_MAX_STEPS
+    declarations = Array.new(size) { |i| "x#{i} = First.new;" }.join
+    source = Prism.parse(declarations + ('x0 = Last.new if test;' * (size + 1))).value
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source)
+
+    expect(result.issues).to include('step_budget')
+  end
+
   it 'keeps both method returns through deeply nested blocks' do
     depth = 30
     source = Prism.parse("#{'1.times {' * depth} return Early.new if flag #{'}' * depth}; Normal.new").value

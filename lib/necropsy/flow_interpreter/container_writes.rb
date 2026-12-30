@@ -276,6 +276,7 @@ module Necropsy
       pending.each do |fact, (literal, elements, source)|
         link_container_versions(fact, literal, elements, replacements, source)
       end
+      count_local_visits
       @locals.each do |name, value|
         next unless replacements.key?(value)
 
