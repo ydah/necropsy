@@ -231,7 +231,7 @@ module Necropsy
       if source.exact && (entries = source.summary&.[]('entries'))
         return [entries.values, false] if source.summary['type'] == 'array'
 
-        return [entries.fetch('symbol'), entries.fetch('string').any?]
+        return [entries.fetch('symbol'), entries.fetch('string')]
       end
 
       literal = flow.literal_containers&.[](source)
@@ -239,9 +239,9 @@ module Necropsy
       when Prism::ArrayNode
         [literal.elements.map { |node| flow.fact_for(node).to_h }, false]
       when Hash
-        keywords = {}
-        literal.each { |(kind, key), node| keywords[key] = flow.fact_for(node).to_h if kind == 'symbol' }
-        [keywords, keywords.size < literal.size]
+        entries = { 'symbol' => {}, 'string' => {} }
+        literal.each { |(kind, key), node| entries.fetch(kind)[key] = flow.fact_for(node).to_h }
+        entries.values
       end
     end
 
@@ -255,7 +255,7 @@ module Necropsy
         (entries.is_a?(Array) ? entries : entries.values).all? { |fact| fact['exact'] || fact['kind'] == 'container' }
       end
 
-      values, non_symbol = choices.first
+      values, strings = choices.first
       if choices.size > 1
         return unless values.is_a?(Array) && choices.all? { |entries,| entries.is_a?(Array) && entries.size == values.size }
 
@@ -267,7 +267,10 @@ module Necropsy
         arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
       else
         arguments = values.transform_values(&compact)
-        signature['returns_non_symbol_keywords'] = true if non_symbol
+        if strings.any?
+          signature['returns_non_symbol_keywords'] = true
+          signature['returned_string_entries'] = strings.transform_values(&compact)
+        end
       end
       signature['returned_arguments'] = arguments
     end

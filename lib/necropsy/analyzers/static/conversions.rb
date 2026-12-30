@@ -233,14 +233,23 @@ module Necropsy
           arguments_from_result(graph, site, id, &) unless id.is_a?(Array)
         end
 
-        def arguments_from_result(graph, site, id, readers: nil)
+        def arguments_from_result(graph, site, id, element: nil)
           source = graph.unique_call_site(id)
           return unless source
 
           results = returned_values(graph, source) do |signature, _call|
-            override = signature&.dig('returned_readers', site.message) if readers
-            readers << override if override
-            [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
+            values = signature&.[]('returned_arguments')
+            if element
+              override = signature&.dig('returned_readers', site.message)
+              element.fetch(:readers) << override if override
+              if values.is_a?(Hash)
+                element.fetch(:writers).concat(Array(signature.dig('returned_readers', 'hash_writers')))
+                element.fetch(:strings).merge!(signature.fetch('returned_string_entries', {})) do |_, previous, current|
+                  ValueFact.possible_receivers([previous, current])
+                end
+              end
+            end
+            [values, signature&.[]('returns_non_symbol_keywords')]
           end.uniq
           return [] if results.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
           return unless results.size == 1
@@ -409,17 +418,19 @@ module Necropsy
         end
 
         def element_from_result(graph, call, index, id)
-          readers = []
-          values = arguments_from_result(graph, call, id, readers: readers)
+          element = { readers: [], writers: [], strings: {} }
+          values = arguments_from_result(graph, call, id, element: element)
+          readers = element.fetch(:readers)
           changed = call.metadata.dig('argument_result_ids', 'receiver:element:writes') || call.metadata['opaque_element_write']
           if values.is_a?(Array) && index.is_a?(Integer)
             owner = 'Array'
             present = changed || index.between?(-values.size, values.size - 1)
             value = returned_array_element(graph, call, values, index) if present
-          elsif values.is_a?(Hash) && index.is_a?(String)
+          elsif values.is_a?(Hash) && index.is_a?(Array)
             owner = 'Hash'
-            present = values.key?(index)
-            value = changed ? ValueFact.possible_receivers(values.values) : values[index]
+            entries = { 'symbol' => values, 'string' => element.fetch(:strings) }
+            present = changed || entries.fetch(index.first).key?(index.last)
+            value = returned_hash_element(graph, call, entries, index, element.fetch(:writers)) if present
           end
           return unless owner && (present || readers.any?)
 
@@ -444,9 +455,7 @@ module Necropsy
             new_values << change['value'] if change.key?('value')
             next if possible
 
-            metadata = site.metadata.merge('receiver_candidates' => ['Array'], 'core_container' => true)
-            mutation = site.with(receiver_kind: :instance, receiver_name: 'Array', metadata: metadata)
-            if graph.core_protocol_sites(mutation, 'Array').empty? || graph.possibly_unavailable?(mutation, [['Array', '#']])
+            if change.key?('hash_entries') || !native_collection_write?(graph, site, 'Array')
               possible = true
               next
             end
@@ -470,6 +479,51 @@ module Necropsy
           return ValueFact.possible_receivers(values + new_values) if results.any? { |fact| fact&.[]('kind') == 'unknown' }
 
           results.one? ? results.first : ValueFact.possible_receivers(results)
+        end
+
+        def returned_hash_element(graph, call, entries, index, writers)
+          writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
+          possible = call.metadata['opaque_element_write']
+          values = [entries.dig(*index)]
+          return values.first unless writes || possible
+
+          fallback = entries.values.flat_map(&:values)
+          Array(writes).each do |id|
+            site = graph.unique_call_site(id)
+            change = site&.metadata&.[]('element_write')
+            updates = change&.[]('hash_entries')
+            replace = site && %w[clear replace].include?(site.message)
+            if site&.message == 'clear' && change
+              updates = {}
+            elsif !updates
+              possible = true
+              next
+            end
+
+            fallback.concat(updates.values.flat_map(&:values))
+            next if possible
+
+            if writers.include?('') || writers.include?(site.message) || !native_collection_write?(graph, site, 'Hash')
+              possible = true
+              next
+            end
+
+            keys = updates.fetch(index.first, {})
+            next unless replace || keys.key?(index.last)
+
+            value = keys[index.last]
+            possible = true if value&.[]('kind') == 'unknown'
+            values = site.metadata['possible_element_write'] ? values | [value] : [value]
+          end
+          return ValueFact.possible_receivers(fallback) if possible
+
+          values.one? ? values.first : ValueFact.possible_receivers(values)
+        end
+
+        def native_collection_write?(graph, site, owner)
+          metadata = site.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
+          mutation = site.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+          !graph.core_protocol_sites(mutation, owner).empty? && !graph.possibly_unavailable?(mutation, [[owner, '#']])
         end
 
         def returned_constructor(graph, call)

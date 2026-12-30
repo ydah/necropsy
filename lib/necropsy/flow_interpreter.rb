@@ -1203,7 +1203,7 @@ module Necropsy
 
     def uncertain_join(reason, facts)
       value = ValueFact.unknown(reason)
-      if facts.any?(&:readable_container?)
+      if facts.any? { |fact| fact.readable_container? || fact.origin == 'call_result' }
         facts = facts.uniq(&:object_id) if facts.size > 1
         (@receiver_choices ||= {}.compare_by_identity)[value] = facts
       end

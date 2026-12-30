@@ -230,17 +230,17 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
-        if receiver_fact&.origin == 'call_result' || (receiver_fact&.origin == 'invocation_result' && @joins&.key?(receiver_fact))
+        if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
           (@used_results ||= {}.compare_by_identity)[receiver_fact] = true if node.receiver.is_a?(Prism::LocalVariableReadNode)
-          if site && (index = element_index(node))
+          if site && (index = element_index(node)) &&
+             (receiver_fact.origin == 'call_result' || receiver_fact.origin == 'invocation_result' ||
+               (index.is_a?(Array) && alternatives(receiver_fact).any? { |choice| choice.origin == 'call_result' }))
             site.metadata['element_index'] = index
             record_argument_source(site.metadata, 'receiver:element', receiver_fact)
             (@element_reads ||= []) << [receiver_fact, node, site]
           end
-        end
-        if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
           record_argument_source(site.metadata, 'receiver:class', receiver_fact) if site&.message == 'new'
-          record_array_edit(receiver_fact, node, site, context)
+          record_collection_edit(receiver_fact, node, site, context)
         end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && !node.attribute_write? && (key = source_key(node, context.flow_result&.fact_for(node)))
@@ -340,11 +340,11 @@ module Necropsy
 
       private
 
-      def record_array_edit(receiver, node, site, context)
+      def record_collection_edit(receiver, node, site, context)
         name = site&.message&.to_sym || node.name
         return unless FlowInterpreter.mutating_method?(name) || FlowInterpreter::SEND_CALLS.include?(name)
 
-        edit = array_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch'] && !node.block
+        edit = collection_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch'] && !node.block
         if edit
           possible = @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
           record_element_write(receiver, node, [site, edit, possible])
@@ -374,20 +374,21 @@ module Necropsy
           writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
         end
         @element_reads.each do |fact, node, site|
-          if fact.origin == 'invocation_result'
-            sources = @joins.fetch(fact)
+          sources = if fact.origin == 'invocation_result'
+                      @joins.fetch(fact)
+                    elsif site.metadata['element_index'].is_a?(Array)
+                      alternatives(fact)
+                    end
+          if sources
             writes = sources.flat_map { |source| @element_writes&.[](source) || [] }.uniq { |_, mutation| mutation.call_site_id }
-            next if writes.empty? && sources.none? { |source| @opaque_element_writes&.key?(source) }
-
-            captured = true
+            opaque = sources.filter_map { |source| @opaque_element_writes&.[](source) }.min
           else
             writes = @element_writes&.[](fact)
             opaque = @opaque_element_writes&.[](fact)
-            next unless writes || opaque
-
-            captured = captured_read?(node.receiver)
           end
+          next unless writes&.any? || opaque
 
+          captured = fact.origin == 'invocation_result' || captured_read?(node.receiver)
           # A read inside the mutation's arguments precedes the write.
           offset = node.location.end_offset
           site.metadata['opaque_element_write'] = true if captured || (opaque && opaque < offset)
@@ -396,6 +397,7 @@ module Necropsy
           prior = writes.select { |location,| captured || location.end_offset < offset }
           next if prior.empty?
 
+          site.metadata['opaque_element_write'] = true if sources
           site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = prior.map do |_, mutation, edit, possible|
             mutation.metadata['element_write'] = edit
             mutation.metadata['possible_element_write'] = true if possible
@@ -404,24 +406,53 @@ module Necropsy
         end
       end
 
-      def array_edit(node, site, context)
+      def collection_edit(node, site, context)
         args = Array(node.arguments&.arguments)
         args = args.drop(1) if site.metadata['dynamic_dispatch']
-        return if args.size > FlowInterpreter::MAX_ATOMS || args.any? { |arg| arg.is_a?(Prism::SplatNode) || arg.is_a?(Prism::KeywordHashNode) }
+        return if args.size > FlowInterpreter::MAX_ATOMS || args.any?(Prism::SplatNode)
+
+        hash_edit(args, site.message, context) || array_edit(args, site.message, context)
+      end
+
+      def hash_edit(args, message, context)
+        case message
+        when '[]=', 'store'
+          return unless args.size == 2 && (key = hash_key(args.first))
+
+          { 'hash_entries' => { key.first => { key.last => element_value(args.last, context) } } }
+        when 'replace', 'merge!', 'update'
+          return if message == 'replace' && !args.one?
+          return unless args.all? { |arg| arg.is_a?(Prism::HashNode) || arg.is_a?(Prism::KeywordHashNode) }
+          return if args.sum { |arg| arg.elements.size } > FlowInterpreter::MAX_ATOMS
+
+          entries = {}
+          args.each do |arg|
+            arg.elements.each do |pair|
+              return nil unless pair.is_a?(Prism::AssocNode) && (key = hash_key(pair.key))
+
+              (entries[key.first] ||= {})[key.last] = element_value(pair.value, context)
+            end
+          end
+          { 'hash_entries' => entries }
+        end
+      end
+
+      def array_edit(args, message, context)
+        return if args.any?(Prism::KeywordHashNode)
 
         key = args.first.value if args.first.is_a?(Prism::IntegerNode)
-        case site.message
+        case message
         when 'clear' then { 'replace' => [] } if args.empty?
         when 'reverse!' then { 'reverse' => true } if args.empty?
         when '[]='
           { 'store' => key, 'value' => element_value(args.last, context) } if args.size == 2 && key && key.abs <= FlowInterpreter::MAX_ATOMS
         when '<<', 'append', 'push'
-          { 'append' => args.map { |arg| element_value(arg, context) } } if site.message != '<<' || args.one?
+          { 'append' => args.map { |arg| element_value(arg, context) } } if message != '<<' || args.one?
         when 'prepend', 'unshift'
           { 'prepend' => args.map { |arg| element_value(arg, context) } }
         when 'pop', 'shift', 'rotate!'
           count = args.empty? ? 1 : key
-          { site.message => count } if args.size <= 1 && count && (count >= 0 || site.message == 'rotate!')
+          { message => count } if args.size <= 1 && count && (count >= 0 || message == 'rotate!')
         when 'delete_at'
           { 'delete_at' => key } if args.one? && key
         when 'insert'
@@ -430,7 +461,7 @@ module Necropsy
           end
         when 'replace', 'concat'
           if args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat? && args.first.elements.size <= FlowInterpreter::MAX_ATOMS
-            operation = site.message == 'replace' ? 'replace' : 'append'
+            operation = message == 'replace' ? 'replace' : 'append'
             { operation => args.first.elements.map { |arg| element_value(arg, context) } }
           end
         end
@@ -454,7 +485,14 @@ module Necropsy
           key = arguments.first
           return key.value if key.is_a?(Prism::IntegerNode)
 
-          key.unescaped if key.is_a?(Prism::SymbolNode) && node.name != :at
+          hash_key(key) unless node.name == :at
+        end
+      end
+
+      def hash_key(node)
+        case node
+        when Prism::SymbolNode then ['symbol', node.unescaped] if node.unescaped.valid_encoding?
+        when Prism::StringNode then ['string', node.unescaped] if node.unescaped.valid_encoding?
         end
       end
 

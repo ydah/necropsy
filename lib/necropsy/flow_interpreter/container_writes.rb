@@ -26,15 +26,20 @@ module Necropsy
       return unless result.readable_container?
 
       readers = {}
+      hash_writers = []
+      hash = result.summary['type'] == 'hash'
       container_sources(result).each do |source|
         @literal_overrides[source]&.each do |name, bodies|
+          hash_writers << name.to_s if hash && (!name || self.class.mutating_method?(name))
           next unless %i[[] at dig fetch first last].include?(name)
 
           values = literal_override_values(bodies).map(&:to_h)
           (readers[name.to_s] ||= []).concat(values) unless values.empty?
         end
       end
-      readers.transform_values { |values| ValueFact.possible_receivers(values) }.compact unless readers.empty?
+      readers.transform_values! { |values| ValueFact.possible_receivers(values) }.compact!
+      readers['hash_writers'] = hash_writers.uniq unless hash_writers.empty?
+      readers unless readers.empty?
     end
 
     def literal_override_values(expressions, block = nil)

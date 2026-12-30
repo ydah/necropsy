@@ -195,6 +195,61 @@ RSpec.describe 'conversions of factory return values' do
     expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
   end
 
+  {
+    'items[:key] = Callback.new' => ['{ key: Other.new }', 'items[:key]'],
+    'copy = items; copy.store(:new, Callback.new)' => ['{ key: Other.new }', 'items.fetch(:new)'],
+    'items.replace({ key: Callback.new })' => ['{ key: Other.new }', 'items.dig(:key)'],
+    'items.merge!(key: Callback.new)' => ['{ key: Other.new }', 'items[:key]'],
+    'items.update({ "key" => Callback.new })' => ['{ "key" => Other.new }', 'items["key"]'],
+    'items["key"] = Other.new' => ['{ key: Callback.new, "key" => Other.new }', 'items[:key]'],
+    'items[:key] = Other.new' => ['{ key: Other.new, "key" => Callback.new }', 'items["key"]'],
+    'items[:key] = Other.new; items[:key] = Callback.new' => ['{}', 'items.fetch(:key)']
+  }.each do |edit, (returned, reader)|
+    it "uses the selected hash entry after #{edit}" do
+      ids = analyze("def self.items = #{returned}", "items = Factory.items; #{edit}; #{reader}")
+      expect_conversions(ids)
+      expect(ids).to include('Other#to_s')
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'retains both possible values from a conditional returned hash write' do
+    expression = 'items = Factory.items; items["key"] = Callback.new if ARGV.empty?; items["key"]'
+    ids = analyze('def self.items = { "key" => Other.new }', expression)
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
+
+  it 'retains writes through a conditional choice of factories' do
+    ids = analyze(<<~RUBY, 'items = ARGV.empty? ? Factory.items : Factory.more; items[:key] = Callback.new; items[:key]')
+      def self.items = { key: Other.new }
+      def self.more = [Other.new]
+    RUBY
+    expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
+  end
+
+  it 'preserves the original hash entry if the factory overrides its writer' do
+    ids = analyze(<<~RUBY, 'items = Factory.items; items.replace({ key: Callback.new }); items[:key]')
+      def self.items
+        result = { key: Other.new }
+        def result.replace(*) = nil
+        result
+      end
+    RUBY
+    expect(ids & %w[Other#to_proc Other#to_s]).to be_empty
+  end
+
+  it 'preserves the hash entry selected before its replacement' do
+    expression = 'items = Factory.items; items[:key] = (value = items[:key]; Other.new); value'
+    ids = analyze('def self.items = { key: Callback.new }', expression)
+    expect_conversions(ids)
+  end
+
+  it 'keeps both values when a captured hash read may run around a write' do
+    expression = 'items = Factory.items; read = -> { items[:key] }; read.call; items[:key] = Callback.new; read.call'
+    ids = analyze('def self.items = { key: Other.new }', expression)
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
+
   it 'uses writes inside a method without degrading an unconditional edit' do
     ids = analyze(<<~RUBY, 'Factory.select_item')
       def self.items = [Other.new, Callback.new]
