@@ -75,10 +75,13 @@ module Necropsy
       locals
     end
 
-    def stored_lambda_result(node, slots, updates, arguments, result)
+    def stored_lambda_result(node, slots, updates, arguments, receiver)
       previous_returns = @return_facts
       @return_facts = []
       @block_scopes << [node, @locals]
+      result = callable_result(receiver)
+      overridden = @literal_overrides&.key?(receiver)
+      updates = include_unmodified_containers(updates.dup) if overridden
       writes = invalidate_block_effects(node, nil, arguments, updates: updates)
       locals = lambda_locals(node, arguments)
       slots.each do |name, slot|
@@ -89,7 +92,7 @@ module Necropsy
         result = value if slot.equal?(result)
       end
       apply_block_writes(writes, bindings: locals)
-      return result unless node.parameters
+      return result unless node.parameters || overridden
       return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
 
       result

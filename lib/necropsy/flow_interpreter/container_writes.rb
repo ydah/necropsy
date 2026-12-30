@@ -4,17 +4,17 @@ module Necropsy
   class FlowInterpreter
     private
 
-    def record_container_override(receiver, name)
-      return unless @literal_containers&.key?(receiver)
+    def record_literal_override(receiver, name)
+      return unless @literal_containers&.key?(receiver) || @stored_lambdas&.key?(receiver)
 
-      @container_overrides ||= {}.compare_by_identity
-      (@container_overrides[receiver] ||= Set.new) << name
+      @literal_overrides ||= {}.compare_by_identity
+      (@literal_overrides[receiver] ||= Set.new) << name
     end
 
     def container_read(receiver, name, result)
       return result unless receiver.readable_container?
 
-      local = @container_overrides&.[](receiver)
+      local = @literal_overrides&.[](receiver)
       core = @core_container_overrides&.[](receiver.summary['type'])
       return result unless core&.include?(name) || local&.include?(name) || local&.include?(nil)
 
@@ -38,7 +38,7 @@ module Necropsy
       return unless literal
 
       type = receiver.summary.fetch('type')
-      singleton = @container_overrides&.[](receiver)
+      singleton = @literal_overrides&.[](receiver)
       overrides = @core_container_overrides[type]
       selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
       return if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name)
@@ -70,9 +70,9 @@ module Necropsy
       end
 
       written = updated
-      if (overrides = @container_overrides&.[](receiver))
+      if (overrides = @literal_overrides&.[](receiver))
         updated = join_facts([receiver, written]) if overrides.include?(node.name)
-        @container_overrides[updated] = overrides
+        @literal_overrides[updated] = overrides
       end
       replacements = updated_container_aliases(receiver, updated, written, sources, outcomes)
       @locals.each do |name, value|
@@ -104,8 +104,8 @@ module Necropsy
         next unless replacement
 
         @frozen_facts[replacement] = true if @frozen_facts.key?(fact)
-        overrides = @container_overrides&.[](fact)
-        @container_overrides[replacement] = overrides if overrides
+        overrides = @literal_overrides&.[](fact)
+        @literal_overrides[replacement] = overrides if overrides
         replacements[fact] = replacement
       end
       replacements

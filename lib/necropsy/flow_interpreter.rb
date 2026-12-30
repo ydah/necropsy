@@ -67,7 +67,7 @@ module Necropsy
       @fact_dependents = {}.compare_by_identity
       @joined_facts = {}.compare_by_identity
       @container_entries = {}.compare_by_identity
-      @literal_containers = @container_overrides = nil
+      @literal_containers = @literal_overrides = nil
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @super_locals = nil
@@ -202,9 +202,9 @@ module Necropsy
         return value if transfer?(value)
 
         if node.is_a?(Prism::DefNode)
-          record_container_override(value, node.name)
+          record_literal_override(value, node.name)
         elsif node.is_a?(Prism::SingletonClassNode)
-          record_container_override(value, nil)
+          record_literal_override(value, nil)
         end
       end
       invalidate_namespace_constants(node) unless node.is_a?(Prism::DefNode)
@@ -395,13 +395,13 @@ module Necropsy
         if iterator == :tap
           return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact)) if receiver_fact.readable_container?
 
-          return uncertain_join(:call_result, [receiver_fact])
+          return uncertain_join(:call_result, [updated || receiver_fact])
         end
       end
       return callable_result(receiver_fact) if lambda
 
       if @stored_lambdas && LAMBDA_CALLS.include?(node.name) && (stored = @stored_lambdas[receiver_fact])
-        return stored_lambda_result(*stored, arguments, callable_result(receiver_fact))
+        return stored_lambda_result(*stored, arguments, receiver_fact)
       end
 
       mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
@@ -431,7 +431,7 @@ module Necropsy
       end
 
       if node.name == :define_singleton_method && (name = literal_key(arguments.first)&.last&.to_sym) &&
-         record_container_override(receiver_fact, name) && mutating_method?(name)
+         record_literal_override(receiver_fact, name) && mutating_method?(name)
         return ValueFact.unknown(:call_result)
       end
 
@@ -810,7 +810,10 @@ module Necropsy
         next if node.is_a?(Prism::LambdaNode) && !invoked
 
         depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
-        if node.is_a?(Prism::ForwardingSuperNode)
+        if node.is_a?(Prism::BreakNode) && depth == 1 && iterator == :tap
+          (breaks ||= []) << node
+          evaluate_body = true
+        elsif node.is_a?(Prism::ForwardingSuperNode)
           evaluate_body = true
         elsif LOCAL_WRITE.match?(node.type)
           (writes[node.name] ||= []) << node if node.depth >= depth
@@ -819,7 +822,7 @@ module Necropsy
           target = enclosing_scope_children(node).first
           if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
             name = node.is_a?(Prism::DefNode) ? node.name : nil
-            record_container_override(@locals[target.name], name)
+            record_literal_override(@locals[target.name], name)
           end
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
@@ -882,7 +885,7 @@ module Necropsy
           end
           updates = {}.compare_by_identity
           evaluate_callable(block, locals: locals, updates: updates)
-          updates.each { |before, after| updates[before] = join_facts([before, after]) }
+          include_unmodified_containers(updates)
         elsif evaluate_body || !writes.empty?
           evaluate_callable(block, locals: locals)
         end
@@ -904,7 +907,14 @@ module Necropsy
       return writes if block.is_a?(Prism::LambdaNode)
 
       apply_block_writes(writes, captures: locals)
-      updates&.[](call_receiver)
+      result = updates&.[](call_receiver)
+      return result unless breaks
+
+      join_facts([result || call_receiver, *@value_facts.values_at(*breaks)])
+    end
+
+    def include_unmodified_containers(updates)
+      updates.each { |before, after| updates[before] = join_facts([before, after]) }
     end
 
     def apply_block_writes(writes, captures: nil, bindings: nil)

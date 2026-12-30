@@ -133,4 +133,22 @@ RSpec.describe 'conversions after lexical block writes' do
     RUBY
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#run')
   end
+
+  [
+    'break [Replacement.new]',
+    'break [Replacement.new] if ARGV.empty?',
+    'items = [Replacement.new]; break items'
+  ].each do |body|
+    it "retains the return value of tap with #{body}" do
+      report = analyze("items = [value].tap { #{body} }", 'String(items[0])')
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#to_s')
+    end
+  end
+
+  ['def edit.dup = -> { nil }; edit.dup.call', 'def edit.call = nil; edit.call'].each do |operation|
+    it "preserves the original entries with #{operation}" do
+      report = analyze("items = [value]; edit = -> { items[0] = Replacement.new }; #{operation}", 'String(items[0])')
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
+    end
+  end
 end

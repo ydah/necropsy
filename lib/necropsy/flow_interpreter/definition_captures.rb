@@ -39,16 +39,16 @@ module Necropsy
     def evaluate_generated_block(block)
       previous_depth = @generated_definition_depth
       previous_constants = @constant_facts
-      previous_overrides = @container_overrides
+      previous_overrides = @literal_overrides
       # The declaration records possible writes without applying the body to the enclosing flow.
       @generated_definition_depth = (@block_scopes&.length || 0) + 1
       @constant_facts = previous_constants.dup
-      @container_overrides = previous_overrides&.transform_values(&:dup)
+      @literal_overrides = previous_overrides&.transform_values(&:dup)
       evaluate_callable(block, locals: @locals.except(*block_local_names(block)))
     ensure
       @generated_definition_depth = previous_depth
       @constant_facts = previous_constants
-      @container_overrides = previous_overrides
+      @literal_overrides = previous_overrides
     end
 
     def definition_capture_fact(inputs)
