@@ -209,16 +209,25 @@ module Necropsy
     def record_symbol_to_proc(node, context)
       block = node.block
       return unless block.is_a?(Prism::BlockArgumentNode)
-      return unless block.expression.is_a?(Prism::SymbolNode)
 
-      record_reference_call(
-        context.current_caller_id,
-        block.expression.unescaped.to_s,
-        node,
-        context,
-        role: :symbol_to_proc,
-        receiver_kind: :unknown
-      )
+      names = symbol_block_names(block.expression, context)
+      return if names.empty?
+
+      instantiated_classes << 'Symbol'
+      emit_syntax_call(block.expression, context, 'to_proc', 'block_argument', :instance, ['Symbol'], nil)
+
+      names.each do |name|
+        record_reference_call(
+          context.current_caller_id, name, node, context, role: :symbol_to_proc, receiver_kind: :unknown
+        )
+      end
+    end
+
+    def symbol_block_names(expression, context)
+      return [expression.unescaped.to_s] if expression.is_a?(Prism::SymbolNode)
+
+      fact = context.flow_result&.fact_for(expression)
+      fact&.exact && fact.kind == :symbol_set ? fact.values : []
     end
 
     def record_reference_call(caller_id, message, node, context, role:, receiver_kind:, receiver_name: nil,

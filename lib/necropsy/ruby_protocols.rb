@@ -46,6 +46,7 @@ module Necropsy
 
     def self.owner(message)
       return 'Enumerable' if ENUMERABLE_MESSAGES.include?(message)
+      return 'Symbol' if message == 'to_proc'
 
       'Comparable' if COMPARABLE_MESSAGES.include?(message)
     end

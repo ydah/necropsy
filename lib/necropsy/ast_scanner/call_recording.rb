@@ -33,7 +33,7 @@ module Necropsy
         metadata['unbound_receiver'] = true
       end
       metadata['arguments'] = call_arguments(node, offset: DYNAMIC_SENDS.include?(node.name) ? 1 : 0)
-      metadata['block_kind'] = call_block_kind(node)
+      metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
         metadata['flow_unknown_origin'] = receiver_fact.origin
@@ -167,18 +167,17 @@ module Necropsy
       fact.to_h.merge('summary' => fact.summary)
     end
 
-    def call_block_kind(node)
+    def call_block_kind(node, context)
       case node.block
       when nil
         'none'
       when Prism::BlockNode
         'literal'
       when Prism::BlockArgumentNode
-        case node.block.expression
-        when Prism::NilNode then 'nil'
-        when Prism::SymbolNode then 'symbol_to_proc'
-        else 'dynamic'
-        end
+        expression = node.block.expression
+        return 'nil' if expression.is_a?(Prism::NilNode)
+
+        symbol_block_names(expression, context).empty? ? 'dynamic' : 'symbol_to_proc'
       else
         'dynamic'
       end

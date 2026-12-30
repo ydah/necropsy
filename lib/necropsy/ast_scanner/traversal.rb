@@ -601,6 +601,7 @@ module Necropsy
     end
 
     def visit_super(node, context)
+      record_symbol_to_proc(node, context)
       method_name = context.current_method_name
       if method_name
         record_macro_super(node, context, method_name.to_sym) if context.current_kind == :singleton_method
