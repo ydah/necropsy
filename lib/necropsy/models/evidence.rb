@@ -178,8 +178,8 @@ module Necropsy
 
       calls = []
       while (change = rest_writes[fact])
-        fact, call = change
-        calls << call
+        calls << change
+        fact = change.receiver
       end
       calls.reverse!
     end

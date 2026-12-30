@@ -309,9 +309,12 @@ module Necropsy
       return callable_result(receiver_fact) if lambda
 
       mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
+      return receiver_fact if receiver_fact&.origin == 'rest_element' && node.name == :itself && arguments.empty?
+
       if @rest_names && rest_parameter?(receiver_fact)
+        receiver_fact = rest_after_arguments(node, receiver_fact)
         if mutates
-          updated = record_rest_write(node, receiver_fact)
+          updated = record_rest_write(receiver_fact, node.name, arguments, node.block)
           return updated if %i[<< append clear concat insert merge! prepend push replace reverse! rotate! unshift update].include?(node.name)
         end
         return receiver_fact if node.name == :itself && arguments.empty?
@@ -348,6 +351,9 @@ module Necropsy
       ValueFact.unknown(:call_result)
     end
 
+    RestWrite = Data.define(:receiver, :name, :arguments, :block)
+    private_constant :RestWrite
+
     def rest_parameter?(fact)
       return false unless fact&.origin == 'unbound_local'
 
@@ -356,28 +362,82 @@ module Necropsy
     end
 
     def rest_element(node, receiver, arguments)
-      return if @rest_writes&.key?(receiver)
-
       key = case node.name
-            when :first then 0 if arguments.empty?
-            when :last then -1 if arguments.empty?
-            when :[], :fetch
-              arguments.first if arguments.one?
+            when :first, :shift then 0 if arguments.empty?
+            when :last, :pop then -1 if arguments.empty?
+            when :[], :fetch, :delete, :delete_at
+              rest_key(arguments.first) if arguments.one? || (node.name == :fetch && arguments.size == 2)
             end
       return unless key
 
-      name = receiver.summary.fetch('local').to_sym
-      if @parameters.rest.is_a?(Prism::RestParameterNode) && @parameters.rest.name == name
-        index = key.is_a?(Prism::IntegerNode) ? key.value : key
-        return unless index.is_a?(Integer)
+      default = @value_facts[arguments.last] if node.name == :fetch && arguments.size == 2
+      key = rest_input(receiver, key)
+      return default || nil_fact if key.nil?
+      return key if key.is_a?(ValueFact)
+
+      if @parameters.rest.is_a?(Prism::RestParameterNode) && @parameters.rest.name.to_s == receiver.summary.fetch('local')
+        return unless key.is_a?(Integer)
 
         leading = @parameters.requireds.size + @parameters.optionals.size
         trailing = @parameters.posts.size
-        slot = { 'position' => index + (index.negative? ? -trailing : leading), 'leading' => leading, 'trailing' => trailing }
-      elsif key.is_a?(Prism::SymbolNode) && @parameters.keywords.none? { |param| param.name.to_s == key.unescaped }
-        slot = { 'position' => key.unescaped }
+        slot = { 'position' => key + (key.negative? ? -trailing : leading), 'leading' => leading, 'trailing' => trailing }
+      elsif key.is_a?(String) && @parameters.keywords.none? { |param| param.name.to_s == key }
+        slot = { 'position' => key }
       end
-      ValueFact.new(kind: :unknown, exact: false, origin: :rest_element, summary: slot) if slot
+      return unless slot
+
+      slot['default'] = default.to_h if default&.exact
+      ValueFact.new(kind: :unknown, exact: false, origin: :rest_element, summary: slot)
+    end
+
+    def rest_key(node)
+      case node
+      when Prism::IntegerNode then node.value
+      when Prism::SymbolNode then node.unescaped
+      end
+    end
+
+    def rest_input(receiver, key)
+      while (entry = @rest_writes&.[](receiver))
+        consume_step!
+        receiver = entry.receiver
+        name = entry.name
+        args = entry.arguments
+        case name
+        when :[]=, :store
+          return @value_facts[args.last] if args.size == 2 && rest_key(args.first) == key
+        when :clear then return
+        when :delete then return if rest_key(args.first) == key
+        when :replace, :merge!, :update
+          if args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode)
+            pair = args.first.elements.reverse_each.find { |item| item.is_a?(Prism::AssocNode) && rest_key(item.key) == key }
+            return @value_facts[pair.value] if pair
+          elsif args.first.is_a?(Prism::ArrayNode) && key.is_a?(Integer)
+            elements = args.first.elements
+            return @value_facts[elements[key]] if (-elements.size...elements.size).cover?(key)
+          end
+          return if name == :replace
+        when :<<, :push, :append
+          next unless key.is_a?(Integer) && key.negative?
+
+          return @value_facts[args[key]] if key >= -args.size
+
+          key += args.size
+        when :prepend, :unshift
+          next unless key.is_a?(Integer) && !key.negative?
+
+          return @value_facts[args[key]] if key < args.size
+
+          key -= args.size
+        when :shift, :pop
+          next unless key.is_a?(Integer) && key.negative? == (name == :pop)
+
+          count = args.empty? ? 1 : rest_key(args.first)
+          key += name == :pop ? -count : count if count.is_a?(Integer)
+        when :reverse! then key = -key - 1 if key.is_a?(Integer)
+        end
+      end
+      key
     end
 
     def copy_rest(receiver)
@@ -386,16 +446,49 @@ module Necropsy
       copy
     end
 
-    def record_rest_write(node, receiver)
-      source = @value_facts[node.arguments.arguments.first] if node.name == :replace && node.arguments&.arguments&.one?
+    def rest_after_arguments(node, receiver)
+      return receiver unless @rest_writes && node.receiver.is_a?(Prism::LocalVariableReadNode)
+
+      current = candidate = @locals[node.receiver.name]
+      until current.equal?(receiver)
+        consume_step!
+        entry = @rest_writes[current]
+        return receiver unless entry
+
+        current = entry.receiver
+      end
+      candidate
+    end
+
+    def record_rest_write(receiver, name, args, block = nil, conditional: false)
+      if SEND_CALLS.include?(name) && (selector = literal_key(args.first))
+        name = selector.last.to_sym
+        args = args.drop(1)
+      end
+      replaces = name == :replace || (name == :concat && @rest_writes&.[](receiver)&.name == :clear)
+      source = @value_facts[args.first] if replaces && args.one?
       if source && rest_parameter?(source) && source.summary == receiver.summary
         updated = copy_rest(source)
       else
         updated = receiver.dup
-        (@rest_writes ||= {}.compare_by_identity)[updated] = [receiver, node]
+        (@rest_writes ||= {}.compare_by_identity)[updated] = RestWrite.new(receiver, name, args, block)
       end
+      updated = uncertain_join(:conditional_rest_write, [receiver, updated]) if conditional
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
+    end
+
+    def conditional_rest_write(node, receiver)
+      args = node.arguments&.arguments
+      return unless args&.one? && (key = rest_key(args.first))
+
+      old = rest_input(receiver, key)
+      known = old.is_a?(ValueFact) && old.exact && (old.kind == :nil || (!old.nilable && (old.kind != :boolean || old.values.one?)))
+      if known
+        falsy = old.kind == :nil || (old.kind == :boolean && old.values == ['false'])
+        return unless falsy == node.is_a?(Prism::IndexOrWriteNode)
+      end
+      record_rest_write(receiver, :[]=, [args.first, node.value], conditional: !known)
     end
 
     def concatenate_strings(receiver_fact, argument)
@@ -479,7 +572,7 @@ module Necropsy
           repeated = elements.size == splats.size && splats.all? { |item| @value_facts[item.expression].equal?(rest) }
           if (splats.one? || repeated) && rest_parameter?(rest) && @parameters.rest.name.to_s == rest.summary['local']
             copy = rest.dup
-            (@rest_writes ||= {}.compare_by_identity)[copy] = [rest, node]
+            (@rest_writes ||= {}.compare_by_identity)[copy] = RestWrite.new(rest, :array, elements, nil)
             return copy
           end
         end
@@ -656,7 +749,13 @@ module Necropsy
       written_names = local_writes(node)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       evaluate_children(node)
-      invalidate_mutable_fact(@value_facts[node.receiver]) if MUTATING_INDEX_NODES.include?(node.type)
+      if MUTATING_INDEX_NODES.include?(node.type)
+        receiver = @value_facts[node.receiver]
+        if @rest_names && rest_parameter?(receiver) && (node.is_a?(Prism::IndexOrWriteNode) || node.is_a?(Prism::IndexAndWriteNode))
+          conditional_rest_write(node, receiver)
+        end
+        invalidate_mutable_fact(receiver)
+      end
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       ValueFact.unknown(node.type)
     end

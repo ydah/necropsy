@@ -178,4 +178,37 @@ RSpec.describe 'conversions after mutating rest arguments' do
       end
     end
   end
+
+  [
+    ['*args', 'args << Other.new; args[0] = args.first', 'Callback.new', 'cb, tail'],
+    ['*args', 'args[0] = Other.new; args[0] = args.last', 'Other.new, Callback.new', 'cb, tail'],
+    ['*args', 'args[1] = args.first; args[0] = args[1]', 'Callback.new', 'cb, tail'],
+    ['*args', 'args[0] = Callback.new; args[0] = args[0]', 'Other.new', 'cb'],
+    ['*args', 'x = args.pop; args.unshift(x)', 'Callback.new', 'cb'],
+    ['*args', 'args.push(args.shift)', 'Callback.new, Other.new', 'other, cb'],
+    ['*args', 'copy = args.dup; args.clear; args.concat(copy)', 'Callback.new', 'cb'],
+    ['*args', 'args[0] = args.fetch(0, Other.new)', 'Callback.new', 'cb'],
+    ['*args', 'args[0] = args.fetch(0, Callback.new)', '', 'cb'],
+    ['*args', 'args[0] = args[0].itself', 'Callback.new', 'cb'],
+    ['*args', 'args[0] = nil; args[0] ||= Callback.new', 'Other.new', 'cb'],
+    ['*args', 'args[0] = Callback.new; args[0] ||= Other.new', 'Other.new', 'cb'],
+    ['*args', 'args[0] = Other.new; args[0] &&= Callback.new', 'Other.new', 'cb'],
+    ['**opts', 'opts[:cb] = Other.new; opts[:cb] = opts[:source]', 'cb: Other.new, source: Callback.new', 'cb:, **kwargs'],
+    ['**opts', 'opts[:x] = Other.new; opts[:cb] = opts.fetch(:cb)', 'cb: Callback.new', 'cb:, **kwargs'],
+    ['**opts', 'opts[:cb] = opts.fetch(:cb, Other.new)', 'cb: Callback.new', 'cb:'],
+    ['**opts', 'opts[:cb] = opts.fetch(:cb, Callback.new)', '', 'cb:'],
+    ['**opts', 'opts[:cb] = (opts[:cb] = Other.new; Callback.new)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Other.new; opts.send(:store, :cb, Callback.new)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = nil; opts[:cb] ||= Callback.new', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = false; opts[:cb] ||= Callback.new', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Callback.new; opts[:cb] ||= Other.new', 'cb: Other.new', 'cb:']
+  ].each do |parameters, edit, call, sink|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "follows reads in #{edit} before #{forwarding}" do
+        findings = analyze(parameters, edit, forwarding, call, sink)
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
 end

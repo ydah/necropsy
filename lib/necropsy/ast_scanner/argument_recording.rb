@@ -213,18 +213,17 @@ module Necropsy
       writes = context.flow_result&.writes_for(fact)
       return unless writes
 
-      changes = writes.filter_map do |call|
-        if call.is_a?(Prism::ArrayNode)
-          next { 'repeat' => call.elements.size } if call.elements.all?(Prism::SplatNode)
+      changes = writes.filter_map do |write|
+        args = write.arguments
+        case write.name
+        when :array
+          next { 'repeat' => args.size } if args.all?(Prism::SplatNode)
 
-          index = call.elements.index { |element| element.is_a?(Prism::SplatNode) }
-          next {
-            'prepend' => call.elements.take(index).map { |element| rest_value(metadata, element, context) },
-            'append' => call.elements.drop(index + 1).map { |element| rest_value(metadata, element, context) }
+          index = args.index { |element| element.is_a?(Prism::SplatNode) }
+          {
+            'prepend' => args.take(index).map { |element| rest_value(metadata, element, context) },
+            'append' => args.drop(index + 1).map { |element| rest_value(metadata, element, context) }
           }
-        end
-        args = arguments(call)
-        case call.name
         when :[]=
           next unless args.size == 2 && args.first.is_a?(Prism::IntegerNode)
 
@@ -235,7 +234,7 @@ module Necropsy
           next unless args.empty? || (args.one? && args.first.is_a?(Prism::IntegerNode))
 
           count = args.first&.value || 1
-          { call.name.to_s => count } if call.name == :rotate! || count >= 0
+          { write.name.to_s => count } if write.name == :rotate! || count >= 0
         when :delete_at
           { 'delete_at' => args.first.value } if args.first.is_a?(Prism::IntegerNode)
         when :insert
@@ -245,12 +244,12 @@ module Necropsy
         when :concat, :replace
           next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
 
-          operation = call.name == :concat ? 'append' : 'replace'
+          operation = write.name == :concat ? 'append' : 'replace'
           { operation => args.first.elements.map { |element| rest_value(metadata, element, context) } }
         when :<<, :append, :push, :prepend, :unshift
           next if args.any?(Prism::SplatNode)
 
-          operation = %i[prepend unshift].include?(call.name) ? 'prepend' : 'append'
+          operation = %i[prepend unshift].include?(write.name) ? 'prepend' : 'append'
           { operation => args.map { |arg| rest_value(metadata, arg, context) } }
         end
       end
@@ -272,9 +271,9 @@ module Necropsy
       return unless writes
 
       entries = {}
-      writes.each do |call|
-        args = arguments(call)
-        case call.name
+      writes.each do |write|
+        args = write.arguments
+        case write.name
         when :[]=, :store
           entries[args.first.unescaped] = args.last if args.size == 2 && args.first.is_a?(Prism::SymbolNode)
         when :delete
@@ -287,9 +286,9 @@ module Necropsy
           metadata.delete('forwarded_keywords_except')
           entries.clear
         when :update, :merge!, :replace
-          next unless args.one? && !call.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
+          next unless args.one? && !write.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
 
-          if call.name == :replace
+          if write.name == :replace
             metadata.delete('forwarded_keywords_except')
             entries.clear
           end
