@@ -5,7 +5,7 @@ require_relative 'artifact_loader'
 module Necropsy
   class FeedbackWorkflow
     def initialize(static_report:, observed_artifact:, max_fixtures: RuntimeFeedback::DEFAULT_FIXTURE_LIMIT)
-      @static_report = ArtifactLoader.load_mapping(static_report, label: 'Static feedback report')
+      @static_report = ArtifactLoader.load_mapping(static_report, label: 'Static feedback report', graph_fields: ['resolutions'])
       validate_static_report!
       @observed_artifact = ArtifactLoader.load(observed_artifact, label: 'Observed feedback artifact')
       @max_fixtures = normalize_max_fixtures(max_fixtures)

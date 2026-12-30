@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require_relative '../ndjson_report'
 
 module Necropsy
   module Reporters
@@ -49,7 +50,7 @@ module Necropsy
       end
 
       def record(record_type, data)
-        JSON.generate('schema' => 'necropsy.graph.ndjson.v1', 'record' => record_type, 'data' => data)
+        JSON.generate('schema' => NdjsonReport::SCHEMA, 'record' => record_type, 'data' => data)
       end
     end
   end

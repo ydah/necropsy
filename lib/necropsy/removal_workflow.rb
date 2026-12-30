@@ -15,7 +15,7 @@ module Necropsy
     DEFAULT_TIMEOUT_SECONDS = 300
 
     def initialize(report_path:, candidate:, root:, config_path: nil, timeout_seconds: DEFAULT_TIMEOUT_SECONDS)
-      @report = ArtifactLoader.load_mapping(report_path, label: 'Removal report')
+      @report = ArtifactLoader.load_mapping(report_path, label: 'Removal report', graph_fields: [])
       validate_report!
       @candidate = find_candidate(candidate)
       @root = File.expand_path(root)

@@ -6,6 +6,8 @@ require_relative 'revision_diff'
 module Necropsy
   module Guardrail
     class Diff
+      GRAPH_FIELDS = %w[nodes edges entry_points resolutions].freeze
+
       def self.changed_files(root:, diff_base:)
         stdout, stderr, status = Open3.capture3('git', '-C', root, 'diff', '--relative', '--name-only', '-z', "#{diff_base}...HEAD")
         unless status.success?
@@ -18,8 +20,8 @@ module Necropsy
 
       def self.compare_reports(base_path:, head_path:)
         new(
-          base: ArtifactLoader.load_mapping(base_path, label: 'Base diff report'),
-          head: ArtifactLoader.load_mapping(head_path, label: 'Head diff report')
+          base: ArtifactLoader.load_mapping(base_path, label: 'Base diff report', graph_fields: GRAPH_FIELDS),
+          head: ArtifactLoader.load_mapping(head_path, label: 'Head diff report', graph_fields: GRAPH_FIELDS)
         ).compare
       end
 
