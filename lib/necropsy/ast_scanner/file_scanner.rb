@@ -31,7 +31,7 @@ module Necropsy
         context.flow_result = @flow_result.call(result.value, context)
         record_status(root.graph_id, relative, result)
         @visit.call(result.value, context)
-      rescue DefinitionIdentity::CanonicalizationError, SystemStackError, SystemCallError, EncodingError => e
+      rescue DefinitionIdentity::CanonicalizationError, SystemStackError, SystemCallError, IOError, EncodingError => e
         @record_source_failure.call(@root_id || "file:#{relative}", relative, e)
       end
 

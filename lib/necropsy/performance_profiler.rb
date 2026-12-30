@@ -37,7 +37,7 @@ module Necropsy
       value
     end
 
-    def report(counts: {}, report_index_size_bytes: nil)
+    def report(counts: {}, scan_cache_status: nil, report_index_size_bytes: nil)
       total_time = @phases.sum { |phase| phase.fetch('wall_time_seconds') }
       total_allocations = @phases.sum { |phase| phase.fetch('allocated_objects') }
       {
@@ -52,6 +52,7 @@ module Necropsy
           'rss_status' => @peak_rss_kb ? 'available' : 'unavailable'
         },
         'counts' => normalize_counts(counts),
+        'scan_cache_status' => scan_cache_status&.to_s,
         'report_index_size_bytes' => report_index_size_bytes
       }.compact
     end

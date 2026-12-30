@@ -61,6 +61,28 @@ RSpec.describe Necropsy::PerformanceProfiler do
     end
   end
 
+  it 'reports a cold miss and a subsequent on-disk scan cache hit' do
+    with_project(files: { 'lib/example.rb' => 'class Example; end' }) do |root|
+      first = Necropsy.analyze(root: root, profile: true)
+      second = Necropsy.analyze(root: root, profile: true)
+
+      expect(first.performance_profile.fetch('scan_cache_status')).to eq('miss')
+      expect(second.performance_profile.fetch('scan_cache_status')).to eq('hit')
+    end
+  end
+
+  it 'distinguishes a disabled scan cache from a cache that cannot be written' do
+    files = { 'lib/example.rb' => 'class Example; end' }
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      profile = Necropsy.analyze(root: root, profile: true).performance_profile
+      expect(profile.fetch('scan_cache_status')).to eq('disabled')
+    end
+    with_project(files: files, config: { cache: { path: 'lib/example.rb/scan.json' } }) do |root|
+      profile = Necropsy.analyze(root: root, profile: true).performance_profile
+      expect(profile.fetch('scan_cache_status')).to eq('unavailable')
+    end
+  end
+
   it 'exposes an opt-in profile on analysis reports' do
     report = Necropsy.analyze(root: fixture_path('sample_project'), profile: true)
 

@@ -187,9 +187,14 @@ module Necropsy
 
     def scan(parsed_files: {})
       ordered_files = files.sort_by { |file| project.relative_path(file) }
-      collect_constant_facts(ordered_files, parsed_files)
+      constant_fact_failures = collect_constant_facts(ordered_files, parsed_files)
       resolve_accessor_overrides
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
+      constant_fact_failures.each do |relative, error|
+        next if file_statuses[relative] == :failed
+
+        record_source_failure(DefinitionIdentity.file_root_id(relative_path: relative), relative, error)
+      end
       record_lifecycle_callbacks
       record_method_lifecycle_callbacks
       record_convention_callbacks
@@ -214,6 +219,7 @@ module Necropsy
     private
 
     def collect_constant_facts(files, parsed_files)
+      failures = {}
       @unresolved_constant_writes = Set.new
       @uncertain_constant_ancestry = Set.new
       @const_get_overrides = Set.new
@@ -226,7 +232,8 @@ module Necropsy
         parsed = parsed_files.fetch(file) { Prism.parse(File.read(file)) }
         index_constants(parsed.value, [], writes, file)
         writes
-      rescue SystemCallError, EncodingError, SystemStackError
+      rescue SystemCallError, IOError, EncodingError, SystemStackError => e
+        failures[project.relative_path(file)] = e
         []
       end
       resolve_constant_mixins(indexed_writes)
@@ -263,6 +270,7 @@ module Necropsy
       rescue EncodingError, SystemStackError
         next
       end
+      failures
     end
 
     def resolve_constant_mixins(writes)

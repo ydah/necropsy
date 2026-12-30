@@ -31,7 +31,10 @@ module Necropsy
     end
 
     def scan_result
-      @scan_result ||= Cache::ScanCache.new(project: self).fetch(cache_files) do
+      return @scan_result if @scan_result
+
+      @scan_cache = Cache::ScanCache.new(project: self)
+      @scan_result = @scan_cache.fetch(cache_files) do
         AstScanner.new(
           project: self,
           files: scan_files,
@@ -39,6 +42,10 @@ module Necropsy
           scope_diagnostics: scope_diagnostics
         ).scan
       end
+    end
+
+    def scan_cache_status
+      @scan_cache&.status
     end
 
     def ruby_files

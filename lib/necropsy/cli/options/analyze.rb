@@ -10,7 +10,7 @@ module Necropsy
 
         def define_options
           super
-          parser.on('--profile', 'Include phase timings in JSON, YAML and NDJSON or print them to stderr') do
+          parser.on('--profile', 'Include phase timings and scan cache status in JSON, YAML and NDJSON or print them to stderr') do
             options[:profile] = true
           end
         end

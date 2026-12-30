@@ -124,6 +124,7 @@ module Necropsy
           report_exclude_paths: config.report_exclude_paths,
           performance_profile: profiler&.report(
             counts: graph.performance_counts,
+            scan_cache_status: project.scan_cache_status,
             report_index_size_bytes: report_index_size_bytes(graph)
           )
         )

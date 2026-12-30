@@ -704,7 +704,9 @@ RSpec.describe Necropsy::CLI do
         expect do
           expect(described_class.run(argv + %w[--format json --profile])).to eq(0)
         end.to output('').to_stderr
-        expect(reports.last.dig('diagnostics', 'performance')).to include('phases', 'totals', 'counts')
+        profile = reports.last.dig('diagnostics', 'performance')
+        expect(profile).to include('phases', 'totals', 'counts')
+        expect(profile.fetch('scan_cache_status')).to eq('hit')
       end
 
       it 'preserves human output and prints phase timings to stderr, slowest first' do
@@ -713,7 +715,8 @@ RSpec.describe Necropsy::CLI do
         original = Necropsy::Reporter.new(Necropsy.analyze(root: project_root)).render
         timings = satisfy do |text|
           durations = text.scan(/^  (\d+\.\d+)s /).flatten.map(&:to_f)
-          text.include?('Analysis profile') && text.include?('scan') && durations.length > 1 && durations == durations.sort.reverse
+          text.include?('Analysis profile') && text.include?('Scan cache: hit') &&
+            durations.length > 1 && durations == durations.sort.reverse
         end
 
         expect do

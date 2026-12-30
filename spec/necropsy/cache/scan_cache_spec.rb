@@ -43,6 +43,80 @@ RSpec.describe Necropsy::Cache::ScanCache do
     end
   end
 
+  it 'reuses cached results after a timestamp-only change' do
+    with_project(files: { 'lib/sample.rb' => 'class TouchedCache; def run; end; end' }) do |root|
+      first = scan_project(root)
+      path = File.join(root, 'lib/sample.rb')
+      timestamp = File.mtime(path) + 60
+      File.utime(timestamp, timestamp, path)
+
+      expect(Necropsy::AstScanner).not_to receive(:new).and_call_original
+      expect(scan_project(root)).to eq(first)
+    end
+  end
+
+  it 'rescans when the serialized result is absent or incomplete' do
+    with_project(files: { 'lib/sample.rb' => 'class TruncatedCache; def run; end; end' }) do |root|
+      first = scan_project(root)
+      path = File.join(root, '.necropsy_cache/scan.json')
+      payload = JSON.parse(File.read(path))
+      data = payload.fetch('scan_result')
+      invalid_payloads = [
+        JSON.generate(payload.except('scan_result')),
+        JSON.generate(payload.merge('scan_result' => data.except('nodes'))),
+        JSON.generate(payload.merge('scan_result' => data.merge('nodes' => nil))),
+        JSON.generate(payload.merge('scan_result' => data.merge('nodes' => []))),
+        JSON.generate(payload.merge('scan_result' => data.merge('file_statuses' => {}))),
+        JSON.generate(payload.merge('scan_result' => data.merge('file_statuses' => { 'lib/sample.rb' => 'failed' }))),
+        JSON.generate(payload).chop
+      ]
+
+      invalid_payloads.each do |truncated|
+        File.write(path, truncated)
+
+        expect(scan_project(root)).to eq(first)
+        expect(JSON.parse(File.read(path))).to eq(payload)
+      end
+    end
+  end
+
+  it 'scans the source when its cache fingerprint cannot be read' do
+    with_project(files: { 'lib/sample.rb' => 'class UnreadableDigest; def run; end; end' }) do |root|
+      expected = scan_project(root)
+      allow(Digest::SHA256).to receive(:file).with(File.join(root, 'lib/sample.rb')).and_raise(IOError, 'read failed')
+      project = project_for(root)
+
+      expect(Necropsy::AstScanner).to receive(:new).and_call_original
+      expect(project.scan_result).to eq(expected)
+      expect(project.scan_cache_status).to eq(:unavailable)
+    end
+  end
+
+  [[1], [2], [1, 2]].product([Errno::EACCES, IOError]).each do |failed_reads, failure|
+    it "does not cache #{failure} on pass #{failed_reads.join(' and ')}" do
+      with_project(files: { 'lib/sample.rb' => 'class UnreadableSource; def run; end; end' }) do |root|
+        path = File.join(root, 'lib/sample.rb')
+        reads = 0
+        allow(File).to receive(:read).and_call_original
+        allow(File).to receive(:read).with(path).and_wrap_original do |read, file|
+          reads += 1
+          raise failure, file if failed_reads.include?(reads)
+
+          read.call(file)
+        end
+
+        report = Necropsy.analyze(root: root, profile: true)
+        expect(report.graph.file_statuses).to eq('lib/sample.rb' => :failed)
+        expect(report.graph.source_errors.map(&:type)).to eq([failure.name.to_sym])
+        expect(report.graph.uncertainties('file:lib/sample.rb')).to include(match(/Could not parse/))
+        expect(report.analysis_health.status).to eq(:invalid)
+        expect(report.performance_profile.fetch('scan_cache_status')).to eq('unavailable')
+        expect(File.exist?(File.join(root, '.necropsy_cache/scan.json'))).to be(false)
+        expect(scan_project(root).file_statuses).to eq('lib/sample.rb' => :complete)
+      end
+    end
+  end
+
   it 'invalidates a same-size edit even when the mtime is restored' do
     with_project(files: { 'app/sample.rb' => 'class SameSizeCache; def old; end; end' }) do |root|
       project = project_for(root)

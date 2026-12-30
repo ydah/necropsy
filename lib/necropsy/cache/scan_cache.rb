@@ -7,23 +7,33 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 90
+      VERSION = 91
+
+      attr_reader :status
 
       def initialize(project:)
         @project = project
       end
 
       def fetch(files)
+        @status = :disabled
         return yield unless project.config.cache_enabled?
 
+        @status = :unavailable
         metadata = safe_cache_metadata(files)
         return yield unless metadata
 
         cached = read(metadata)
-        return cached if cached
+        if cached
+          @status = :hit
+          return cached
+        end
 
         result = yield
-        write(metadata, result)
+        # A failed source read can be transient even when the content digest is unchanged.
+        return result if result.file_statuses.value?(:failed)
+
+        @status = :miss if write(metadata, result)
         result
       end
 
@@ -33,7 +43,7 @@ module Necropsy
 
       def safe_cache_metadata(files)
         cache_metadata(files)
-      rescue SystemCallError, JSON::ParserError => e
+      rescue SystemCallError, IOError, JSON::ParserError => e
         warn_cache("Cache unavailable: #{e.message}")
         nil
       end
@@ -44,7 +54,11 @@ module Necropsy
         return nil unless payload['version'] == VERSION
         return nil unless payload['metadata'] == metadata
 
-        deserialize_scan_result(payload.fetch('scan_result'))
+        data = payload.fetch('scan_result')
+        return nil unless data.transform_values(&:size) == payload.fetch('result_counts')
+        return nil unless data.fetch('file_statuses').all? { |_, status| %w[complete recovered].include?(status) }
+
+        deserialize_scan_result(data)
       rescue StandardError => e
         warn_cache("Ignoring invalid cache: #{e.message}")
         nil
@@ -58,19 +72,22 @@ module Necropsy
 
       def write(metadata, result)
         FileUtils.mkdir_p(File.dirname(path))
+        data = serialize_scan_result(result)
         payload = JSON.generate(
           'version' => VERSION,
           'metadata' => metadata,
-          'scan_result' => serialize_scan_result(result)
+          'result_counts' => data.transform_values(&:size),
+          'scan_result' => data
         )
         temporary = "#{path}.tmp-#{Process.pid}-#{Thread.current.object_id}"
         File.write(temporary, payload)
         File.rename(temporary, path)
+        true
       rescue StandardError => e
         warn_cache("Could not write cache: #{e.message}")
+        false
       ensure
         FileUtils.rm_f(temporary) if temporary && File.exist?(temporary)
-        nil
       end
 
       def path
@@ -78,14 +95,7 @@ module Necropsy
       end
 
       def file_metadata(files)
-        files.each_with_object({}) do |file, metadata|
-          stat = File.stat(file)
-          metadata[project.relative_path(file)] = {
-            'size' => stat.size,
-            'mtime' => "#{stat.mtime.to_i}.#{stat.mtime.nsec}",
-            'content_sha256' => Digest::SHA256.file(file).hexdigest
-          }
-        end
+        files.to_h { |file| [project.relative_path(file), Digest::SHA256.file(file).hexdigest] }
       end
 
       def cache_metadata(files)
@@ -123,19 +133,26 @@ module Necropsy
 
       def deserialize_scan_result(data)
         ScanResult.new(
-          nodes: Array(data['nodes']).map { |node| deserialize_node(node) },
-          call_sites: Array(data['call_sites']).map { |site| deserialize_call_site(site) },
-          instantiated_classes: Set.new(Array(data['instantiated_classes'])),
-          uncertainties: deserialize_uncertainties(data['uncertainties']),
-          class_infos: Array(data['class_infos']).map { |info| deserialize_class_info(info) },
-          entrypoint_hints: Array(data['entrypoint_hints']).map { |entry| deserialize_entry_point(entry) },
-          file_statuses: (data['file_statuses'] || {}).transform_values(&:to_sym),
-          source_errors: Array(data['source_errors']).map { |error| deserialize_source_error(error) },
-          source_domains: (data['source_domains'] || {}).transform_values(&:to_sym),
-          scope_diagnostics: data['scope_diagnostics'] || {},
-          method_signatures: data['method_signatures'] || {},
-          semantic_blockers: Array(data['semantic_blockers']).map { |blocker| deserialize_blocker(blocker) }
+          nodes: fetch_field(data, 'nodes', Array).map { |node| deserialize_node(node) },
+          call_sites: fetch_field(data, 'call_sites', Array).map { |site| deserialize_call_site(site) },
+          instantiated_classes: Set.new(fetch_field(data, 'instantiated_classes', Array)),
+          uncertainties: deserialize_uncertainties(fetch_field(data, 'uncertainties', Hash)),
+          class_infos: fetch_field(data, 'class_infos', Array).map { |info| deserialize_class_info(info) },
+          entrypoint_hints: fetch_field(data, 'entrypoint_hints', Array).map { |entry| deserialize_entry_point(entry) },
+          file_statuses: fetch_field(data, 'file_statuses', Hash).transform_values(&:to_sym),
+          source_errors: fetch_field(data, 'source_errors', Array).map { |error| deserialize_source_error(error) },
+          source_domains: fetch_field(data, 'source_domains', Hash).transform_values(&:to_sym),
+          scope_diagnostics: fetch_field(data, 'scope_diagnostics', Hash),
+          method_signatures: fetch_field(data, 'method_signatures', Hash),
+          semantic_blockers: fetch_field(data, 'semantic_blockers', Array).map { |blocker| deserialize_blocker(blocker) }
         )
+      end
+
+      def fetch_field(data, key, type)
+        value = data.fetch(key)
+        raise ArgumentError, "invalid scan result field #{key}" unless value.is_a?(type)
+
+        value
       end
 
       def deserialize_blocker(data)
@@ -237,7 +254,7 @@ module Necropsy
 
       def deserialize_uncertainties(data)
         Hash.new { |hash, key| hash[key] = [] }.tap do |uncertainties|
-          (data || {}).each { |node_id, messages| uncertainties[node_id] = Array(messages) }
+          data.each { |node_id, messages| uncertainties[node_id] = Array(messages) }
         end
       end
 
