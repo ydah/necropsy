@@ -53,7 +53,7 @@ module Necropsy
     end
 
     def definition_capture_fact(inputs)
-      values = inputs.compact.flat_map { |fact| @definition_capture_choices&.[](fact) || [fact] }
+      values = inputs.compact.flat_map { |fact| @receiver_choices&.[](fact) || [fact] }
       values.reject! do |fact|
         fact.origin == 'rest_element' || (fact.origin == 'unbound_local' && !fact.summary['parameter_owner'])
       end
@@ -66,39 +66,42 @@ module Necropsy
           fact
         end
       end)
-      (@definition_capture_choices ||= {}.compare_by_identity)[value] = values
+      (@receiver_choices ||= {}.compare_by_identity)[value] = values
       value
     end
 
-    def captured_call_result(node, receiver, arguments)
-      return unless @definition_capture_choices
+    def alternative_call_result(node, receiver, arguments)
+      return unless @receiver_choices
 
-      receivers = @definition_capture_choices[receiver]
-      if node.name == :new && receivers
+      receivers = @receiver_choices[receiver]
+      captured = receiver&.origin == 'definition_capture'
+      if node.name == :new && receivers && captured
         return definition_capture_fact(receivers.filter_map do |fact|
           ValueFact.instance_types(fact.values) if fact.exact_class_object?
         end)
       end
 
       if ARRAY_READERS.include?(node.name) && arguments.empty? && receivers
-        return definition_capture_fact(receivers.flat_map do |fact|
+        values = receivers.flat_map do |fact|
           fact.readable_container? && fact.summary['type'] == 'array' ? array_endpoint_values(node.name, fact) : []
-        end)
+        end
+        return captured ? definition_capture_fact(values) : uncertain_join(:call_result, values)
       end
 
       return unless CONTAINER_READERS.include?(node.name) && arguments.one?
 
       key = current_fact(@value_facts[arguments.first])
-      keys = @definition_capture_choices[key]
+      keys = @receiver_choices[key]
       return unless receivers || keys
 
+      captured ||= key&.origin == 'definition_capture'
       values = (receivers || [receiver]).compact.flat_map do |fact|
         (keys || [key]).map do |index|
           consume_step!
-          container_lookup(fact, arguments, key_fact: index, captured: true)
+          container_lookup(fact, arguments, key_fact: index, captured: captured)
         end
       end
-      definition_capture_fact(values)
+      captured ? definition_capture_fact(values) : uncertain_join(:call_result, values)
     end
 
     def capture_depth(name)

@@ -105,6 +105,14 @@ RSpec.describe 'conversions after copying literal containers' do
 
   [
     'items = [[Original.new]]; def items.first = [Replacement.new]; items.first[0]',
+    'items = [Original.new]; def items.first = [Replacement.new]; items.first[0]',
+    'items = []; def items.[](i) = [Replacement.new]; items[0][0]',
+    'items = [[Original.new]]; def items.first = Replacement.new; items.first',
+    'items = [Original.new]; def items.tap = Replacement.new; items.tap {}',
+    'items = [[Original.new]]; def items.first = [Replacement.new]; items.clone.first[0]',
+    'items = [[Original.new]]; def items.initialize_copy(*) = replace([[Replacement.new]]); items.clone[0][0]',
+    'items = { a: Original.new }; def items.dup = Replacement.new; items.dup',
+    'items = { a: Original.new }; def items.fetch(*) = [Replacement.new]; items.fetch(:a)[0]',
     'items = [[Original.new]]; def items.first = [Replacement.new]; begin; items << Original.new; rescue; end; items.first[0]',
     'items = [[Original.new]]; def items.first = [Replacement.new]; row = ARGV.empty? ? items : [[Original.new]]; row.first[0]',
     'items = [[Original.new]]; items.define_singleton_method(:last) { [Replacement.new] }; items.last[0]',
@@ -112,6 +120,8 @@ RSpec.describe 'conversions after copying literal containers' do
     'items = { a: [Original.new] }; def items.[](index) = [Replacement.new]; items[:b] = nil; items[:a][0]',
     'items = [Original.new]; def items.tap = [Replacement.new]; items.tap {}[0]',
     'items = [Original.new]; def items.tap = yield [Replacement.new]; items.tap { |row| row }[0]',
+    'items = [Original.new]; def items.tap = yield [Original.new]; items.tap { [Replacement.new] }[0]',
+    'items = []; def items.tap = yield; row = items.tap do; [Replacement.new]; rescue; []; end; row[0]',
     'items = [Original.new]; def items.tap = yield [Original.new]; items.tap { |row| [Replacement.new] }[0]',
     'items = [Original.new]; items.define_singleton_method(:first, &-> { [Replacement.new] }); items.first[0]',
     'items = [[Original.new]]; def items.dup = [[Replacement.new]]; items.dup[0][0]',
@@ -140,5 +150,15 @@ RSpec.describe 'conversions after copying literal containers' do
       String(items.dup[0])
     RUBY
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s', 'Replacement#to_s')
+  end
+
+  it 'does not inherit a singleton reader on dup' do
+    report = analyze('items = [Original.new]; def items.first = Replacement.new; String(items.dup.first)')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
+  end
+
+  it 'ignores the value returned by a clone hook' do
+    report = analyze('items = [Original.new]; def items.initialize_clone(*) = [Replacement.new]; String(items.clone[0])')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
   end
 end

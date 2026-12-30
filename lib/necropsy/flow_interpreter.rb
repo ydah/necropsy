@@ -51,7 +51,7 @@ module Necropsy
       @captures = captures
       @definition_capture_input = captures&.definition_captures
       @locals = {}
-      @capture_changes = @definition_capture_reads = @definition_capture_choices = @rescue_writes = nil
+      @capture_changes = @definition_capture_reads = @receiver_choices = @rescue_writes = nil
       @generated_capture_writes = @generated_definition_depth = nil
       @unbound_locals = nil
       @parameters = parameters
@@ -513,8 +513,8 @@ module Necropsy
       receiver_fact = current_fact(receiver_fact)
       return transparent_wrapper(node) if transparent_wrapper?(node)
 
-      captured = captured_call_result(node, receiver_fact, arguments)
-      return captured if captured
+      alternative = alternative_call_result(node, receiver_fact, arguments)
+      return alternative if alternative
 
       if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.kind == :container && receiver_fact.summary&.[]('type') == 'array'
         return container_read(receiver_fact, node.name, array_endpoint(node.name, receiver_fact))
@@ -925,6 +925,8 @@ module Necropsy
                               uncertain_join(:block_capture, [call_receiver])
                             end
         evaluate_body = true
+      elsif iterator == :tap && @literal_overrides && container_sources(call_receiver).any? { |source| @literal_overrides[source]&.key?(:tap) }
+        evaluate_body = true
       elsif iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
         element = join_facts(entries.values)
         if !entries.empty? && %i[instance_types class_object container unknown].include?(element.kind)
@@ -1132,6 +1134,7 @@ module Necropsy
 
     def uncertain_join(reason, facts)
       value = ValueFact.unknown(reason)
+      (@receiver_choices ||= {}.compare_by_identity)[value] = facts if facts.size > 1 && facts.any?(&:readable_container?)
       @on_uncertain_join&.call(value, facts)
       value
     end

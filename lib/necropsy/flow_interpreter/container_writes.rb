@@ -12,12 +12,12 @@ module Necropsy
       values = (overrides[name] ||= [])
       if body.is_a?(Prism::StatementsNode) && (value = body.body.last)
         value = value.arguments&.arguments&.first if value.is_a?(Prism::ReturnNode)
-        if name == :initialize_clone && value.is_a?(Prism::CallNode) && value.name == :replace && !value.receiver
+        if %i[initialize_clone initialize_copy].include?(name)
+          return true unless value.is_a?(Prism::CallNode) && value.name == :replace && !value.receiver
+
           value = value.arguments&.arguments&.first
         end
-        if value.is_a?(Prism::ArrayNode) || value.is_a?(Prism::HashNode) || (name == :tap && value.is_a?(Prism::YieldNode))
-          overrides[name] = values | [value]
-        end
+        overrides[name] = values | [value] if value
       end
       true
     end
@@ -56,7 +56,7 @@ module Necropsy
 
       bodies = overrides&.flat_map { |table| table.fetch(name, []) }&.uniq
       values = literal_override_values(bodies, block)
-      return join_facts([result, *values]) if result.readable_container? && values.any?
+      return join_facts([result, *values]) if result.readable_container? && values.any? && values.all?(&:readable_container?)
 
       uncertain_join(:call_result, [result, *values])
     end
@@ -81,15 +81,17 @@ module Necropsy
       singleton = @literal_overrides&.[](receiver)
       overrides = @core_container_overrides[type]
       selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
-      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) || (name == :clone && singleton)
+      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) ||
+         (name == :clone && (singleton&.include?(:initialize_clone) || singleton&.include?(:initialize_copy)))
         values = literal_override_values(singleton&.[](name))
-        values.concat(literal_override_values(singleton[:initialize_clone])) if name == :clone && singleton
+        values.concat(literal_override_values(singleton[:initialize_clone] || singleton[:initialize_copy])) if name == :clone && singleton
         return if values.empty?
       end
 
       entries = @container_entries.fetch(receiver)
       members = type == 'hash' ? entries.values.flat_map(&:values) : entries.values
       copy = track_container(receiver.dup, literal, entries, members)
+      @literal_overrides[copy] = singleton.dup if name == :clone && singleton
       @frozen_facts[copy] = true if name == :clone && @frozen_facts.key?(receiver)
       values ? join_facts([copy, *values]) : copy
     end
