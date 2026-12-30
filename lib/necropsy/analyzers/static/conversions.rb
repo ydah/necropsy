@@ -172,34 +172,7 @@ module Necropsy
             metadata = metadata.merge('forwarded_rest' => metadata.fetch('forwarded_rest').merge('writes' => resolved))
           end
           if (sources = metadata['keyword_sources'])
-            values = {}
-            fallbacks = []
-            sources.each do |source|
-              if source.is_a?(String)
-                values.delete(source)
-              elsif source['incoming_except']
-                fallbacks |= values.keys - source.fetch('incoming_except')
-              else
-                result = returned_arguments(graph, site, source.fetch('from_result'))
-                unless result.is_a?(Hash)
-                  unknown_keywords = true
-                  next
-                end
-
-                fallbacks -= result.keys
-                values.merge!(result)
-              end
-            end
-            if values.any?
-              metadata = metadata.dup
-              names = values.keys
-              metadata['keyword_value_facts'] = metadata.fetch('keyword_value_facts', {}).merge(values)
-              metadata['forwarded_parameters'] = metadata['forwarded_parameters']&.except(*names)
-              metadata['forwarded_keywords_except'] |= names - fallbacks if metadata['forwarded_keywords_except']
-              metadata['argument_result_ids'] = metadata['argument_result_ids']&.except(*names)
-              arguments = metadata.fetch('arguments')
-              metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | names).sort)
-            end
+            metadata = merge_returned_keywords(graph, site, metadata, sources) { unknown_keywords = true }
           end
           unless unknown_rest || unknown_keywords
             yield metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
@@ -212,6 +185,38 @@ module Necropsy
           fallback['forwarded_rest'] = metadata.fetch('forwarded_rest').except('writes') if unknown_rest
           fallback['forwarded_keywords_except'] = graph.method_signatures.dig(site.caller_id, 'accepted_keywords') || [] if unknown_keywords
           yield site.with(metadata: fallback)
+        end
+
+        def merge_returned_keywords(graph, site, metadata, sources)
+          values = {}
+          fallbacks = []
+          sources.each do |source|
+            if source.is_a?(String)
+              values.delete(source)
+            elsif source['incoming_except']
+              fallbacks |= values.keys - source.fetch('incoming_except')
+            else
+              result = returned_arguments(graph, site, source.fetch('from_result'))
+              unless result.is_a?(Hash)
+                yield
+                next
+              end
+
+              fallbacks -= result.keys
+              values.merge!(result)
+            end
+          end
+          if values.any?
+            metadata = metadata.dup
+            names = values.keys
+            metadata['keyword_value_facts'] = metadata.fetch('keyword_value_facts', {}).merge(values)
+            metadata['forwarded_parameters'] = metadata['forwarded_parameters']&.except(*names)
+            metadata['forwarded_keywords_except'] |= names - fallbacks if metadata['forwarded_keywords_except']
+            metadata['argument_result_ids'] = metadata['argument_result_ids']&.except(*names)
+            arguments = metadata.fetch('arguments')
+            metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | names).sort)
+          end
+          metadata
         end
 
         def each_conversion_call(graph, site, &)
