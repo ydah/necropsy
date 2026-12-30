@@ -165,4 +165,17 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     findings = analyze('def start(cb); [Other.new].each { |cb| cb ||= Other.new; take((cb)) }; end')
     expect(findings).to include('Callback#to_proc' => :unreachable)
   end
+
+  it 'keeps both keyword alternatives when later options omit the key' do
+    findings = analyze('def start(other, **opts); named(cb: ARGV.empty? ? Callback.new : other, **opts); end',
+                       'Consumer.new.start(Other.new)')
+    expect(findings).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
+  end
+
+  it 'uses the supplied keyword when later options replace both alternatives' do
+    findings = analyze('def start(other, **opts); named(cb: ARGV.empty? ? Callback.new : other, **opts); end',
+                       'Consumer.new.start(Other.new, cb: Other.new)')
+    expect(findings).to include('Callback#to_proc' => :unreachable)
+    expect([nil, :blocked]).to include(findings['Other#to_proc'])
+  end
 end

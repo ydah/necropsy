@@ -362,7 +362,9 @@ module Necropsy
 
         def forwarded_keyword_slot(positions, source, fact)
           if source && source['alternatives']
-            return { 'alternatives' => source['alternatives'].map { |input| forwarded_keyword_slot(positions.dup, input, fact) } }
+            inputs = source['alternatives'].map { |input| forwarded_keyword_slot(positions.dup, input, nil) }
+            inputs << forwarded_keyword_slot(positions, nil, fact) if fact
+            return { 'alternatives' => inputs }
           end
 
           slot = { 'position' => positions.shift }
