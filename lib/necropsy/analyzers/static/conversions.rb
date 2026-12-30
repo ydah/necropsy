@@ -180,36 +180,58 @@ module Necropsy
 
         def returned_parameter(graph, site, slot, signature, pending, delegation, binding)
           facts = []
-          unless delegation
+          each_return_operand(graph, site, slot, signature, delegation, pending, binding) do |_, value|
+            facts << value if value
+          end
+          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
+        end
+
+        def each_return_operand(graph, site, slot, signature, delegation, pending, binding)
+          id, invocations = delegation
+          unless invocations.key?(site.caller_id)
             each_conversion_call(graph, site) do |call|
               rest = call.metadata['forwarded_rest']
               projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
-              _, value = block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding)
-              facts << value if value
+              yield call, block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding)&.[](1), binding
             end
-            return facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
+            return
           end
 
-          id, callers = delegation
-          arities = ForwardedArities.new(graph, Hash.new(callers)) { |call| conversion_targets(graph, call) }
+          callers = nil
+          lookup = Hash.new { callers ||= invocations.transform_values(&:keys) }
+          arities = ForwardedArities.new(graph, lookup) { |call| conversion_targets(graph, call) }
           requests = []
-          each_conversion_call(graph, site) { |call| requests << [call, id, slot] }
-          seen = {}.compare_by_identity
-          options = { pending: pending, binding: binding }
-          requests.each do |call, target, input, requirement|
-            next unless (seen[call] ||= Set.new).add?([target, input, requirement])
+          each_conversion_call(graph, site) { |call| requests << [call, id, slot, nil, binding] }
+          seen = Set.new
+          projection_counts = nil
+          requests.each do |request|
+            next unless seen.add?(request)
+
+            call, target, input, requirement, receiver = request
+            if input['array_path'].is_a?(Array)
+              projection_counts ||= Hash.new(0)
+              key = [call, target, input.except('array_path'), requirement, receiver]
+              if (projection_counts[key] += 1) > FlowInterpreter::MAX_ATOMS
+                requests << [call, target, input.merge('array_path' => :any), requirement, receiver]
+                next
+              end
+            end
 
             defaults = graph.method_signatures.dig(target, 'argument_result_ids')
+            options = { pending: pending, binding: receiver }
             each_block_operand(graph, arities, call, input, target, requirement, defaults, **options) do |_, value, source, required|
-              facts << value if value
-              next unless source && call.receiver_kind == :super
+              yield call, value, receiver if value
+              next unless source
 
-              callers[call.caller_id]&.each do |parent|
-                (source['alternatives'] || [source]).each { |arg| requests << [parent, call.caller_id, arg, required] }
+              invocations[call.caller_id]&.each do |parent, contexts|
+                contexts.each do |context|
+                  (source['alternatives'] || [source]).each do |arg|
+                    requests << [parent, call.caller_id, arg, required, context] unless arg['parameter_owner']
+                  end
+                end
               end
             end
           end
-          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
         end
 
         def result_conversions(graph, site)
@@ -487,7 +509,7 @@ module Necropsy
           elements = []
           seen = Set.new
           until pending.empty?
-            source, receiver, reader, path = pending.pop
+            source, receiver, reader, path, invocations = pending.pop
             next unless source
 
             # A producer cycle can append the same mutations repeatedly.
@@ -495,12 +517,12 @@ module Necropsy
             next unless seen.add?([source.call_site_id, receiver, reader.metadata])
 
             path += [source.call_site_id]
-            returned_values(graph, source, binding: receiver) do |signature, producer, _, _, context|
+            returned_values(graph, source, binding: receiver, incoming: invocations) do |signature, producer, _, parents, context|
               next unless signature
 
               if signature['returned_parameter'] && producer.metadata['arguments']
-                elements.concat(parameter_elements(graph, reader, index, signature, producer, context) do |origin, owner, projected|
-                  pending << [origin, owner, projected, path]
+                elements.concat(parameter_elements(graph, reader, index, signature, producer, parents, context) do |origin, owner, projected|
+                  pending << [origin, owner, projected, path, parents.last]
                 end)
               else
                 elements << element_from_signature(graph, reader, index, signature)
@@ -511,23 +533,20 @@ module Necropsy
           combine_elements(elements.compact.uniq)
         end
 
-        def parameter_elements(graph, reader, index, signature, producer, binding)
+        def parameter_elements(graph, reader, index, signature, producer, parents, binding)
           slot = signature.fetch('returned_parameter')
           reader = parameter_element_reader(reader, signature, slot)
+          sources = []
           results = []
-          each_conversion_call(graph, producer) do |call|
-            sources = []
-            rest = call.metadata['forwarded_rest']
-            projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
-            _, argument = block_operand(graph, call, slot, signature, projection, pending: sources, binding: binding)
-            sources.each do |source|
-              origin, receiver = source
-              yield origin, receiver, reader
-            end
-            if (collection = collection_argument_signature(graph, call, argument, binding))
+          each_return_operand(graph, producer, slot, signature, parents, sources, binding) do |call, argument, receiver|
+            if (collection = collection_argument_signature(graph, call, argument, receiver))
               element = element_from_signature(graph, reader, index, collection)
               results << element if element
             end
+          end
+          sources.each do |source|
+            origin, receiver = source
+            yield origin, receiver, reader
           end
           results
         end
@@ -789,11 +808,20 @@ module Necropsy
           native
         end
 
-        def returned_values(graph, site, elements: false, constructors: false, binding: nil, &)
+        def returned_values(graph, site, elements: false, constructors: false, binding: nil, incoming: nil)
           pending = [binding ? [site, binding] : site]
           visited = Hash.new { |contexts, key| contexts[key] = {}.compare_by_identity }
           results = []
-          while (entry = pending.pop)
+          invocations = incoming ? incoming.transform_values(&:dup) : {}
+          requests = []
+          while pending.any? || requests.any?
+            unless (entry = pending.pop)
+              # Finish tracing this result's callers before substituting a returned parameter.
+              requests.each { |signature, call, target, receiver| results << yield(signature, call, pending, [target, invocations], receiver) }
+              requests.clear
+              next
+            end
+
             source, receiver = entry
             seen = visited[receiver]
             next if seen[source]
@@ -804,7 +832,13 @@ module Necropsy
                 calls, value = constructor
                 results << value if value
                 calls.each do |effective, matches, parents, owner|
-                  collect_returns(graph, effective, matches, pending, results, parents, binding: receiver, constructor_owner: owner, &)
+                  parents&.last&.each do |target, inputs|
+                    inputs.each do |input|
+                      context = receiver if receiver&.first == input.caller_id
+                      record_return_invocation(invocations, target, input, context)
+                    end
+                  end
+                  collect_returns(graph, effective, matches, pending, results, invocations, requests, binding: receiver, constructor_owner: owner)
                 end
                 next
               end
@@ -821,13 +855,19 @@ module Necropsy
               elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
                 results << value
               end
-              collect_returns(graph, call, targets, pending, results, binding: receiver, &)
+              collect_returns(graph, call, targets, pending, results, invocations, requests, binding: receiver)
             end
           end
           results
         end
 
-        def collect_returns(graph, call, targets, pending, results, parents = nil, binding: nil, constructor_owner: nil)
+        def record_return_invocation(invocations, target, call, binding)
+          inputs = (invocations[target] ||= {})
+          contexts = inputs[call]
+          inputs[call] = contexts ? contexts | [binding] : [binding]
+        end
+
+        def collect_returns(graph, call, targets, pending, results, invocations, requests, binding: nil, constructor_owner: nil)
           resolved = resolve_return_aliases(graph, targets) do
             owner = call.receiver_name if call.receiver_kind == :constant
             results << constructed_types([owner], [owner]) if owner
@@ -840,19 +880,23 @@ module Necropsy
                        elsif binding
                          return_receiver_binding(graph, target.graph_id, call)
                        end
-            graph.call_sites_for_caller(target.graph_id).each do |inner|
-              next unless (mode = inner.metadata['returned_value'])
+            inner_calls = graph.call_sites_for_caller(target.graph_id).select { |inner| inner.metadata['returned_value'] }
+            inner_calls.each do |inner|
+              mode = inner.metadata.fetch('returned_value')
 
               pending << (receiver ? [inner, receiver] : inner)
               direct = true if mode == 'direct'
+            end
+            if call.metadata['arguments'] && !inner_calls.empty?
+              each_conversion_call(graph, call) { |input| record_return_invocation(invocations, target.graph_id, input, binding) }
             end
             next if direct
 
             signature = graph.method_signatures[target.graph_id]
             if (choices = signature&.[]('return_choices'))
-              choices.each { |choice| results << yield(signature.merge(choice), call, pending, parents, binding) }
+              choices.each { |choice| requests << [signature.merge(choice), call, target.graph_id, binding] }
             else
-              results << yield(signature, call, pending, parents, binding)
+              requests << [signature, call, target.graph_id, binding]
             end
           end
         end
