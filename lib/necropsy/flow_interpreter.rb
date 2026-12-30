@@ -393,8 +393,8 @@ module Necropsy
       if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.kind == :container && receiver_fact.summary&.[]('type') == 'array'
         return array_endpoint(node.name, receiver_fact)
       end
+      return callable_result(receiver_fact) if receiver_fact&.kind == :callable_set && LAMBDA_CALLS.include?(node.name)
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
-      return callable_result(receiver_fact) if node.name == :call && receiver_fact
 
       if node.name == :singleton_class && arguments.empty?
         return receiver_fact.with(kind: :singleton_class) if receiver_fact&.kind == :class_object

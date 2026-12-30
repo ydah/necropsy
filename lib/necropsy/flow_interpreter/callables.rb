@@ -34,12 +34,10 @@ module Necropsy
     end
 
     def callable_result(receiver_fact)
-      return ValueFact.unknown(:not_callable) unless receiver_fact.kind == :callable_set
-
       return @callable_returns[receiver_fact] if @callable_returns&.key?(receiver_fact)
 
       return_fact = receiver_fact.summary&.fetch('return_fact', nil)
-      return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:unknown_callable_return)
+      return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:call_result)
     end
 
     def invoked_lambda(node)
