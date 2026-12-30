@@ -301,4 +301,47 @@ RSpec.describe 'implicit string and symbol interpolation' do
     RUBY
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Label#to_s')
   end
+
+  [
+    'raise DisplayError',
+    'raise DisplayError.new',
+    'raise DisplayError if ARGV.empty?',
+    'begin; raise DisplayError; ensure; nil; end'
+  ].each do |operation|
+    it "tracks the rescued object from #{operation}" do
+      report = analyze(<<~RUBY)
+        class DisplayError < StandardError
+          def to_s = 'message'
+          def to_proc = ->(item) { item }
+        end
+        class OtherError < StandardError
+          def to_s = 'unused'
+        end
+        begin
+          #{operation}
+        rescue StandardError => error
+          String(error)
+          [1].map(&error)
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('DisplayError#to_s', 'DisplayError#to_proc')
+      expect(ids).to include('OtherError#to_s')
+    end
+  end
+
+  it 'keeps raises from uncalled lambdas out of the surrounding rescue' do
+    report = analyze(<<~'RUBY')
+      class DisplayError < StandardError
+        def to_s = 'unused'
+      end
+      begin
+        later = -> { raise DisplayError }
+        raise 'other'
+      rescue => error
+        "#{error}"
+      end
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('DisplayError#to_s')
+  end
 end

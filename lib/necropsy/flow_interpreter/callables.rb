@@ -10,7 +10,7 @@ module Necropsy
       previous_reads = @reads_capture
       @reads_capture = false
       previous_invalidations = @invalidated_facts
-      previous_writes = @rescue_writes
+      previous_scope = @rescue_scope
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
@@ -19,13 +19,13 @@ module Necropsy
         arguments, updates = invocation
         locals = lambda_locals(node, arguments)
       elsif node.is_a?(Prism::LambdaNode)
-        @rescue_writes = nil
+        @rescue_scope = nil
         if @on_uncertain_join
           slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
           locals = @locals.merge(slots)
         end
       elsif @generated_definition_depth
-        @rescue_writes = nil
+        @rescue_scope = nil
       end
       locals ||= names.empty? ? @locals : @locals.except(*names)
       value, after = evaluate_branch(node.body, locals)
@@ -49,7 +49,7 @@ module Necropsy
       @return_facts = previous_returns
       @invalidated_facts = previous_invalidations
       @reads_capture ||= previous_reads
-      @rescue_writes = previous_writes
+      @rescue_scope = previous_scope
       @external_mutable_facts = previous_mutable_constants
     end
 

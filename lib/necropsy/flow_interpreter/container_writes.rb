@@ -189,7 +189,7 @@ module Necropsy
         next unless replacements.key?(value)
 
         replacement = replacements.fetch(value)
-        record_captured_assignment(name, capture_depth(name), replacement) if @capture_changes || @generated_definition_depth || @rescue_writes
+        record_captured_assignment(name, capture_depth(name), replacement) if @capture_changes || @generated_definition_depth || @rescue_scope
         @locals[name] = replacement
       end
       updated

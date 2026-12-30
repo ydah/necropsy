@@ -30,6 +30,7 @@ module Necropsy
     LOCAL_WRITE = /\Alocal_variable_(?:.+_)?(?:write|target)_node\z/
     class StepBudgetExceeded < StandardError; end
     ControlTransfer = Data.define(:kind, :fact)
+    RescueScope = Data.define(:writes, :exceptions)
 
     def self.mutating_method?(name)
       MUTATING_CALLS.include?(name) || (name != :! && name.end_with?('!'))
@@ -55,7 +56,7 @@ module Necropsy
       @captures = captures
       @definition_capture_input = captures&.definition_captures
       @locals = {}
-      @capture_changes = @definition_capture_reads = @receiver_choices = @rescue_writes = nil
+      @capture_changes = @definition_capture_reads = @receiver_choices = @rescue_scope = nil
       @generated_capture_writes = @generated_definition_depth = nil
       @unbound_locals = nil
       @parameters = parameters
@@ -128,7 +129,6 @@ module Necropsy
                 evaluate_rescue(node.expression, node.rescue_expression)
               when Prism::RescueNode
                 node.exceptions.each { |exception| evaluate(exception) }
-                @locals[node.reference.name] = ValueFact.unknown(:rescued_exception) if node.reference.is_a?(Prism::LocalVariableTargetNode)
                 evaluate(node.statements)
               when Prism::IfNode
                 evaluate_conditional(node, node.subsequent)
@@ -258,15 +258,20 @@ module Necropsy
     end
 
     def evaluate_rescue(body, handler, alternative = nil, cleanup: nil)
-      outer_writes = @rescue_writes
-      @rescue_writes = {}
+      outer = @rescue_scope
+      @rescue_scope = RescueScope.new({}, [])
       normal = evaluate_branch(body)
       inputs = join_locals([@locals, normal[1]], uncertain: true)
-      merge_rescue_writes(inputs, outer_writes)
-      @rescue_writes = cleanup ? {} : outer_writes
+      exceptions = @rescue_scope.exceptions
+      merge_rescue_writes(inputs, outer)
+      @rescue_scope = cleanup ? RescueScope.new({}, []) : outer
       branches = [alternative && !normal.last ? evaluate_branch(alternative, normal[1]) : normal]
       while handler
-        branches << evaluate_branch(handler, inputs)
+        locals = inputs
+        if handler.is_a?(Prism::RescueNode) && handler.reference.is_a?(Prism::LocalVariableTargetNode)
+          locals = locals.merge(handler.reference.name => uncertain_join(:rescued_exception, exceptions))
+        end
+        branches << evaluate_branch(handler, locals)
         handler = handler.is_a?(Prism::RescueNode) ? handler.subsequent : nil
       end
       result = join_branch_results(branches, uncertain: true)
@@ -274,8 +279,8 @@ module Necropsy
 
       normal_locals = @locals
       exits = join_locals([inputs, *branches.map { |branch| branch[1] }], uncertain: true)
-      merge_rescue_writes(exits, outer_writes)
-      @rescue_writes = outer_writes
+      merge_rescue_writes(exits, outer)
+      @rescue_scope = outer
       @locals = exits.dup
       final = evaluate(cleanup.statements)
       # Ensure sees exceptional exits, but only its own writes flow back into normal execution.
@@ -284,8 +289,9 @@ module Necropsy
     end
 
     def merge_rescue_writes(locals, outer)
-      @rescue_writes.each do |binding, values|
-        (outer[binding] ||= []).concat(values) if outer
+      outer&.exceptions&.concat(@rescue_scope.exceptions)
+      @rescue_scope.writes.each do |binding, values|
+        (outer.writes[binding] ||= []).concat(values) if outer
         name = binding.last
         next unless binding == capture_binding(name, capture_depth(name))
 
@@ -520,7 +526,13 @@ module Necropsy
           invalidate_mutable_fact(receiver_fact)
         end
       end
-      return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver && @native_raise
+      if node.name == :raise && !node.receiver && @native_raise
+        if @rescue_scope && (error = current_fact(@value_facts[arguments.first]))
+          error = ValueFact.instance_types(error.values) if error.exact_class_object?
+          @rescue_scope.exceptions << error if error.exact_instance_types? || error.origin == 'call_result'
+        end
+        return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised))
+      end
 
       if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
          %i[array_node hash_node string_node symbol_node].include?(node.receiver.type)
