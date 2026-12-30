@@ -215,6 +215,8 @@ module Necropsy
 
       changes = writes.filter_map do |call|
         if call.is_a?(Prism::ArrayNode)
+          next { 'repeat' => call.elements.size } if call.elements.all?(Prism::SplatNode)
+
           index = call.elements.index { |element| element.is_a?(Prism::SplatNode) }
           next {
             'prepend' => call.elements.take(index).map { |element| rest_value(metadata, element, context) },
@@ -228,6 +230,18 @@ module Necropsy
 
           { 'store' => args.first.value, 'value' => rest_value(metadata, args.last, context) }
         when :clear then { 'replace' => [] }
+        when :reverse! then { 'reverse' => true }
+        when :pop, :shift, :rotate!
+          next unless args.empty? || (args.one? && args.first.is_a?(Prism::IntegerNode))
+
+          count = args.first&.value || 1
+          { call.name.to_s => count } if call.name == :rotate! || count >= 0
+        when :delete_at
+          { 'delete_at' => args.first.value } if args.first.is_a?(Prism::IntegerNode)
+        when :insert
+          next unless args.first.is_a?(Prism::IntegerNode) && args.size > 1 && args.none?(Prism::SplatNode)
+
+          { 'insert' => args.first.value, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context) } }
         when :concat, :replace
           next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
 

@@ -147,4 +147,35 @@ RSpec.describe 'conversions after mutating rest arguments' do
       expect(findings).to include('Other#to_proc' => :unreachable)
     end
   end
+
+  [
+    ['args.clear.push(Callback.new)', 'Other.new', 'cb'],
+    ['args.replace([Other.new]).unshift(Callback.new)', 'Other.new', 'cb, tail'],
+    ['args[0] = Other.new; args.push(Callback.new).shift', 'Other.new', 'cb'],
+    ['args.shift(2)', 'Other.new, Other.new, Callback.new', 'cb'],
+    ['args.pop(2)', 'Callback.new, Other.new, Other.new', 'cb'],
+    ['args.delete_at(-2)', 'Other.new, Callback.new', 'cb'],
+    ['args.delete_at(8)', 'Callback.new', 'cb'],
+    ['args.rotate!(-1)', 'Other.new, Callback.new', 'cb, tail'],
+    ['args.insert(-1, Callback.new)', 'Other.new', 'first, cb'],
+    ['args.insert(3, Callback.new)', 'Other.new', 'a, b, c, cb'],
+    ['args.reverse!', 'Other.new, Callback.new', 'cb, tail'],
+    ['args << Other.new; args.pop', 'Callback.new', 'cb'],
+    ['args.unshift(Other.new); args.shift', 'Callback.new', 'cb'],
+    ['args[0] = Other.new; args.shift', 'Other.new, Callback.new', 'cb'],
+    ['args[0] = Other.new; args.delete_at(0)', 'Other.new, Callback.new', 'cb'],
+    ['args[0] = Other.new; args.rotate!', 'Other.new, Callback.new', 'cb, tail'],
+    ['args[0] = Other.new; args.insert(0, Callback.new)', 'Other.new', 'cb, tail'],
+    ['backup = args.dup; args[0] = Other.new; args.replace(backup)', 'Callback.new', 'cb'],
+    ['args = [*args, *args]; args[0] = Callback.new', 'Other.new', 'cb, tail'],
+    ['args = [*args, *args]', 'Callback.new', 'head, cb']
+  ].each do |edit, call, sink|
+    ['super', 'super(*args)'].each do |forwarding|
+      it "keeps the projection after #{edit} and #{forwarding}" do
+        findings = analyze('*args', edit, forwarding, call, sink)
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
 end

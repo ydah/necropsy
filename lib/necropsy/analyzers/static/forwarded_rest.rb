@@ -55,12 +55,36 @@ module Necropsy
           return change.fetch('replace').size if change.key?('replace')
           return [width, change.fetch('store') + 1].max if change.key?('store')
 
-          width + Array(change['prepend']).size + Array(change['append']).size
+          return width * change.fetch('repeat') if change.key?('repeat')
+          return [width - (change['shift'] || change['pop']), 0].max if change['shift'] || change['pop']
+          return width - 1 if change['delete_at'] && (-width...width).cover?(change['delete_at'])
+          return [width, change.fetch('insert')].max + change.fetch('values').size if change.key?('insert')
+
+          width + change['prepend']&.size.to_i + change['append']&.size.to_i
         end
 
         def input_before(index, width, change)
           return change.fetch('replace')[index] if change.key?('replace')
 
+          return index % width if change['repeat']
+          return width - index - 1 if change['reverse']
+          return index + change['shift'] if change['shift']
+          return (index + change['rotate!']) % width if change['rotate!']
+
+          if (target = change['delete_at'])
+            target += width if target.negative?
+            return target.between?(0, index) ? index + 1 : index
+          end
+          if (target = change['insert'])
+            target += width + 1 if target.negative?
+            values = change.fetch('values')
+            return values[index - target] if (target...(target + values.size)).cover?(index)
+
+            index -= values.size if index >= target
+            return index if index < width
+
+            return
+          end
           if (target = change['store'])
             target += width if target.negative?
             return change['value'] if index == target

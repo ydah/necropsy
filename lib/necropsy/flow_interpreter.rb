@@ -310,7 +310,10 @@ module Necropsy
 
       mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
       if @rest_names && rest_parameter?(receiver_fact)
-        record_rest_write(node, receiver_fact) if mutates
+        if mutates
+          updated = record_rest_write(node, receiver_fact)
+          return updated if %i[<< append clear concat insert merge! prepend push replace reverse! rotate! unshift update].include?(node.name)
+        end
         return receiver_fact if node.name == :itself && arguments.empty?
         return copy_rest(receiver_fact) if %i[dup clone].include?(node.name) && arguments.empty?
 
@@ -384,9 +387,15 @@ module Necropsy
     end
 
     def record_rest_write(node, receiver)
-      updated = receiver.dup
-      (@rest_writes ||= {}.compare_by_identity)[updated] = [receiver, node]
+      source = @value_facts[node.arguments.arguments.first] if node.name == :replace && node.arguments&.arguments&.one?
+      if source && rest_parameter?(source) && source.summary == receiver.summary
+        updated = copy_rest(source)
+      else
+        updated = receiver.dup
+        (@rest_writes ||= {}.compare_by_identity)[updated] = [receiver, node]
+      end
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
+      updated
     end
 
     def concatenate_strings(receiver_fact, argument)
@@ -464,10 +473,11 @@ module Necropsy
         fact
       end
       if node.contains_splat?
-        if @rest_names && elements.one?(Prism::SplatNode)
-          expansion = elements.find { |item| item.is_a?(Prism::SplatNode) }
-          rest = @value_facts[expansion.expression]
-          if rest_parameter?(rest) && @parameters.rest.is_a?(Prism::RestParameterNode) && @parameters.rest.name.to_s == rest.summary['local']
+        if @rest_names && @parameters.rest.is_a?(Prism::RestParameterNode)
+          splats = elements.grep(Prism::SplatNode)
+          rest = @value_facts[splats.first.expression]
+          repeated = elements.size == splats.size && splats.all? { |item| @value_facts[item.expression].equal?(rest) }
+          if (splats.one? || repeated) && rest_parameter?(rest) && @parameters.rest.name.to_s == rest.summary['local']
             copy = rest.dup
             (@rest_writes ||= {}.compare_by_identity)[copy] = [rest, node]
             return copy
