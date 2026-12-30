@@ -69,4 +69,26 @@ RSpec.describe 'conversions after writes through a nested container alias' do
     RUBY
     expect(candidates).not_to include('Original#to_str', 'Replacement#to_str')
   end
+
+  [
+    'class Array; def [](index) = [Replacement.new]; end; [[Original.new]][-1]',
+    'class Hash; def [](index) = [Replacement.new]; end; { key: [Original.new] }[:key]',
+    'rows = [[Original.new]]; def rows.first = [Replacement.new]; rows.first',
+    'rows = [[Original.new]]; def rows.[](index) = [Replacement.new]; rows[-1]',
+    'rows = { key: [Original.new] }; def rows.[](index) = [Replacement.new]; rows[:other] = nil; rows[:key]'
+  ].each do |operation|
+    it "does not narrow an overridden read in #{operation}" do
+      candidates = analyze(<<~RUBY)
+        class Original
+          def run = :original
+        end
+        class Replacement
+          def run = :replacement
+        end
+        result = (#{operation})
+        result[0].run
+      RUBY
+      expect(candidates).not_to include('Replacement#run')
+    end
+  end
 end

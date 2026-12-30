@@ -19,7 +19,8 @@ module Necropsy
     ARRAY_READERS = %i[first last].freeze
     ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
     CONTAINER_COPY_HOOKS = { dup: :initialize_dup, clone: :initialize_clone }.freeze
-    CONTAINER_COPY_SELECTORS = [*CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
+    CONTAINER_READERS = %i[[] fetch dig values_at].freeze
+    CONTAINER_METHODS = [*CONTAINER_READERS, *CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
@@ -32,13 +33,13 @@ module Necropsy
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
                    constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true,
-                   container_copy_overrides: {})
+                   core_container_overrides: {})
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
       @on_uncertain_join = on_uncertain_join
       @native_array_methods = native_array_iterators
-      @container_copy_overrides = container_copy_overrides
+      @core_container_overrides = core_container_overrides
       @native_raise = native_raise
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
@@ -446,10 +447,12 @@ module Necropsy
       return captured if captured
 
       if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.kind == :container && receiver_fact.summary&.[]('type') == 'array'
-        return array_endpoint(node.name, receiver_fact)
+        return container_read(receiver_fact, node.name, array_endpoint(node.name, receiver_fact))
       end
       return callable_result(receiver_fact) if receiver_fact&.kind == :callable_set && LAMBDA_CALLS.include?(node.name)
-      return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
+      if receiver_fact && CONTAINER_READERS.include?(node.name)
+        return container_read(receiver_fact, node.name, container_lookup(receiver_fact, arguments))
+      end
 
       if node.name == :singleton_class && arguments.empty?
         return receiver_fact.with(kind: :singleton_class) if receiver_fact&.kind == :class_object

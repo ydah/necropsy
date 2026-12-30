@@ -82,4 +82,11 @@ RSpec.describe 'conversions after copying literal containers' do
     report = analyze('copy = [Original.new].freeze.dup; copy[0] = Replacement.new; item = copy[0]; [1].map(&item)')
     expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Replacement#to_proc').graph_id)
   end
+
+  %w[dup clone].each do |operation|
+    it "retains reads of the original after an overridden #{operation}" do
+      report = analyze("source = [Original.new]; def source.#{operation} = super; source.#{operation}; String(source[0])")
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
+    end
+  end
 end

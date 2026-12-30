@@ -85,7 +85,7 @@ module Necropsy
         end)
       end
 
-      return unless %i[[] fetch dig values_at].include?(node.name) && arguments.one?
+      return unless CONTAINER_READERS.include?(node.name) && arguments.one?
 
       key = current_fact(@value_facts[arguments.first])
       keys = @definition_capture_choices[key]

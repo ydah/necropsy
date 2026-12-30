@@ -89,8 +89,8 @@ module Necropsy
     REFLECTIVE_METHOD_CHANGES = (SINGLE_METHOD_CHANGES + MULTIPLE_METHOD_CHANGES + OPAQUE_METHOD_CHANGES + DYNAMIC_SENDS).freeze
     CONTAINER_METHOD_CALLS = (REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_INVOCATIONS).freeze
     NESTED_CHANGES = /const_|remove_const|\b(?:#{(REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_LOOKUPS).join('|')})\b/
-    CONTAINER_METHOD_SELECTORS = (FlowInterpreter::ARRAY_METHODS + FlowInterpreter::CONTAINER_COPY_SELECTORS).freeze
-    NESTED_CONTAINER_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{CONTAINER_METHOD_SELECTORS.join('|')})\b/
+    CONTAINER_METHOD_SELECTORS = (FlowInterpreter::ARRAY_METHODS + FlowInterpreter::CONTAINER_METHODS).freeze
+    NESTED_CONTAINER_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{Regexp.union(CONTAINER_METHOD_SELECTORS.map(&:to_s))})(?!\w)/
     private_constant :INHERITED_ARRAY_ITERATORS, :SINGLE_METHOD_CHANGES, :MULTIPLE_METHOD_CHANGES, :OPAQUE_METHOD_CHANGES,
                      :BOUND_METHOD_LOOKUPS, :BOUND_METHOD_INVOCATIONS, :REFLECTIVE_METHOD_CHANGES, :CONTAINER_METHOD_CALLS, :NESTED_CHANGES,
                      :CONTAINER_METHOD_SELECTORS, :NESTED_CONTAINER_DECLARATIONS
@@ -253,7 +253,7 @@ module Necropsy
       @const_get_overrides = Set.new
       @container_method_changes = []
       @native_array_methods = []
-      @container_copy_overrides = nil
+      @core_container_overrides = nil
       @dynamic_const_get_override = false
       @const_get_lookup = method(:reflected_constant_fact)
       @constant_mixins = {}
@@ -301,7 +301,7 @@ module Necropsy
       rescue EncodingError, SystemStackError
         next
       end
-      @native_array_methods, @container_copy_overrides = native_container_methods
+      @native_array_methods, @core_container_overrides = native_container_methods
       failures
     end
 
@@ -327,7 +327,7 @@ module Necropsy
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
         native_array_iterators: @native_array_methods,
-        container_copy_overrides: @container_copy_overrides,
+        core_container_overrides: @core_container_overrides,
         native_raise: !@raise_overridden,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
@@ -496,7 +496,7 @@ module Necropsy
       return [FlowInterpreter::ARRAY_METHODS, {}] if @container_method_changes.empty?
 
       invalidated = Set.new
-      copy_overrides = { 'array' => Set.new, 'hash' => Set.new }
+      overrides = { 'array' => Set.new, 'hash' => Set.new }
       @container_method_changes.each do |name, nesting, selectors|
         owner = name.delete_prefix('::').delete_prefix('Object::')
         fact = constant_fact_for(name, nesting)
@@ -509,14 +509,11 @@ module Necropsy
           invalidated.merge(selectors & INHERITED_ARRAY_ITERATORS)
         end
 
-        copies = selectors & FlowInterpreter::CONTAINER_COPY_SELECTORS
-        next if copies.empty?
-
         inherited = targets.intersect?(%w[Object Kernel BasicObject]) || fact.kind == :unknown
-        copy_overrides['array'].merge(copies) if inherited || targets.intersect?(%w[Array Enumerable])
-        copy_overrides['hash'].merge(copies) if inherited || targets.intersect?(%w[Hash Enumerable])
+        overrides['array'].merge(selectors) if inherited || targets.intersect?(%w[Array Enumerable])
+        overrides['hash'].merge(selectors) if inherited || targets.intersect?(%w[Hash Enumerable])
       end
-      [FlowInterpreter::ARRAY_METHODS - invalidated.to_a, copy_overrides]
+      [FlowInterpreter::ARRAY_METHODS - invalidated.to_a, overrides]
     end
 
     def index_enumerator_alias(owner, name, original)

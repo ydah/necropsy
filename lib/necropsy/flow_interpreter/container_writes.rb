@@ -11,18 +11,24 @@ module Necropsy
       (@container_overrides[receiver] ||= Set.new) << name
     end
 
+    def container_read(receiver, name, result)
+      return result unless receiver.readable_container?
+
+      local = @container_overrides&.[](receiver)
+      core = @core_container_overrides&.[](receiver.summary['type'])
+      return result unless core&.include?(name) || local&.include?(name) || local&.include?(nil)
+
+      uncertain_join(:call_result, [result])
+    end
+
     def copy_literal_container(receiver, name)
-      return unless @container_copy_overrides && (literal = @literal_containers&.[](receiver)) && receiver.readable_container?
+      return unless @core_container_overrides && (literal = @literal_containers&.[](receiver)) && receiver.readable_container?
 
       type = receiver.summary.fetch('type')
       singleton = @container_overrides&.[](receiver)
-      overrides = @container_copy_overrides[type]
+      overrides = @core_container_overrides[type]
       selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
-      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) ||
-         (name == :clone && singleton&.intersect?(selectors))
-        invalidate_yielded_facts([receiver])
-        return
-      end
+      return if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name)
 
       # A clone can inherit a singleton reader with behavior beyond the tracked entries.
       return if name == :clone && singleton
