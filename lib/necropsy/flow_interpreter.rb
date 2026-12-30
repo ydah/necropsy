@@ -800,7 +800,10 @@ module Necropsy
 
     def array_endpoint(name, receiver)
       values = array_endpoint_values(name, receiver)
-      return join_facts(values) if @native_array_methods.include?(name) && nested_container_values?(values, container_sources(receiver).length)
+      if @native_array_methods.include?(name) && values.size == container_sources(receiver).size &&
+         (values.all?(&:readable_container?) || values.all?(&:exact_class_object?))
+        return join_facts(values)
+      end
 
       uncertain_join(:call_result, values)
     end

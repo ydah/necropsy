@@ -125,4 +125,27 @@ RSpec.describe 'bound method results' do
     RUBY
     expect(ids).to be_empty
   end
+
+  [
+    '(ARGV.empty? ? [Article.new].sample : Page.new).render',
+    'Library.picked.render',
+    'Library.picked.public_method(:render).call',
+    '(ARGV.empty? ? Article.new : Library.page).method(:render).call'
+  ].each do |expression|
+    it "retains unresolved receiver alternatives in #{expression}" do
+      ids = conversions(<<~RUBY, expression)
+        class Page
+          def render = Other.new
+        end
+        class Article
+          def render = Live.new
+        end
+        module Library
+          def self.page = [Page.new].sample
+          def self.picked = ARGV.empty? ? [Article.new].sample : Page.new
+        end
+      RUBY
+      expect(ids).to be_empty
+    end
+  end
 end

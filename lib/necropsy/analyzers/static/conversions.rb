@@ -132,6 +132,8 @@ module Necropsy
               type = kind == :constant ? :class_object : :instance_types
               fact = ValueFact.new(kind: type, values: owners).to_h
             end
+          elsif fact
+            kind, owner, = receiver_from_fact(fact)
           end
           return unless owner
 
@@ -141,6 +143,9 @@ module Necropsy
         def each_bound_return_call(graph, call, binding, receivers, &)
           reflection = call.metadata['receiver_value_fact'] if call.bound_method_invocation?
           if receivers && (value = produced_receiver(graph, call, binding))
+            if value['origin'] == 'possible_collection_input'
+              reflection ? bind_return_call(call, reflection, :unknown, nil, nil, call.test, &) : yield(call)
+            end
             return ValueFact.receiver_choices(value).each do |choice|
               kind, owner, = receiver_from_fact(choice)
               bind_return_call(call, reflection, kind, owner, choice, call.test, &)
