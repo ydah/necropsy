@@ -942,11 +942,11 @@ module Necropsy
     def each_block_effect(block)
       @block_effects ||= {}.compare_by_identity
       if (scan = @block_effects[block])
-        effects, first, last, offset = scan
+        effects, first, last, scope_depth = scan
         first.upto(last - 1) do |index|
           consume_step!
           node, depth, effect = effects[index]
-          yield node, depth - offset, effect
+          yield node, depth - scope_depth, effect
         end
         return
       end
@@ -964,7 +964,6 @@ module Necropsy
         next if node.is_a?(Prism::LambdaNode) && !invoked
 
         if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
-          # A nested block reuses its range of effects, with depth relative to its own scope.
           pending << [node, depth, nil, effects.length]
           depth += 1
         end
