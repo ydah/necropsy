@@ -4,6 +4,9 @@ RSpec.describe 'conversions through forwarded returns' do
   [
     ['def self.run(value) = wrap(value)', 'Data.run(A.new)', %w[A]],
     ['def self.run(value) = wrap(value)', 'Data.run(Data.run(A.new))', %w[A]],
+    ['def self.run(value) = wrap(wrap(value))', 'Data.run(Data.run(A.new))', %w[A]],
+    ['def self.run(value) = wrap(wrap(value))', 'Data.run(Data.run(B.new)); Data.run(Data.run(A.new))', %w[A]],
+    ['def self.run(value) = wrap(wrap(run(value)))', 'Data.run(A.new)', []],
     ['def self.again(value) = wrap(value); def self.run(value) = again(again(value))', 'Data.run(A.new)', %w[A]],
     ['def self.run(value) = wrap(value)', 'Data.run(Data.run(B.new)); Data.run(Data.run(A.new))', %w[A]],
     ['def self.run(value) = wrap(value)', 'Data.run(B.new); Data.run(A.new)', %w[A]],

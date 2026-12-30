@@ -934,9 +934,10 @@ module Necropsy
               if pending.any?
                 # A new argument may enter a previously visited wrapper with a different value.
                 producers ||= Set.new
-                pending.select! { |request| producers.add?(request) }
+                scope = invocations&.any? ? enclosing_invocations(invocations, pending) : nil
+                pending.select! { |request| producers.add?([request, scope]) }
+                invocations = scope.transform_values(&:dup) if scope
                 visited.clear
-                invocations = enclosing_invocations(invocations, pending) if pending.any? && invocations&.any?
               end
               next
             end
