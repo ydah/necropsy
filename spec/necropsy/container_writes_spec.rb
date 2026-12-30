@@ -129,4 +129,23 @@ RSpec.describe 'conversions after local container writes' do
       expect(analyze('relay(cb)', methods: methods)).not_to include('Callback#to_proc')
     end
   end
+
+  [
+    'h = {}; def h.clear = nil; h[:cb] = cb; h.clear; named(cb: Other.new, **h)',
+    'h = {}; def h.delete(key) = nil; h[:cb] = cb; h.delete(:cb); named(cb: Other.new, **h)',
+    'h = { cb: cb }; copy = h; def copy.clear = nil; h.clear; named(cb: Other.new, **h)',
+    'h = { cb: cb }; h.define_singleton_method(:clear) {}; h.clear; named(cb: Other.new, **h)',
+    'h = { cb: cb }; class << h; def clear = nil; end; h.clear; named(cb: Other.new, **h)',
+    'a = [cb]; def a.clear = nil; a.clear; take(*a)',
+    'a = [cb]; def a.reverse! = nil; a << Other.new; a.reverse!; take(a.first)'
+  ].each do |operation|
+    it "preserves the original container after an overridden mutation in #{operation}" do
+      expect(analyze(operation)).not_to include('Callback#to_proc')
+    end
+  end
+
+  it 'limits overridden methods to the receiver and its aliases' do
+    operation = 'h = {}; def h.clear = nil; values = { cb: cb }; values.clear; named(cb: Other.new, **values)'
+    expect(analyze(operation)).to include('Callback#to_proc')
+  end
 end

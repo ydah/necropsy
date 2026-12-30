@@ -54,7 +54,7 @@ module Necropsy
       @fact_dependents = {}.compare_by_identity
       @joined_facts = {}.compare_by_identity
       @container_entries = {}.compare_by_identity
-      @literal_containers = nil
+      @literal_containers = @container_overrides = nil
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @super_locals = nil
@@ -181,6 +181,8 @@ module Necropsy
       enclosing_scope_children(node).each do |expression|
         value = evaluate(expression)
         return value if transfer?(value)
+
+        record_container_override(value, node.name) if node.is_a?(Prism::DefNode)
       end
       invalidate_namespace_constants(node) unless node.is_a?(Prism::DefNode)
       ValueFact.unknown(node.type)
@@ -366,10 +368,13 @@ module Necropsy
         return uncertain_join(:call_result, [receiver_fact])
       end
 
+      if node.name == :define_singleton_method && record_container_override(receiver_fact, literal_key(arguments.first)&.last&.to_sym)
+        return ValueFact.unknown(:call_result)
+      end
+
       if mutates
         updated = update_literal_container(receiver_fact, node, arguments) if @literal_containers
         if updated
-          @fact_dependents[receiver_fact]&.each { |dependent| invalidate_mutable_fact(dependent) }
           return updated if %i[<< append clear concat insert merge! prepend push replace reverse! rotate! unshift update].include?(node.name)
         else
           invalidate_mutable_fact(receiver_fact)

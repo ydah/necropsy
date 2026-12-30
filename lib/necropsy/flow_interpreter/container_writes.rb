@@ -4,6 +4,13 @@ module Necropsy
   class FlowInterpreter
     private
 
+    def record_container_override(receiver, name)
+      return unless @literal_containers&.key?(receiver) && name && mutating_method?(name)
+
+      @container_overrides ||= {}.compare_by_identity
+      (@container_overrides[receiver] ||= Set.new) << name
+    end
+
     def update_literal_container(receiver, node, arguments)
       literal = @literal_containers[receiver]
       return unless literal && !@frozen_facts.key?(receiver) && !node.block
@@ -15,6 +22,11 @@ module Necropsy
                 end
       return unless updated
 
+      @fact_dependents[receiver]&.each { |dependent| invalidate_mutable_fact(dependent) }
+      if (overrides = @container_overrides&.[](receiver))
+        updated = join_facts([receiver, updated]) if overrides.include?(node.name)
+        @container_overrides[updated] = overrides
+      end
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
     end
