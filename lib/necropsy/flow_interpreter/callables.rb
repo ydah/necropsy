@@ -68,27 +68,21 @@ module Necropsy
       return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:call_result)
     end
 
-    def record_callable_override(receiver, name, body, possible:)
+    def record_callable_override(receiver, name, declaration, possible:)
       tables = (@callable_overrides ||= {}.compare_by_identity)
       overrides = (tables[receiver] ||= {})
       # A missing expression retains the native result as a possibility.
       values = possible || @possible_override ? overrides.fetch(name, [nil]) : []
-      expression = override_expression(name, body) if body.is_a?(Prism::StatementsNode) && body.body.one?
-      overrides[name] = values | [expression]
+      expression = callable_override_expression(declaration&.body)
+      override = [expression, declaration, @block_scopes&.last&.first] if expression
+      overrides[name] = values | [override]
       true
     end
 
     def invoke_callable(node, receiver, arguments)
       expressions = @callable_overrides&.dig(receiver, node.name)
       if expressions
-        values = expressions.filter_map do |expression|
-          next unless expression
-
-          next evaluate(expression) if expression.is_a?(Prism::LambdaNode)
-
-          delegated = callable_return_call(node, expression)
-          delegated || (evaluate(expression) if literal_result?(expression))
-        end
+        values = expressions.filter_map { |override| callable_override_result(node, override, arguments) if override }
         if values.size == expressions.size
           return values.one? ? values.first : uncertain_join(:call_result, values)
         end
@@ -105,9 +99,56 @@ module Necropsy
       expressions ? uncertain_join(:call_result, [original, *values]) : original
     end
 
+    # shortcut: skip only simple discarded statements until override bodies can be replayed in their defining scope.
+    def callable_override_expression(body)
+      return unless body.is_a?(Prism::StatementsNode)
+
+      body.body.each do |expression|
+        consume_step!
+        if expression.is_a?(Prism::ReturnNode)
+          arguments = expression.arguments&.arguments
+          return unwrap_callable_parentheses(arguments.first) if arguments&.one?
+
+          break
+        end
+        return unwrap_callable_parentheses(expression) if expression.equal?(body.body.last)
+        break unless callable_constant_call?(expression) || literal_result?(expression)
+      end
+      nil
+    end
+
+    def callable_override_result(invocation, override, arguments)
+      expression, declaration, scope = override
+      return evaluate(expression) if expression.is_a?(Prism::LambdaNode)
+      return callable_override_value(invocation, expression) unless expression.is_a?(Prism::LocalVariableReadNode)
+
+      captures = !declaration.is_a?(Prism::DefNode) && scope.equal?(@block_scopes&.last&.first)
+      locals = captures ? @locals.except(*declaration.locals) : {}
+      each_lambda_argument(declaration, arguments) do |name, value, parameter|
+        consume_step!
+        if !value && parameter.respond_to?(:value)
+          default = unwrap_callable_parentheses(parameter.value)
+          value = callable_override_value(invocation, default, locals)
+          return nil unless value
+        end
+        locals[name] = value if value
+      end
+      current_fact(locals[expression.name])
+    end
+
+    def callable_override_value(invocation, expression, locals = nil)
+      return current_fact(locals&.[](expression.name)) if expression.is_a?(Prism::LocalVariableReadNode)
+
+      callable_return_call(invocation, expression) || (evaluate(expression) if literal_result?(expression))
+    end
+
+    def callable_constant_call?(expression)
+      expression.is_a?(Prism::CallNode) && !expression.arguments&.arguments&.any? && !expression.block &&
+        !expression.safe_navigation? && constant_name(expression.receiver)
+    end
+
     def callable_return_call(invocation, expression)
-      return unless expression.is_a?(Prism::CallNode) && !expression.arguments && !expression.block &&
-                    !expression.safe_navigation? && constant_name(expression.receiver)
+      return unless callable_constant_call?(expression)
 
       calls = (@callable_return_calls ||= {}.compare_by_identity)
       results = (calls[invocation] ||= {}.compare_by_identity)
@@ -136,18 +177,22 @@ module Necropsy
     def invoked_lambda(node)
       return unless node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name)
 
-      receiver = node.receiver
-      while receiver.is_a?(Prism::ParenthesesNode)
-        consume_step!
-        body = receiver.body
-        return unless body.is_a?(Prism::StatementsNode) && body.body.one?
-
-        receiver = body.body.first
-      end
+      receiver = unwrap_callable_parentheses(node.receiver)
       return receiver if receiver.is_a?(Prism::LambdaNode)
       return unless receiver.is_a?(Prism::CallNode) && native_lambda?(receiver)
 
       receiver.block if receiver.block.is_a?(Prism::BlockNode)
+    end
+
+    def unwrap_callable_parentheses(expression)
+      while expression.is_a?(Prism::ParenthesesNode)
+        consume_step!
+        body = expression.body
+        return unless body.is_a?(Prism::StatementsNode) && body.body.one?
+
+        expression = body.body.first
+      end
+      expression
     end
 
     def native_lambda?(node)
@@ -233,8 +278,9 @@ module Necropsy
         node.parameters.maximum.times do |index|
           yield :"_#{index + 1}", @value_facts[arguments[index]] if arguments[index]
         end
-      when :block_parameters_node
-        parameters = node.parameters.parameters
+      when :block_parameters_node, :parameters_node
+        parameters = node.parameters
+        parameters = parameters.parameters if parameters.is_a?(Prism::BlockParametersNode)
         return unless parameters
 
         keywords = {}

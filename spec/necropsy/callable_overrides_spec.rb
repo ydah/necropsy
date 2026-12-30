@@ -42,6 +42,24 @@ RSpec.describe 'conversions after invoking a literal lambda with a singleton met
     end
   end
 
+  [
+    ['def fn.call(value) = value', 'fn.call(Replacement.new)'],
+    ['fn.define_singleton_method(:call) { |value| value }', 'fn.call(Replacement.new)'],
+    ['value = Unused.new; fn.define_singleton_method(:call) { value }; value = Replacement.new', 'fn.call'],
+    ['def fn.call(value = Replacement.new) = value', 'fn.call'],
+    ['def fn.call(value = Unused.new) = value', 'fn.call(Replacement.new)'],
+    ['def fn.call = (Replacement.new)', 'fn.call'],
+    ['def fn.call; 1; Replacement.new; end', 'fn.call'],
+    ['def fn.call; Factory.unused; Factory.replacement; end', 'fn.call']
+  ].product([false, true]).each do |(declaration, call), factory|
+    it "follows #{declaration} and #{call} in #{factory ? 'a factory' : 'an entry point'}" do
+      report = analyze("fn = -> { Original.new }; #{declaration}; #{call}", factory: factory)
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Original#to_s', 'Unused#to_s')
+      expect(ids).not_to include('Replacement#to_s')
+    end
+  end
+
   it 'leaves an override unused when a different selector runs the lambda' do
     report = analyze('fn = -> { Original.new }; def fn.call = Replacement.new; fn.yield', factory: false)
     ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }

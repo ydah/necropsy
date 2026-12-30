@@ -260,7 +260,7 @@ module Necropsy
         return value if transfer?(value)
 
         if node.is_a?(Prism::DefNode)
-          record_literal_override(value, node.name, node.body)
+          record_literal_override(value, node.name, node)
         elsif node.is_a?(Prism::SingletonClassNode)
           record_literal_override(value, nil)
         end
@@ -571,8 +571,8 @@ module Necropsy
       if (target || node.name == :define_singleton_method) && (name = literal_key(arguments.first)&.last&.to_sym)
         body = node.block
         body = body.expression if body.is_a?(Prism::BlockArgumentNode)
-        statements = body.body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
-        return ValueFact.unknown(:call_result) if record_literal_override(target || receiver_fact, name, statements)
+        declaration = body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
+        return ValueFact.unknown(:call_result) if record_literal_override(target || receiver_fact, name, declaration)
       end
 
       table_change = literal_hash_table_change(node, receiver_fact, arguments)
@@ -1040,7 +1040,7 @@ module Necropsy
             next if stored && receiver&.origin == 'literal_callable'
 
             name = node.is_a?(Prism::DefNode) ? node.name : nil
-            record_literal_override(receiver, name, node.body, possible: true)
+            record_literal_override(receiver, name, node, possible: true)
           end
         when :capture
           if node.depth >= depth

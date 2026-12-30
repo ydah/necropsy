@@ -6,16 +6,16 @@ module Necropsy
 
     private
 
-    def record_literal_override(receiver, name, body = nil, possible: false)
+    def record_literal_override(receiver, name, declaration = nil, possible: false)
       if receiver&.origin == 'literal_callable' && (LAMBDA_CALLS.include?(name) || COPY_OR_IDENTITY.include?(name))
-        return record_callable_override(receiver, name, body, possible: possible)
+        return record_callable_override(receiver, name, declaration, possible: possible)
       end
 
       overrides = literal_override_table(receiver)
       return unless overrides
 
       values = (overrides[name] ||= [])
-      value = override_expression(name, body)
+      value = override_expression(name, declaration&.body)
       overrides[name] = values | [value] if value
       true
     end
@@ -57,7 +57,7 @@ module Necropsy
       return unless declarations
 
       sources.each do |source|
-        declarations.each { |name, body| record_literal_override(source, name, body) }
+        declarations.each { |name, declaration| record_literal_override(source, name, declaration) }
       end
       mixin ? receiver : ValueFact.unknown(:call_result)
     end
@@ -77,7 +77,7 @@ module Necropsy
           return nil if statement.receiver && !statement.receiver.is_a?(Prism::SelfNode)
           next if table && (node.name == :instance_eval || statement.receiver)
 
-          [statement.name, statement.body]
+          [statement.name, statement]
         when Prism::AliasMethodNode
           next if table && node.name == :instance_eval
 
@@ -89,7 +89,7 @@ module Necropsy
           arguments = Array(statement.arguments&.arguments)
           name = literal_key(arguments.first)&.last&.to_sym
           if statement.name == selector && arguments.one? && statement.block.is_a?(Prism::BlockNode)
-            [name, statement.block.body]
+            [name, statement.block]
           elsif table && statement.name == :alias_method && arguments.size == 2
             [name]
           else
