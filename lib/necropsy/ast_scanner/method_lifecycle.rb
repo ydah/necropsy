@@ -6,7 +6,7 @@ module Necropsy
       add: 'method_added', remove_method: 'method_removed', undef_method: 'method_undefined'
     }.freeze
     METHOD_LIFECYCLE_NAMES = METHOD_LIFECYCLE_HOOKS.values.flat_map { |name| [name, "singleton_#{name}"] }.to_set.freeze
-    MethodLifecycleEvent = Data.define(:operation, :owner, :kind, :name, :order, :eager, :definite, :location, :definition_id, :origin)
+    MethodLifecycleEvent = Data.define(:operation, :owner, :kind, :name, :order, :eager, :definite, :location, :definition_id, :origin, :relative)
     MethodLifecycleIndex = Data.define(:hooks, :eager, :tables, :owners, :core, :optional, :kind)
     private_constant :METHOD_LIFECYCLE_HOOKS, :METHOD_LIFECYCLE_NAMES, :MethodLifecycleEvent, :MethodLifecycleIndex
 
@@ -18,10 +18,12 @@ module Necropsy
         return
       end
 
+      relative = context.current_kind == :singleton_method && owner == context.owner && source.is_a?(Prism::CallNode) &&
+                 (!source.receiver || source.receiver.is_a?(Prism::SelfNode))
       @method_lifecycle_events << MethodLifecycleEvent.new(
         operation: operation, owner: owner, kind: kind, name: name, order: @method_lifecycle_events.length,
         eager: context.current_caller_id == context.root_id, definite: context.static_ancestry, location: lifecycle_location(source, context),
-        definition_id: definition&.graph_id, origin: definition&.defined_via || operation
+        definition_id: definition&.graph_id, origin: definition&.defined_via || operation, relative: relative
       )
     end
 
@@ -59,7 +61,7 @@ module Necropsy
         location = { caller_id: roots.fetch(event.file), file: event.file, test: event.test, line: event.line, structural_digest: event.body_digest }
         MethodLifecycleEvent.new(
           operation: :add, owner: event.owner, kind: event.kind, name: event.name, order: order,
-          eager: true, definite: true, location: location, definition_id: event.graph_id, origin: event.defined_via
+          eager: true, definite: true, location: location, definition_id: event.graph_id, origin: event.defined_via, relative: false
         )
       end
       changes = @method_lifecycle_events.select { |event| METHOD_LIFECYCLE_NAMES.include?(event.name) }
@@ -74,8 +76,9 @@ module Necropsy
         message = "singleton_#{message}" unless event.kind == :instance_method
         next unless messages.include?(message)
 
-        if event.kind == :relative_object
-          emit_lifecycle_callback(event.origin, event.owner, event.location, message, receiver_kind: :self)
+        if event.relative || event.kind == :relative_object
+          receiver = event.relative ? :self : event.owner
+          emit_lifecycle_callback(event.origin, receiver, event.location, message, receiver_kind: :self)
           next
         end
 

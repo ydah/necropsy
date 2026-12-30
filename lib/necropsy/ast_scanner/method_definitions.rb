@@ -17,8 +17,12 @@ module Necropsy
 
         arguments(node).each { |child| index_singleton_macros(child, receiver, nesting, owner, file) }
       when Prism::DefNode
-        index_macro_override(node, receiver, nesting, owner, file) if !node.receiver && (ATTR_MACROS.include?(node.name) || node.name == :new)
+        index_macro_override(node, receiver, nesting, owner, file) if !node.receiver && indexed_macro?(node.name)
       end
+    end
+
+    def indexed_macro?(name)
+      ATTR_MACROS.include?(name) || DEFINE_METHOD_DISPATCH.include?(name) || name == :new
     end
 
     def index_macro_override(node, receiver, nesting, owner, file)
@@ -26,7 +30,7 @@ module Necropsy
       owner = constant_name(receiver) unless local
       return unless owner
 
-      unless ATTR_MACROS.include?(node.name)
+      if node.name == :new || (node.is_a?(Prism::CallNode) && literal_argument(node, index: 0) == 'new')
         return if local && !%w[Class Module].include?(owner)
 
         singleton = node.name == :define_singleton_method || (node.name == :new && !receiver.nil?)
@@ -50,19 +54,22 @@ module Necropsy
       end
     end
 
-    def accessor_override(node, context, owner)
-      declarations = @accessor_overrides[node.name]
+    def accessor_override(node, context, owner, name: node.name, singleton_class: false)
+      declarations = @accessor_overrides[name]
       return unless declarations
 
       tables = []
-      [owner, *convention_ancestors(owner, [])].each do |ancestor|
+      owners = singleton_class ? [] : [owner, *convention_ancestors(owner, [])]
+      owners.each do |ancestor|
         tables << "#{ancestor}."
         each_mixin(ancestor, %i[singleton_includes singleton_prepends], production: !context.test) { |name| tables << "#{name}#" }
       end
-      tables.push('Class#', 'Module#')
+      tables << 'Class#' unless DEFINE_METHOD_DISPATCH.include?(name) && !singleton_class && class_data.dig(owner, :kind) == :module
+      tables << 'Module#'
+      may_run_later = DEFINE_METHOD_DISPATCH.include?(name) && context.current_caller_id != context.root_id
       tables.each do |table|
         declarations[table]&.reverse_each do |file, offset, mode|
-          next if file == context.file && offset >= node.location.start_offset
+          next if file == context.file && offset >= node.location.start_offset && !may_run_later
           next if !context.test && project.test_file?(file)
 
           return mode
@@ -139,45 +146,91 @@ module Necropsy
     end
 
     def handle_define_method(node, context, method_name: nil)
-      return false unless node.name == :define_method
+      offset = define_method_name_offset(node, context)
+      return false unless offset
 
-      block = node.block
-      method_name ||= literal_argument(node, index: 0)
-      unless context.owner
-        record_unowned_definition(node, context, method_name) if method_name
-        return false
+      args = arguments(node).drop(offset)
+      tables = method_table_receivers(node, context)
+      table = tables.first if tables.one?
+      owner, receiver_kind = define_method_table(table, node, context)
+      if owner && offset == 1 && accessor_override(node, context, owner, singleton_class: receiver_kind == :constant)
+        call_sites << build_call_site(node, context, reflective: false)
+        return handled_call(block: true)
       end
+      return false if owner && accessor_override(node, context, owner, name: :define_method, singleton_class: receiver_kind == :constant)
+      return false if !owner && classify_receiver(node.receiver, context)[:kind] == :instance
 
-      unless method_name
-        purpose = context.singleton_scope ? :dynamic_define_singleton_method : :dynamic_define_method
-        details = unresolved_body_details(block, context, purpose, nil, context.owner)
-        record_semantic_blocker(
-          :dynamic_definition,
-          node,
-          context,
-          'define_method name is not statically bounded',
-          suggested_action: :make_method_name_literal,
-          receiver_kind: context.singleton_scope ? :constant : :instance, details: details
-        )
+      return false unless args.size == 2 || (args.one? && node.block)
+
+      block = node.block if args.one?
+      method_name ||= literal_value(args.first) if literal_name?(args.first)
+
+      unless owner && method_name
+        call_sites.concat(build_call_sites(node, context).compact) unless owner
+        kind = receiver_kind == :constant ? :singleton_method : :instance_method
+        record_method_lifecycle_event(context, node, :add, owner, kind, nil) if owner
+        record_unresolved_define_method(node, context, block, owner, receiver_kind, method_name)
         return handled_call
       end
 
-      kind, separator = method_kind_and_separator(context)
-      id = "#{context.owner}#{separator}#{method_name}"
+      singleton_scope = receiver_kind == :constant
+      same_table = owner == context.owner && singleton_scope == context.singleton_scope
+      kind, separator = singleton_scope ? [:singleton_method, '.'] : [:instance_method, '#']
       definition = add_definition(
-        symbol_id: id,
+        symbol_id: "#{owner}#{separator}#{method_name}",
         kind: kind,
         source_node: node,
         context: context,
         defined_via: :define_method,
-        owner: context.owner,
+        owner: owner,
         name: method_name,
-        visibility: context.visibility
+        visibility: same_table ? context.visibility : :public
       )
-      record_module_function_copy(node, context, definition) if context.module_function
+      record_module_function_copy(node, context, definition) if same_table && context.module_function
 
       visit_definition_block(block, context, definition)
       handled_call
+    end
+
+    def define_method_name_offset(node, context)
+      return 0 if node.name == :define_method
+      return unless DYNAMIC_SENDS.include?(node.name)
+
+      1 if declaration_names(arguments(node).first, context) == ['define_method']
+    end
+
+    def define_method_table(table, node, context)
+      return unless table
+
+      owner = table[:name]
+      return unless owner && (class_data.key?(owner) || CORE_CONSTANTS.include?(owner))
+      return if table[:method_table_self] && table[:method_table_self] != 'singleton_method'
+      return if table[:eval_self] && context.current_kind == :instance
+
+      if table[:singleton_class]
+        return [owner, :constant] if table[:kind] == :constant
+      elsif %i[instance constant].include?(table[:kind])
+        receiver = node.receiver
+        return if receiver.is_a?(Prism::CallNode) && receiver.name == :new
+
+        return [owner, table[:kind]]
+      end
+      nil
+    end
+
+    def record_unresolved_define_method(node, context, block, owner, receiver_kind, name)
+      purpose = receiver_kind == :constant ? :dynamic_define_singleton_method : :dynamic_define_method
+      details = unresolved_body_details(block, context, purpose, name, owner)
+      details['message'] = name if name
+      reason = owner ? 'define_method name is not statically bounded' : 'define_method receiver is not statically bounded'
+      record_semantic_blocker(
+        :dynamic_definition,
+        node,
+        context,
+        reason,
+        suggested_action: owner ? :make_method_name_literal : :make_singleton_receiver_static,
+        receiver_kind: receiver_kind, scope_owner: owner, details: details
+      )
     end
 
     def handle_define_singleton_method(node, context, method_name: nil)

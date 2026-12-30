@@ -73,6 +73,8 @@ module Necropsy
     NODE_PATTERN_MACROS = %i[def_node_matcher def_node_search].freeze
     DEFINITION_MACROS = (LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
+    DEFINE_METHOD_DISPATCH = [:define_method, *DYNAMIC_SENDS].freeze
+    private_constant :DEFINE_METHOD_DISPATCH
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
     CORE_CONSTANTS = %w[Object Class Module Kernel Struct Data Enumerable Comparable].freeze
     LIFECYCLE_HOOKS = {
@@ -321,7 +323,9 @@ module Necropsy
       when nil
         return
       when Prism::DefNode
-        index_macro_override(node, node.receiver, nesting, owner, file) if ATTR_MACROS.include?(node.name) || node.name == :new
+        if indexed_macro?(node.name) && (!conditional || !DEFINE_METHOD_DISPATCH.include?(node.name))
+          index_macro_override(node, node.receiver, nesting, owner, file)
+        end
         mark_const_get_override(node.receiver, nesting, owner) if node.name == :const_get
         index_nested_constant_changes(node)
         return

@@ -13,7 +13,7 @@ module Necropsy
       [build_call_site(node, context)]
     end
 
-    def build_call_site(node, context, message_override: nil)
+    def build_call_site(node, context, message_override: nil, reflective: DYNAMIC_SENDS.include?(node.name))
       message = node.name&.to_s
       dynamic = false
       receiver_fact = context.flow_result&.fact_for(node.receiver)
@@ -32,7 +32,7 @@ module Necropsy
         metadata['receiver_candidates'] = [receiver[:name]]
         metadata['unbound_receiver'] = true
       end
-      metadata['arguments'] = call_arguments(node, offset: DYNAMIC_SENDS.include?(node.name) ? 1 : 0)
+      metadata['arguments'] = call_arguments(node, offset: reflective ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
@@ -48,7 +48,7 @@ module Necropsy
       load_reference = load_reference_metadata(node)
       metadata['load_reference'] = load_reference if load_reference
 
-      if DYNAMIC_SENDS.include?(node.name)
+      if reflective
         literal = literal_argument(node, index: 0)
         message = message_override || literal
         dynamic = message.nil?
