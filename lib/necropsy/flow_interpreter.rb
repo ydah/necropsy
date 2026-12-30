@@ -554,6 +554,7 @@ module Necropsy
       if node.name == :singleton_class && arguments.empty? && receiver_fact&.readable_container?
         table = ValueFact.new(kind: :singleton_class, exact: false, origin: :singleton_class)
         (@literal_tables ||= {}.compare_by_identity)[table] = receiver_fact
+        container_sources(receiver_fact).each { |source| literal_override_table(source) } if receiver_fact.summary['type'] == 'hash'
         return table
       end
 
@@ -564,6 +565,9 @@ module Necropsy
         statements = body.body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
         return ValueFact.unknown(:call_result) if record_literal_override(target || receiver_fact, name, statements)
       end
+
+      table_change = literal_hash_table_change(node, receiver_fact, arguments)
+      return table_change if table_change
 
       if mutates
         updated = update_literal_container(receiver_fact, node, arguments) if @literal_containers

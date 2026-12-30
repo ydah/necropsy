@@ -5,10 +5,9 @@ module Necropsy
     private
 
     def record_literal_override(receiver, name, body = nil)
-      return unless @literal_containers&.key?(receiver) || @stored_lambdas&.key?(receiver)
+      overrides = literal_override_table(receiver)
+      return unless overrides
 
-      @literal_overrides ||= {}.compare_by_identity
-      overrides = (@literal_overrides[receiver] ||= {})
       values = (overrides[name] ||= [])
       if body.is_a?(Prism::StatementsNode)
         value = if %i[initialize_clone initialize_copy].include?(name)
@@ -20,6 +19,79 @@ module Necropsy
         overrides[name] = values | [value] if value
       end
       true
+    end
+
+    def literal_override_table(receiver)
+      return unless @literal_containers&.key?(receiver) || @stored_lambdas&.key?(receiver)
+
+      @literal_overrides ||= {}.compare_by_identity
+      @literal_overrides[receiver] ||= {}
+    end
+
+    def literal_hash_table_change(node, receiver, arguments)
+      return unless %i[alias_method class_eval extend include instance_eval module_eval prepend].include?(node.name)
+
+      table = @literal_tables&.[](receiver)
+      target = table
+      target = receiver if node.name == :extend || (node.name == :instance_eval && !table)
+      return unless target&.readable_container? && target.summary['type'] == 'hash'
+
+      sources = container_sources(target).select { |source| @literal_containers&.key?(source) }
+      return if sources.empty?
+
+      mixin = %i[extend include prepend].include?(node.name)
+      declarations = if mixin && !arguments.empty?
+                       [[nil]]
+                     elsif node.name == :alias_method && arguments.size == 2
+                       [[literal_key(arguments.first)&.last&.to_sym]]
+                     elsif !mixin && node.name != :alias_method
+                       literal_hash_eval_declarations(node, arguments, table)
+                     end
+      return unless declarations
+
+      sources.each do |source|
+        declarations.each { |name, body| record_literal_override(source, name, body) }
+      end
+      mixin ? receiver : ValueFact.unknown(:call_result)
+    end
+
+    # shortcut: resolve declaration-only blocks until eval statements can be interpreted in the target scope.
+    def literal_hash_eval_declarations(node, arguments, table)
+      return unless arguments.empty? && node.block.is_a?(Prism::BlockNode)
+
+      body = node.block.body
+      return [] unless body
+      return unless body.is_a?(Prism::StatementsNode)
+
+      body.body.filter_map do |statement|
+        consume_step!
+        case statement
+        when Prism::DefNode
+          return nil if statement.receiver && !statement.receiver.is_a?(Prism::SelfNode)
+          next if table && (node.name == :instance_eval || statement.receiver)
+
+          [statement.name, statement.body]
+        when Prism::AliasMethodNode
+          next if table && node.name == :instance_eval
+
+          [literal_key(statement.new_name)&.last&.to_sym]
+        when Prism::CallNode
+          return nil if statement.receiver && !statement.receiver.is_a?(Prism::SelfNode)
+
+          selector = table ? :define_method : :define_singleton_method
+          arguments = Array(statement.arguments&.arguments)
+          name = literal_key(arguments.first)&.last&.to_sym
+          if statement.name == selector && arguments.one? && statement.block.is_a?(Prism::BlockNode)
+            [name, statement.block.body]
+          elsif table && statement.name == :alias_method && arguments.size == 2
+            [name]
+          else
+            return nil
+          end
+        else
+          return nil
+        end
+      end
     end
 
     def returned_reader_values(result)

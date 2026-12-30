@@ -274,6 +274,52 @@ RSpec.describe 'conversions of factory return values' do
     expect(ids & %w[Other#to_proc Other#to_s]).to be_empty
   end
 
+  [
+    'items.singleton_class.alias_method(:store, :ignore)',
+    'items.singleton_class.prepend(Writer)',
+    'table = items.singleton_class; items[:other] = Other.new; table.prepend(Writer)',
+    'items.singleton_class.include(Writer)',
+    'items.extend(Writer)',
+    'items.instance_eval { def store(*) = nil }',
+    'items.singleton_class.class_eval { define_method(:store) { |*| nil } }',
+    'items.singleton_class.class_eval { def store(*) = nil }'
+  ].each do |definition|
+    it "preserves the original hash entry after #{definition}" do
+      expression = <<~'RUBY'
+        items = Factory.items
+        items.store(:key, Other.new)
+        result = items[:key]
+        "#{result}"
+        result
+      RUBY
+      ids = analyze(<<~RUBY, expression)
+        module Writer
+          def store(*) = nil
+        end
+
+        def self.items
+          items = { key: Callback.new }
+          def items.ignore(*) = nil
+          #{definition}
+          items
+        end
+      RUBY
+      expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
+    end
+  end
+
+  it 'still narrows a write through an unmodified hash writer' do
+    ids = analyze(<<~RUBY, 'items = Factory.items; items.store(:key, Callback.new); items[:key]')
+      def self.items
+        items = { key: Other.new }
+        def items.ignore(*) = nil
+        items.singleton_class.alias_method(:clear, :ignore)
+        items
+      end
+    RUBY
+    expect_conversions(ids)
+  end
+
   it 'preserves the hash entry selected before its replacement' do
     expression = 'items = Factory.items; items[:key] = (value = items[:key]; Other.new); value'
     ids = analyze('def self.items = { key: Callback.new }', expression)
