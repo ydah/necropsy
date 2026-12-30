@@ -382,4 +382,65 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     RUBY
     expect(statuses(report)).to include('Consumer.unused' => :unreachable, 'Callback#to_proc' => :unreachable)
   end
+
+  [
+    'Consumer.run(**{callback: Callback.new})',
+    'kw = {callback: Callback.new}; Consumer.run(**kw)',
+    'kw = {callback: Callback.new}; Consumer.run(callback: Other.new, **kw)',
+    'kw = {callback: Other.new}; Consumer.run(**kw, callback: Callback.new)',
+    'Consumer.send(:run, **{**{callback: Callback.new}})'
+  ].each do |call|
+    it "keeps the final symbol key from #{call}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def self.run(callback: Other.new) = [1].map(&callback)
+        end
+        #{call}
+      RUBY
+    end
+  end
+
+  it 'passes explicit nil in expanded keywords without invoking the default' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(callback: Callback.new) = [1].map(&callback)
+      end
+      Consumer.run(**{callback: nil})
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+  end
+
+  it 'keeps string keys distinct from symbol parameters' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(callback: Callback.new, **rest) = [1].map(&callback)
+      end
+      Consumer.run(**{"callback" => Other.new})
+    RUBY
+  end
+
+  it 'traces a parameter wrapped in an expanded local hash' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(callback:) = [1].map(&callback)
+        def self.start(value)
+          keywords = {callback: value}
+          run(**keywords)
+        end
+      end
+      Consumer.start(Callback.new)
+    RUBY
+  end
+
+  it 'does not expand stale contents of a mutated keyword hash' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(callback:) = [1].map(&callback)
+      end
+      kw = {callback: Other.new}
+      kw[:callback] = nil
+      Consumer.run(**kw)
+    RUBY
+    expect(statuses(report)).to include('Other#to_proc' => :unreachable)
+  end
 end

@@ -105,7 +105,11 @@ module Necropsy
         arguments = node.arguments&.arguments
         return EMPTY_ARGUMENT_NODES unless arguments
 
-        arguments.any?(Prism::SplatNode) ? expand_splats(arguments, context.flow_result) : arguments
+        arguments = expand_splats(arguments, context.flow_result) if arguments.any?(Prism::SplatNode)
+        keywords = arguments.last
+        return arguments unless keywords.is_a?(Prism::KeywordHashNode) && keywords.elements.any?(Prism::AssocSplatNode)
+
+        arguments[0...-1] << keywords.copy(elements: expand_keywords(keywords.elements, context.flow_result))
       end
 
       def record_arguments(node, context, site = nil, expanded = nil)
@@ -232,24 +236,34 @@ module Necropsy
         arguments.flat_map do |argument|
           next argument unless argument.is_a?(Prism::SplatNode)
 
-          array = literal_array(argument.expression, flow)
+          array = literal_container(argument.expression, flow, Prism::ArrayNode)
           next argument unless array
 
           array.contains_splat? ? expand_splats(array.elements, flow) : array.elements
         end
       end
 
-      def literal_array(expression, flow)
-        return expression if expression.is_a?(Prism::ArrayNode)
+      def expand_keywords(elements, flow)
+        elements.flat_map do |element|
+          next element unless element.is_a?(Prism::AssocSplatNode)
+
+          hash = literal_container(element.value, flow, Prism::HashNode)
+          hash ? expand_keywords(hash.elements, flow) : element
+        end
+      end
+
+      def literal_container(expression, flow, type)
+        return expression if expression.is_a?(type)
 
         fact = flow&.fact_for(expression)
         return unless fact&.kind == :container && fact.exact && !@escaped[fact]
 
-        @literal_arrays ||= {}.compare_by_identity
-        arrays = @literal_arrays[flow] ||= flow.value_facts.each_with_object({}.compare_by_identity) do |(node, value), index|
-          index[value] = node if node.is_a?(Prism::ArrayNode)
+        @literals ||= {}.compare_by_identity
+        literals = @literals[flow] ||= flow.value_facts.each_with_object({}.compare_by_identity) do |(node, value), index|
+          index[value] = node if node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
         end
-        arrays[fact]
+        literal = literals[fact]
+        literal if literal.is_a?(type)
       end
 
       def collection_argument_size(node)

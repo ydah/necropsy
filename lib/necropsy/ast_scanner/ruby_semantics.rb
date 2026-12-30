@@ -116,8 +116,10 @@ module Necropsy
             next if keywords
 
             keywords = argument.elements.filter_map do |element|
-              complete = false if element.is_a?(Prism::AssocSplatNode)
-              literal_value(element.key).to_s if element.is_a?(Prism::AssocNode)
+              next element.key.unescaped if element.is_a?(Prism::AssocNode) && element.key.is_a?(Prism::SymbolNode)
+
+              complete = false
+              nil
             end.sort!
           else
             complete = false if argument.is_a?(Prism::SplatNode) || argument.is_a?(Prism::ForwardingArgumentsNode)
