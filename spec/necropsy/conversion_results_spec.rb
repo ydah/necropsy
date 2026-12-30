@@ -34,6 +34,7 @@ RSpec.describe 'implicit conversions on method results' do
     'block = Factory.build; [1].map(&block)',
     '[1].map(&Factory.send(:build))',
     'Factory.run(Factory.build)',
+    'Factory.run(-> { Factory.build }.call)',
     'Factory.start(Factory.build)',
     'Factory.send(:run, Factory.build)',
     'Factory.named(callback: Factory.build)',
@@ -216,6 +217,73 @@ RSpec.describe 'implicit conversions on method results' do
       expect(ids).not_to include("Callback##{conversion}")
       expect(ids).not_to include("Other.#{conversion}")
       expect(ids).to include("Other##{conversion}")
+    end
+  end
+
+  ['fn.call(list)', '->(x) { x }.call(list)', 'fn.call(items: list)'].each do |invocation|
+    it "keeps the producer of a returned array separate from a later #{invocation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Other.new)')
+        class Factory
+          def self.produce = [Callback.new]
+          def self.consume(v) = [1].map(&v)
+          def self.start(*args)
+            fn = ->(x) { x }
+            list = produce
+            args.replace(list)
+            consume(*args)
+            #{invocation}
+          end
+        end
+      RUBY
+      expect_conversion(report)
+      report.graph.call_sites.each do |site|
+        ids = site.metadata.fetch('argument_result_ids', {}).values.flatten
+        expect(ids).not_to include(site.call_site_id)
+      end
+    end
+  end
+
+  it 'maps the fallback of a module function splat variant to the copied body' do
+    report = analyze(<<~RUBY, 'Factory.start')
+      module Factory
+        module_function
+        def build = Callback.new
+        def other = Other.new
+        def consume(value) = [1].map(&value)
+        def start
+          args = ARGV.empty? ? nil : [nil]
+          consume(*args, ARGV.empty? ? build : other)
+        end
+      end
+    RUBY
+    calls = report.graph.call_sites.select { |call| call.message == 'consume' }
+    expect(calls.size).to eq(2)
+    calls.each do |call|
+      variants = call.metadata.fetch('conversion_arguments')
+      sources = variants.filter_map { |args| args.dig('unexpanded_positional_arguments', 'argument_result_ids', '1') }.flatten
+      expect(sources).not_to be_empty
+      expect(sources.map { |id| report.graph.unique_call_site(id).caller_id }.uniq).to eq([call.caller_id])
+    end
+  end
+
+  ['fn.call(list); args.replace(list); consume(*args)', 'args.replace(fn.call(list)); consume(*args)',
+   'fn.call(keys); opts.update(keys); named(**opts)'].each do |operation|
+    it "retains a possible collection result after #{operation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Other.new, cb: Other.new)')
+        class Factory
+          def self.produce = [Callback.new]
+          def self.options = {cb: Callback.new}
+          def self.consume(v) = [1].map(&v)
+          def self.named(cb:) = consume(cb)
+          def self.start(*args, **opts)
+            fn = ->(x) { x }
+            list = produce
+            keys = options
+            #{operation}
+          end
+        end
+      RUBY
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
     end
   end
 end

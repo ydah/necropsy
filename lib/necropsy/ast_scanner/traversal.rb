@@ -38,32 +38,28 @@ module Necropsy
           copies.each do |site|
             receiver_id = site.metadata['receiver_call_site_id']
             site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id, receiver_id) if receiver_id
-            %w[collection_argument_source_ids argument_result_ids].each do |key|
-              sources = site.metadata[key]
-              site.metadata[key] = remap_sources(sources, ids) if sources
-            end
-            if (arguments = site.metadata['unexpanded_positional_arguments'])
-              site.metadata['unexpanded_positional_arguments'] = copy_argument_sources(arguments, ids)
-            end
-            if (variants = site.metadata['conversion_arguments'])
-              site.metadata['conversion_arguments'] = variants.map { |arguments| copy_argument_sources(arguments, ids) }
-            end
+            remap_argument_sources(site.metadata, ids)
           end
         end
       end
     end
 
-    def copy_argument_sources(arguments, ids)
-      sources = arguments['argument_result_ids']
-      return arguments unless sources
+    def remap_argument_sources(arguments, ids)
+      %w[collection_argument_source_ids argument_result_ids].each do |key|
+        sources = arguments[key]
+        next unless sources
 
-      arguments.merge('argument_result_ids' => remap_sources(sources, ids))
-    end
-
-    def remap_sources(sources, ids)
-      sources.transform_values do |source|
-        source.is_a?(Array) ? source.map { |id| ids.fetch(id, id) } : ids.fetch(source, source)
+        arguments[key] = sources.transform_values do |source|
+          source.is_a?(Array) ? source.map { |id| ids.fetch(id, id) } : ids.fetch(source, source)
+        end
       end
+      if (fallback = arguments['unexpanded_positional_arguments'])
+        arguments['unexpanded_positional_arguments'] = remap_argument_sources(fallback.dup, ids)
+      end
+      if (variants = arguments['conversion_arguments'])
+        arguments['conversion_arguments'] = variants.map { |variant| remap_argument_sources(variant.dup, ids) }
+      end
+      arguments
     end
 
     def visit(node, context)

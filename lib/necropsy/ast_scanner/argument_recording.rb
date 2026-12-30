@@ -273,12 +273,19 @@ module Necropsy
       { 'from_result' => key, 'operation' => operation }
     end
 
-    def returned_argument_key(metadata, node, context)
+    def returned_argument_key(metadata, node, context, keyword: false)
       fact = context.argument_fact(node)
       return unless fact&.origin == 'call_result'
 
       key = "rest:#{node.location.start_offset}"
-      @collection_flow.record_argument_result(metadata, key, node, fact) unless @collection_flow.escaped_before?(fact, node)
+      if @collection_flow.escaped_before?(fact, node)
+        if keyword
+          metadata['uncertain_keyword_writes'] = true
+        else
+          metadata.fetch('forwarded_rest')['uncertain'] = true
+        end
+      end
+      @collection_flow.record_argument_result(metadata, key, node, fact)
       key
     end
 
@@ -325,13 +332,13 @@ module Necropsy
                 if pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
                   entries[pair.key.unescaped] = pair.value
                   sources << pair.key.unescaped if sources.any?
-                elsif pair.is_a?(Prism::AssocSplatNode) && (key = returned_argument_key(metadata, pair.value, context))
+                elsif pair.is_a?(Prism::AssocSplatNode) && (key = returned_argument_key(metadata, pair.value, context, keyword: true))
                   sources << { 'from_result' => key }
                 else
                   metadata['uncertain_keyword_writes'] = true
                 end
               end
-            elsif (key = returned_argument_key(metadata, arg, context))
+            elsif (key = returned_argument_key(metadata, arg, context, keyword: true))
               sources << { 'from_result' => key }
             else
               metadata['uncertain_keyword_writes'] = true

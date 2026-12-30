@@ -269,7 +269,6 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
   end
 
   [
-    'take(-> { build }.call)',
     'take([build].first)',
     'take([Other.new, build].last)',
     'take([build].fetch(-1))',
