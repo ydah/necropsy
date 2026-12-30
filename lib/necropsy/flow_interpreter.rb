@@ -526,6 +526,8 @@ module Necropsy
           invalidate_mutable_fact(receiver_fact)
         end
       end
+      return current_fact(@value_facts[arguments.last]) if node.attribute_write? && arguments.last
+
       if node.name == :raise && !node.receiver && @native_raise
         if @rescue_scope && (error = current_fact(@value_facts[arguments.first]))
           error = ValueFact.instance_types(error.values) if error.exact_class_object?

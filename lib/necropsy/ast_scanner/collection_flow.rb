@@ -240,7 +240,7 @@ module Necropsy
         end
         record_array_edit(receiver_fact, node, site, context) if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
-        if site && !invocation && (key = source_key(node, context.flow_result&.fact_for(node)))
+        if site && !invocation && !node.attribute_write? && (key = source_key(node, context.flow_result&.fact_for(node)))
           @results ||= {}.compare_by_identity
           previous = @results[key]
           @results[key] = previous ? Array(previous) << site : site

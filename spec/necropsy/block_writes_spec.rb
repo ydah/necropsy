@@ -231,4 +231,41 @@ RSpec.describe 'conversions after lexical block writes' do
     ids = analyze(operation, 'String(items[0])').actionable_candidates.map { |finding| finding.node.symbol_id }
     expect(ids).not_to include('Replacement#to_s')
   end
+
+  [
+    'items = [value]; result = (items[0] = Replacement.new)',
+    'items = {key: value}; result = (items[:key] = Replacement.new)',
+    'items = [value]; edit = -> { items[0] = value }; value = Replacement.new; result = edit.call',
+    'def value.item=(_item); Original.new; end; result = (value.item = Replacement.new)',
+    'def value.item=(_item); Original.new; end; result = (value&.item = Replacement.new)',
+    'def value.[]=(_k, _v); Original.new; end; result = (value[0] = Replacement.new)'
+  ].each do |operation|
+    it "returns the assigned value for #{operation}" do
+      ids = analyze(operation, 'String(result)').actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  it 'keeps the method return value for an explicit call to []=' do
+    operation = 'class Box; def []=(_k, _v); Original.new; end; end; result = Box.new.[]=(0, Replacement.new)'
+    ids = analyze(operation, 'String(result)').actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Original#to_s')
+    expect(ids).to include('Replacement#to_s')
+  end
+
+  it 'keeps the factory as the only source of an assigned result' do
+    report = analyze(<<~RUBY, 'String(result)')
+      class Box
+        def self.make = Replacement.new
+        def []=(_key, _value)
+          Original.new
+        end
+      end
+      result = (Box.new[0] = Box.make)
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Replacement#to_s')
+    expect(ids).to include('Original#to_s')
+  end
 end
