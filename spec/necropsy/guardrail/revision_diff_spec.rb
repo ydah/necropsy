@@ -30,6 +30,27 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     end
   end
 
+  it 'reads binary archive data from a file without buffering the repository in memory' do
+    root = create_project(files: { 'app/example.rb' => "class Example\n  def run = 1\nend\n" })
+    bytes = "\x00\xFF".b * 65_536
+    File.binwrite(File.join(root, 'data.bin'), bytes)
+    File.binwrite(File.join(root, 'empty.dat'), '')
+    git_run(root, 'init', '-q')
+    git_run(root, 'add', '.')
+    git_run(root, '-c', 'user.name=Necropsy Test', '-c', 'user.email=necropsy@example.test', 'commit', '-qm', 'binary')
+    allow(Gem::Package::TarReader).to receive(:new).and_wrap_original do |reader, input|
+      expect(input).to be_a(File)
+      reader.call(input)
+    end
+    allow(Necropsy).to receive(:analyze).and_wrap_original do |analyze, **options|
+      expect(File.binread(File.join(options.fetch(:root), 'data.bin'))).to eq(bytes)
+      expect(File.size(File.join(options.fetch(:root), 'empty.dat'))).to be_zero
+      analyze.call(**options)
+    end
+
+    expect(described_class.compare(root: root, base_revision: 'HEAD').dig('validation', 'comparable')).to be(true)
+  end
+
   it 'supports a revision base against the current worktree' do
     Dir.mktmpdir do |root|
       write_project_file(root, '.necropsy.yml', { cache: { enabled: false } }.to_yaml)

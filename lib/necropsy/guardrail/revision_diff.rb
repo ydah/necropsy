@@ -4,7 +4,6 @@ require 'fileutils'
 require 'open3'
 require 'pathname'
 require 'rubygems/package'
-require 'stringio'
 require 'tmpdir'
 
 module Necropsy
@@ -68,17 +67,20 @@ module Necropsy
       def materialize_revision(directory, label, revision)
         destination = File.join(directory, label)
         FileUtils.mkdir_p(destination)
-        extract_archive(archive_revision(revision), destination)
+        archive = File.join(directory, "#{label}.tar")
+        _, stderr, status = Open3.capture3(
+          'git', '-C', @root, 'archive', '--format=tar', "--output=#{archive}", resolve_revision(revision)
+        )
+        unless status.success?
+          detail = stderr.strip.empty? ? 'unknown git error' : stderr.strip
+          raise Error, "Could not materialize Git revision #{revision}: #{detail}"
+        end
+
+        File.open(archive, 'rb') { |io| extract_archive(io, destination) }
+        File.unlink(archive)
         destination
-      end
-
-      def archive_revision(revision)
-        resolved_revision = resolve_revision(revision)
-        stdout, stderr, status = Open3.capture3('git', '-C', @root, 'archive', '--format=tar', resolved_revision)
-        return stdout if status.success?
-
-        detail = stderr.strip.empty? ? 'unknown git error' : stderr.strip
-        raise Error, "Could not materialize Git revision #{revision}: #{detail}"
+      rescue SystemCallError => e
+        raise Error, "Could not materialize Git revision #{revision}: #{e.message}"
       end
 
       def resolve_revision(revision)
@@ -93,7 +95,7 @@ module Necropsy
       end
 
       def extract_archive(archive, destination)
-        Gem::Package::TarReader.new(StringIO.new(archive)).each do |entry|
+        Gem::Package::TarReader.new(archive).each do |entry|
           relative = entry.full_name.to_s.sub(%r{\A\./}, '')
           path = safe_archive_path(destination, relative)
           if entry.directory?
@@ -102,7 +104,8 @@ module Necropsy
             raise Error, "Git revision contains unsupported symlink: #{relative}"
           elsif entry.file?
             FileUtils.mkdir_p(File.dirname(path))
-            File.open(path, 'wb') { |file| IO.copy_stream(entry, file) }
+            # An explicit offset leaves the archive cursor under TarReader's control.
+            File.open(path, 'wb') { |file| IO.copy_stream(archive, file, entry.header.size, archive.pos) }
             File.chmod(entry.header.mode & 0o7777, path)
           end
         end
