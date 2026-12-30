@@ -184,11 +184,14 @@ module Necropsy
     end
   end
 
+  DefinitionCaptures = Data.define(:reads, :container_entries, :joined_facts)
+
   FlowResult = Data.define(
-    :receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes, :literal_containers
+    :receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes,
+    :literal_containers, :definition_captures
   ) do
     def initialize(receiver_facts: {}, value_facts: {}, return_fact: ValueFact.unknown(:no_direct_return), issues: [], steps: 0,
-                   constant_facts: {}, super_locals: nil, rest_writes: nil, literal_containers: nil)
+                   constant_facts: {}, super_locals: nil, rest_writes: nil, literal_containers: nil, definition_captures: nil)
       receiver_facts = receiver_facts.dup.compare_by_identity.freeze
       value_facts = value_facts.dup.compare_by_identity.freeze
       super_locals = super_locals&.freeze

@@ -140,6 +140,7 @@ module Necropsy
       :current_caller_id,
       :current_method_name,
       :method_parameters,
+      :method_captures,
       :shadowed_parameters,
       :dynamic_method_details,
       :current_kind,

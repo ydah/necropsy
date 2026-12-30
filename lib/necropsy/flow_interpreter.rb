@@ -3,6 +3,7 @@
 require 'prism'
 require_relative 'flow_interpreter/callables'
 require_relative 'flow_interpreter/container_writes'
+require_relative 'flow_interpreter/definition_captures'
 require_relative 'flow_interpreter/rest_arguments'
 
 module Necropsy
@@ -39,7 +40,9 @@ module Necropsy
 
     def analyze(body, parameters: nil, captures: nil)
       @captures = captures
+      @definition_capture_input = captures&.definition_captures
       @locals = {}
+      @capture_changes = @definition_capture_reads = @definition_capture_choices = nil
       @unbound_locals = nil
       @parameters = parameters
       @rest_names = if parameters&.rest || parameters&.keyword_rest
@@ -70,6 +73,7 @@ module Necropsy
         super_locals: @super_locals,
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
+        definition_captures: definition_captures,
         return_fact: return_fact(value),
         issues: @issues,
         steps: @steps,
@@ -82,6 +86,7 @@ module Necropsy
         super_locals: @super_locals,
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
+        definition_captures: definition_captures,
         return_fact: ValueFact.unknown(:step_budget),
         issues: [*@issues, 'step_budget'],
         steps: @steps,
@@ -122,7 +127,9 @@ module Necropsy
                 current = @locals.fetch(node.name) { read_local(node) }
                 right = evaluate_branch(node.value)
                 join_branch_results([[current, @locals.dup, nil], right])
-                @locals[node.name] = right.last ? current : uncertain_join(node.type, [current, right.first])
+                updated = right.last ? current : uncertain_join(node.type, [current, right.first])
+                record_captured_assignment(node.name, node.depth, right.first) unless right.last
+                @locals[node.name] = updated
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
@@ -300,6 +307,9 @@ module Necropsy
       return ValueFact.unknown(:block_local) if node.depth < depth
       return unbound_local(node.name) if node.depth == depth || !@captures
 
+      captured = @definition_capture_input&.reads&.[](node)
+      return definition_capture_fact(captured) if captured
+
       fact = @captures.fact_for(node)
       fact && !%w[unbound_local rest_element].include?(fact.origin) ? fact : ValueFact.unknown(:captured_local)
     end
@@ -313,6 +323,7 @@ module Necropsy
       value = evaluate(node.value)
       return value if transfer?(value)
 
+      record_captured_assignment(node.name, node.depth, value)
       @locals[node.name] = value
       value
     end
@@ -341,7 +352,8 @@ module Necropsy
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       if node.block.is_a?(Prism::BlockNode)
         iterator = node.name if node.receiver.is_a?(Prism::ArrayNode) && arguments.empty? && ARRAY_ITERATORS.include?(node.name)
-        invalidate_block_effects(node.block, receiver_fact, arguments, array_iterator: iterator)
+        declaration = {} if generated_method_call?(node, arguments)
+        invalidate_block_effects(node.block, receiver_fact, arguments, array_iterator: iterator, declaration: declaration)
       end
       return callable_result(receiver_fact) if lambda
 
@@ -390,6 +402,10 @@ module Necropsy
 
       receiver_fact = current_fact(receiver_fact)
       return transparent_wrapper(node) if transparent_wrapper?(node)
+
+      captured = captured_call_result(node, receiver_fact, arguments)
+      return captured if captured
+
       if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.kind == :container && receiver_fact.summary&.[]('type') == 'array'
         return array_endpoint(node.name, receiver_fact)
       end
@@ -552,23 +568,23 @@ module Necropsy
       (@super_locals ||= {}.compare_by_identity)[node] = locals.transform_values { |value| current_fact(value) }
     end
 
-    def container_lookup(receiver_fact, arguments)
+    def container_lookup(receiver_fact, arguments, key_fact: current_fact(@value_facts[arguments.first]), captured: false)
       return ValueFact.unknown(:not_a_container) unless receiver_fact.readable_container?
 
       type = receiver_fact.summary&.fetch('type', nil)
-      return array_lookup(receiver_fact, arguments) if type == 'array'
-      return hash_lookup(receiver_fact, arguments) if type == 'hash' && arguments.length == 1
+      return array_lookup(receiver_fact, arguments, key_fact, captured) if type == 'array'
+      return hash_lookup(receiver_fact, key_fact, captured) if type == 'hash' && arguments.one?
 
       ValueFact.unknown(:unsupported_container_lookup)
     end
 
-    def hash_lookup(receiver_fact, arguments)
-      key_fact = current_fact(@value_facts[arguments.first])
+    def hash_lookup(receiver_fact, key_fact, captured)
       return ValueFact.unknown(:dynamic_container_key) unless
         key_fact&.exact && %i[symbol_set string_set].include?(key_fact.kind)
 
       kind = key_fact.kind == :symbol_set ? 'symbol' : 'string'
-      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, kind) }
+      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, kind, captured: captured) }
+      return definition_capture_fact(values) if captured
       return uncertain_join(:call_result, values) unless receiver_fact.exact
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
@@ -576,23 +592,24 @@ module Necropsy
     end
 
     def array_endpoint(name, receiver)
-      values = @joined_facts.fetch(receiver) { [receiver] }.flat_map do |source|
-        entries = @container_entries[source]
+      uncertain_join(:call_result, array_endpoint_values(name, receiver))
+    end
+
+    def array_endpoint_values(name, receiver)
+      container_sources(receiver).flat_map do |source|
+        entries = container_entries_for(source)
         next [] if !entries || entries.empty?
         next entries.values unless @native_array_methods.include?(name)
 
         entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)
       end
-      uncertain_join(:call_result, values)
     end
 
-    def array_lookup(receiver_fact, arguments)
-      return ValueFact.unknown(:dynamic_container_key) unless arguments.length == 1
+    def array_lookup(receiver_fact, arguments, key_fact, captured)
+      return ValueFact.unknown(:dynamic_container_key) unless arguments.one? && key_fact&.exact && key_fact.kind == :integer_set
 
-      key_fact = current_fact(@value_facts[arguments.first])
-      return ValueFact.unknown(:dynamic_container_key) unless key_fact&.exact && key_fact.kind == :integer_set
-
-      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key) }
+      values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, captured: captured) }
+      return definition_capture_fact(values) if captured
       return uncertain_join(:call_result, values) unless receiver_fact.exact
       return uncertain_join(:call_result, values) if key_fact.values.any? { |key| key.start_with?('-') }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
@@ -607,15 +624,16 @@ module Necropsy
       fact
     end
 
-    def container_entry(fact, key, kind = nil)
-      sources = @joined_facts.fetch(fact) { [fact] }
+    def container_entry(fact, key, kind = nil, captured: false)
+      sources = container_sources(fact)
       entries = sources.filter_map do |source|
-        entries = @container_entries[source] || source.summary&.fetch('entries', {}) || {}
+        entries = container_entries_for(source) || source.summary&.fetch('entries', {}) || {}
         entries = entries.fetch(kind, {}) if kind
         index = !kind && key.start_with?('-') ? (entries.size + key.to_i).to_s : key
         entry = entries[index]
         entry.is_a?(Hash) ? ValueFact.from_h(entry) : entry
       end
+      return definition_capture_fact(entries) if captured
       return join_facts(entries) if entries.size == sources.size
 
       uncertain_join(:missing_container_key, entries) unless entries.empty?
@@ -711,7 +729,7 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil)
+    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil, declaration: nil)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
@@ -732,6 +750,7 @@ module Necropsy
           evaluate_body = true if node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
+          record_definition_capture(node, depth, current_fact(fact), declaration) if declaration
           captured_results << node if fact && %i[unknown instance_types class_object container].include?(fact.kind)
         end
 

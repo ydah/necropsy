@@ -452,7 +452,7 @@ module Necropsy
       while parameter.respond_to?(:value)
         trailing = context.method_parameters.posts.size
         slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
-        default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
+        default = flow_result_for(parameter.value, context.lexical_nesting, captures: context.method_captures).return_fact
         unless default.origin == 'unbound_local'
           value = argument_value_fact(parameter.value, context, default)
           slot['default'] = value if value

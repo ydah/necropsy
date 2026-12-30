@@ -188,12 +188,12 @@ module Necropsy
       arguments
     end
 
-    def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false)
+    def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false, site: nil)
       return unless operand
 
       if (choices = @collection_flow.alternatives(fact))
         @collection_flow.convert_block_result(operand, fact, true) if fact.origin == 'call_result'
-        return choices.each { |choice| record_block_argument(operand, context, choice, possible: true) }
+        return choices.each { |choice| record_block_argument(operand, context, choice, possible: true, site: site) }
       end
 
       slot = parameter_slot(operand, context, fact)
@@ -202,6 +202,10 @@ module Necropsy
         slots = (signature['block_conversions'] ||= [])
         slot['possible'] = true if possible
         slots << slot unless slots.include?(slot)
+        return
+      end
+      if site && fact&.origin == 'possible_collection_input' && project.config.static_analyzers.include?('rta')
+        (site.metadata['possible_block_arguments'] ||= []) << fact.to_h
         return
       end
       @collection_flow.convert_block_result(operand, fact, possible)
@@ -318,6 +322,7 @@ module Necropsy
       method_context.current_caller_id = definition.graph_id
       method_context.current_method_name = definition.name
       method_context.method_parameters = parameters
+      method_context.method_captures = captures
       method_context.shadowed_parameters = nil
       method_context.current_kind = definition.kind
       method_context.singleton_scope = false
@@ -354,7 +359,14 @@ module Necropsy
       defaults = [*Array(parameters.optionals), *Array(parameters.keywords)].filter_map do |parameter|
         parameter.value if parameter.respond_to?(:value)
       end
-      defaults.each { |default| visit(default, context) }
+      defaults.each do |default|
+        parameter_context = context
+        if context.method_captures
+          parameter_context = context.dup
+          parameter_context.flow_result = flow_result_for(default, context.lexical_nesting, captures: context.method_captures)
+        end
+        visit(default, parameter_context)
+      end
     end
 
     def lifecycle_macro?(owner, name)
@@ -599,10 +611,10 @@ module Necropsy
       record_reflected_method_changes(node, context, sites) if DYNAMIC_SENDS.include?(node.name)
       record_dynamic_dispatch(node, context) if (sites.empty? || sites.first.dynamic) && unresolved_dynamic_dispatch?(node)
 
-      visit_call_children(node, context, visit_block: !callback_block_consumed)
+      visit_call_children(node, context, visit_block: !callback_block_consumed, site: sites.first)
     end
 
-    def visit_call_children(node, context, visit_receiver: true, visit_arguments: true, visit_block: true)
+    def visit_call_children(node, context, visit_receiver: true, visit_arguments: true, visit_block: true, site: nil)
       visit(node.receiver, context) if visit_receiver && node.receiver
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
       return if visit_block && node.name == :each && visit_definition_loop(node, context)
@@ -614,7 +626,12 @@ module Necropsy
         context = context.dup
         context.method_name_guard = guard
       end
-      visit(node.block, context) if node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
+      if site && node.block.is_a?(Prism::BlockArgumentNode)
+        record_block_argument(node.block.expression, context, site: site)
+        visit_children(node.block, context)
+      elsif node.block && (visit_block || node.block.is_a?(Prism::BlockArgumentNode))
+        visit(node.block, context)
+      end
     end
 
     def visit_synthetic_body(body, context, purpose, parameters: nil, method_name: nil)

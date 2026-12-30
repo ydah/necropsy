@@ -188,6 +188,11 @@ module Necropsy
       return record_factory_instantiation(node, context) unless %i[new []].include?(node.name)
 
       receiver_fact = context.flow_result&.fact_for(node.receiver)
+      if node.name == :new && receiver_fact&.origin == 'definition_capture'
+        @collection_flow.alternatives(receiver_fact)&.each do |fact|
+          instantiated_classes.merge(fact.values) if fact.exact_class_object?
+        end
+      end
       receiver = class_object_receiver(receiver_fact, node.name) || class_receiver(node.receiver, context)
       return unless receiver[:kind] == :constant
 
