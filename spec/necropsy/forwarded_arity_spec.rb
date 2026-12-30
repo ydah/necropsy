@@ -175,4 +175,69 @@ RSpec.describe 'arity-dependent conversion calls' do
       expect(callback(report)&.actionable?).not_to be(true)
     end
   end
+
+  ['...', '*args, **opts', 'cb, *args, **opts'].each do |parameters|
+    ['cb, options', '*first, cb, options'].each do |target|
+      it "forwards a positional hash to (#{target}) through (#{parameters})" do
+        report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new, flag: nil)')
+          def run(#{target}) = [1].map(&cb)
+          def start(#{parameters}) = run(#{parameters})
+        RUBY
+        expect(callback(report)).to be_nil
+      end
+    end
+  end
+
+  it 'counts the keyword hash once when crossing multiple relays' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new, flag: false)')
+      def run(*front, cb, options) = [1].map(&cb)
+      def pass(*args) = run(*args)
+      def relay(*args, **opts) = pass(*args, **opts)
+      def start(...) = relay(...)
+    RUBY
+    expect(callback(report)).to be_nil
+  end
+
+  it 'does not fill a positional hash with a keyword consumed by the wrapper' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new, flag: true)')
+      def run(*args, cb) = [1].map(&cb)
+      def start(*args, flag:, **opts) = run(*args, **opts)
+    RUBY
+    expect(callback(report)).to be_nil
+  end
+
+  it 'does not activate a conversion with an empty keyword splat and an invalid arity' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new) rescue nil')
+      def run(cb, options) = [1].map(&cb)
+      def start(...) = run(...)
+    RUBY
+    expect(callback(report)&.actionable?).to be(true)
+  end
+
+  it 'keeps equal positional counts with and without a keyword hash in their respective domains' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Other.new)', test: 'Consumer.new.start(Other.new, flag: true)')
+      def run(*args, cb, tail) = [1].map(&cb)
+      def start(*args, **opts) = run(Callback.new, *args, **opts)
+    RUBY
+    expect(callback(report)).to be_nil
+    other = report.findings.find { |finding| finding.node.symbol_id == 'Other#to_proc' }
+    expect(other.classification).to eq(:test_only_reachable)
+  end
+
+  it 'matches a keyword passed across two forwarding boundaries before conversion' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(key: Callback.new)')
+      def run(cb, *) = [1].map(&cb)
+      def relay(*args, key:) = run(key, *args)
+      def start(...) = relay(...)
+    RUBY
+    expect(callback(report)).to be_nil
+  end
+
+  it 'does not append an empty keyword hash to a fixed positional argument' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Callback.new) rescue nil')
+      def run(cb, options) = [1].map(&cb)
+      def start(cb, **options) = run(cb, **options)
+    RUBY
+    expect(callback(report)&.actionable?).to be(true)
+  end
 end

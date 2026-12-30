@@ -117,7 +117,7 @@ module Necropsy
           pending.each do |request|
             next unless seen.add?(request)
 
-            id, slot, count = request
+            id, slot, requirement = request
             target = graph.nodes.exact(id)
             next unless target
 
@@ -127,11 +127,11 @@ module Necropsy
             end
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
-                pending << [site.caller_id, slot, count]
+                pending << [site.caller_id, slot, requirement]
                 next
               end
 
-              each_block_operand(graph, arities, site, slot, id, count) do |receiver, fact, source, required, origins|
+              each_block_operand(graph, arities, site, slot, id, requirement) do |receiver, fact, source, required, origins|
                 pending << [site.caller_id, source, required] if source
                 next unless fact
 
@@ -195,19 +195,19 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, arities, site, slot, id, count)
+        def each_block_operand(graph, arities, site, slot, id, requirement)
           signature = graph.method_signatures[id]
-          if site.metadata['forwarded_rest'] && (slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
-            arities.each_size(site, count, id) do |size, required, origins|
+          forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
+          if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
+            arities.each_size(site, requirement, id) do |call, size, required, origins|
               input = required ? slot : slot.merge('possible' => true)
-              operand = block_operand(graph, site, input, signature, size)
+              operand = block_operand(graph, call, input, signature, size)
               yield(*operand, required, origins) if operand
             end
             return
           end
 
-          arguments = site.metadata.fetch('arguments')
-          return if count && arguments['complete'] && ForwardedArities.positional_count(site, signature) != count
+          return unless arities.matches?(site, requirement)
 
           operand = block_operand(graph, site, slot, signature)
           yield(*operand) if operand

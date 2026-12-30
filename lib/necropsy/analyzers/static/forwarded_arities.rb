@@ -4,11 +4,15 @@ module Necropsy
   module Analyzers
     module Static
       class ForwardedArities
+        def self.pack_keywords?(signature)
+          signature && !signature['accepts_keywords'] && !signature['no_keywords']
+        end
+
         def self.positional_count(site, signature)
           arguments = site.metadata.fetch('arguments')
           count = arguments.fetch('positional_count')
           count -= 1 if site.metadata['unbound_receiver'] && site.message == 'bind_call'
-          count += 1 if arguments.fetch('keywords').any? && signature && !signature['accepts_keywords'] && !signature['no_keywords']
+          count += 1 if arguments.fetch('keywords').any? && pack_keywords?(signature)
           count
         end
 
@@ -26,25 +30,62 @@ module Necropsy
           @entries.include?(id)
         end
 
-        def each_size(site, required, target)
-          rest = site.metadata.fetch('forwarded_rest')
+        def matches?(site, requirement)
+          !requirement || @sources.fetch(requirement.last).include?(site)
+        end
+
+        def each_size(site, requirement, target)
           collect(site.caller_id) unless @counts.key?(site.caller_id)
+          required, group = requirement
           signature = @graph.method_signatures[target]
           counts = @counts.fetch(site.caller_id)
+          excluded = site.metadata['forwarded_keywords_except']
+          packed = excluded && self.class.pack_keywords?(signature) && site.metadata.dig('arguments', 'keywords').empty?
+          0.upto(packed ? 1 : 0) do |extra|
+            call = extra.zero? ? site : with_keyword_hash(site)
+            each_match(call, counts, required, target) do |size, count, origins|
+              origins.each do |source, keys|
+                next if group && group != source
+                next if packed && keys && (keys - excluded).empty? != extra.zero?
+
+                yield call, size, count && [count, source], @sources.fetch(source)
+              end
+            end
+          end
+        end
+
+        private
+
+        def with_keyword_hash(site)
+          arguments = site.metadata.fetch('arguments')
+          adjusted = arguments.merge('positional_count' => arguments.fetch('positional_count') + 1)
+          site.with(metadata: site.metadata.merge('arguments' => adjusted))
+        end
+
+        def each_match(site, counts, required, target)
+          signature = @graph.method_signatures[target]
+          rest = site.metadata['forwarded_rest']
+          fixed = self.class.positional_count(site, signature)
+          unless rest
+            return if required && required != fixed
+            return if signature&.fetch('complete', false) && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(fixed)
+
+            counts.each { |count, origins| yield nil, count, origins }
+            return
+          end
+
           copies = rest.fetch('indices').size
-          fixed = self.class.positional_count(site, signature) - copies
+          fixed -= copies
           if (unknown = counts[nil])
             minimum = required || signature&.fetch('minimum_positionals', 0) || 0
             first = ([minimum - fixed, 0].max + copies - 1) / copies
             last = required ? first : [first, positional_width(signature)].max
-            first.upto(last) do |size|
-              unknown.each { |source| yield size, nil, @sources.fetch(source) }
-            end
+            first.upto(last) { |size| yield size, nil, unknown }
           end
           if required && required > fixed && required != @limits[target]
             size, remainder = (required - fixed).divmod(copies)
             count = size + rest.fetch('leading') + rest.fetch('trailing')
-            counts[count]&.each { |source| yield size, count, @sources.fetch(source) } if remainder.zero?
+            yield size, count, counts[count] if remainder.zero? && counts.key?(count)
             return
           end
 
@@ -55,11 +96,9 @@ module Necropsy
             expanded = fixed + (size * copies)
             next if required && expanded != required && !(required == @limits[target] && expanded > required)
 
-            origins.each { |source| yield size, count, @sources.fetch(source) }
+            yield size, count, origins
           end
         end
-
-        private
 
         def collect(root)
           pending = [root]
@@ -77,13 +116,16 @@ module Necropsy
             inputs[[id, nil]] = [nil] if incoming.empty? || entry?(id)
             incoming.each do |site|
               rest = site.metadata['forwarded_rest']
-              if rest || site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
+              implicit = site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
+              if rest || site.metadata['forwarded_keywords_except'] || implicit
                 (edges[site.caller_id] ||= []) << [id, site, rest]
                 width += rest.fetch('leading') + rest.fetch('trailing') + self.class.positional_count(site, @graph.method_signatures[id]) if rest
                 pending << site.caller_id
               else
-                count = self.class.positional_count(site, @graph.method_signatures[id])
-                (inputs[[id, count]] ||= []) << site
+                signature = @graph.method_signatures[id]
+                count = self.class.positional_count(site, signature)
+                keys = self.class.pack_keywords?(signature) ? [] : site.metadata.dig('arguments', 'keywords')
+                (inputs[[id, count, keys]] ||= []) << site
                 (inputs[[id, nil]] ||= []) << site unless site.metadata.dig('arguments', 'complete')
               end
             end
@@ -92,19 +134,19 @@ module Necropsy
         end
 
         def propagate(edges, inputs, width)
-          seeds = inputs.map do |(id, count), sites|
-            @sources << sites
-            [id, count, @sources.length - 1]
+          seeds = inputs.map do |(id, count, keys), sites|
+            @sources << Set.new.compare_by_identity.merge(sites)
+            [id, count, @sources.length - 1, keys]
           end
           edges.each_key do |id|
             @counts.fetch(id).each do |count, origins|
-              origins.each { |origin| seeds << [id, count, origin] }
+              origins.each { |source, keys| seeds << [id, count, source, keys] }
             end
           end
           limit = 1 + width + (seeds.filter_map { |_, count, _| count }.max || 0)
           ceiling = nil
-          seen = Set.new
-          seeds.each do |id, count, origin|
+          seen = {}
+          seeds.each do |id, count, source, keys|
             if count && count > limit
               ceiling ||= limit + forwarded_width(edges)
               if count >= ceiling
@@ -112,17 +154,38 @@ module Necropsy
                 @limits[id] = ceiling
               end
             end
-            next unless seen.add?([id, count, origin])
+            state = [id, count, source]
+            if seen.key?(state)
+              next if seen[state].nil? || seen[state] == keys
 
-            (@counts.fetch(id)[count] ||= Set.new) << origin
-            edges[id]&.each do |destination, site, rest|
-              expanded = count
-              if rest && count
-                fixed = self.class.positional_count(site, @graph.method_signatures[destination])
-                expanded = fixed + ((rest_size(rest, count) - 1) * rest.fetch('indices').size)
-              end
-              seeds << [destination, expanded, origin]
+              keys = nil
             end
+            seen[state] = keys
+            (@counts.fetch(id)[count] ||= {})[source] = keys
+            edges[id]&.each do |destination, site, rest|
+              expanded, keywords = expand(site, @graph.method_signatures[destination], rest, count, keys)
+              seeds << [destination, expanded, source, keywords]
+            end
+          end
+        end
+
+        def expand(site, signature, rest, count, keys)
+          excluded = site.metadata['forwarded_keywords_except']
+          return [count, keys] unless rest || excluded
+
+          expanded = self.class.positional_count(site, signature)
+          expanded += (rest_size(rest, count) - 1) * rest.fetch('indices').size if rest && count
+          expanded = nil if rest && !count
+          explicit = site.metadata.dig('arguments', 'keywords')
+          forwarded = excluded ? keys && (keys - excluded) : []
+          if self.class.pack_keywords?(signature)
+            if explicit.empty? && expanded
+              expanded = nil unless forwarded
+              expanded += 1 if forwarded&.any?
+            end
+            [expanded, []]
+          else
+            [expanded, forwarded && (explicit | forwarded)]
           end
         end
 
