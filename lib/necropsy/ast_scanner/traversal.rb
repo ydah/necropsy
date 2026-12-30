@@ -702,7 +702,6 @@ module Necropsy
         metadata = { 'super' => true, 'zsuper' => zsuper }
         if zsuper
           metadata['arguments'] = incomplete_arguments
-          # Keep normal super lookup independent of argument binding for conversions.
           metadata['zsuper_arguments'] = implicit_super_arguments(node, context) if method_signatures.key?(context.current_caller_id)
         else
           record_call_arguments(metadata, context, node)

@@ -17,6 +17,7 @@ module Necropsy
           @callers = callers
           @targets = targets
           @counts = {}
+          @sources = []
           @limits = {}
         end
 
@@ -34,13 +35,16 @@ module Necropsy
           fixed = self.class.positional_count(site, signature) - copies
           if (unknown = counts[nil])
             minimum = required || signature&.fetch('minimum_positionals', 0) || 0
-            size = ([minimum - fixed, 0].max + copies - 1) / copies
-            yield size, nil, unknown
+            first = ([minimum - fixed, 0].max + copies - 1) / copies
+            last = required ? first : [first, positional_width(signature)].max
+            first.upto(last) do |size|
+              unknown.each { |source| yield size, nil, @sources.fetch(source) }
+            end
           end
           if required && required > fixed && required != @limits[target]
             size, remainder = (required - fixed).divmod(copies)
             count = size + rest.fetch('leading') + rest.fetch('trailing')
-            yield size, count, counts[count] if remainder.zero? && counts.key?(count)
+            counts[count]&.each { |source| yield size, count, @sources.fetch(source) } if remainder.zero?
             return
           end
 
@@ -51,7 +55,7 @@ module Necropsy
             expanded = fixed + (size * copies)
             next if required && expanded != required && !(required == @limits[target] && expanded > required)
 
-            yield size, count, origins
+            origins.each { |source| yield size, count, @sources.fetch(source) }
           end
         end
 
@@ -60,7 +64,7 @@ module Necropsy
         def collect(root)
           pending = [root]
           edges = { root => [] }
-          seeds = []
+          inputs = {}
           width = 0
           pending.each do |id|
             next if @counts.key?(id)
@@ -70,7 +74,7 @@ module Necropsy
             next unless target
 
             incoming = @callers[target.name].fetch(id, [])
-            seeds << [id, nil, nil] if incoming.empty? || entry?(id)
+            inputs[[id, nil]] = [nil] if incoming.empty? || entry?(id)
             incoming.each do |site|
               rest = site.metadata['forwarded_rest']
               if rest || site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
@@ -79,21 +83,24 @@ module Necropsy
                 pending << site.caller_id
               else
                 count = self.class.positional_count(site, @graph.method_signatures[id])
-                seeds << [id, count, site]
-                seeds << [id, nil, site] unless site.metadata.dig('arguments', 'complete')
+                (inputs[[id, count]] ||= []) << site
+                (inputs[[id, nil]] ||= []) << site unless site.metadata.dig('arguments', 'complete')
               end
             end
           end
-          propagate(edges, seeds, width)
+          propagate(edges, inputs, width)
         end
 
-        def propagate(edges, seeds, width)
+        def propagate(edges, inputs, width)
+          seeds = inputs.map do |(id, count), sites|
+            @sources << sites
+            [id, count, @sources.length - 1]
+          end
           edges.each_key do |id|
             @counts.fetch(id).each do |count, origins|
-              origins.each_value { |origin| seeds << [id, count, origin] }
+              origins.each { |origin| seeds << [id, count, origin] }
             end
           end
-          # Beyond every observable parameter, repeated splats can only add more middle arguments.
           limit = 1 + width + (seeds.filter_map { |_, count, _| count }.max || 0)
           ceiling = nil
           seen = Set.new
@@ -105,9 +112,9 @@ module Necropsy
                 @limits[id] = ceiling
               end
             end
-            next unless seen.add?([id, count, origin&.call_site_id])
+            next unless seen.add?([id, count, origin])
 
-            (@counts.fetch(id)[count] ||= {})[origin&.call_site_id] = origin
+            (@counts.fetch(id)[count] ||= Set.new) << origin
             edges[id]&.each do |destination, site, rest|
               expanded = count
               if rest && count
@@ -126,11 +133,7 @@ module Necropsy
           pending.each do |id|
             next unless seen.add?(id)
 
-            signature = @graph.method_signatures[id]
-            if signature
-              width += signature['maximum_positionals'] ||
-                       (signature.fetch('minimum_positionals', 0) + signature.fetch('optional_positionals', 0))
-            end
+            width += positional_width(@graph.method_signatures[id])
             @graph.call_sites_for_caller(id).each do |site|
               next unless site.metadata['forwarded_rest'] || site.metadata['alias_method'] || site.metadata['zsuper']
 
@@ -138,6 +141,12 @@ module Necropsy
             end
           end
           width
+        end
+
+        def positional_width(signature)
+          return 0 unless signature
+
+          signature['maximum_positionals'] || (signature.fetch('minimum_positionals', 0) + signature.fetch('optional_positionals', 0))
         end
 
         def rest_size(rest, count)

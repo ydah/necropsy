@@ -160,4 +160,19 @@ RSpec.describe 'arity-dependent conversion calls' do
       expect(callback(report)).to be_nil
     end
   end
+
+  [
+    ['one = nil, cb = nil', '*args, Callback.new'],
+    ['one = nil, two = nil, cb = nil, *rest', '*args, Callback.new'],
+    ['one, cb = nil, *rest', '*args, Callback.new, *args'],
+    ['one = nil, cb = nil, *rest, tail', '*args, Callback.new, Other.new']
+  ].each do |parameters, args|
+    it "allows intermediate numbers of arguments for an external call to run(#{args}) with #{parameters}" do
+      report = analyze(<<~RUBY, '', extra: 'Consumer#start')
+        def run(#{parameters}) = [1].map(&cb)
+        def start(*args) = run(#{args})
+      RUBY
+      expect(callback(report)&.actionable?).not_to be(true)
+    end
+  end
 end

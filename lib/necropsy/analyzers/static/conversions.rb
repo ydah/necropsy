@@ -135,7 +135,7 @@ module Necropsy
                 pending << [site.caller_id, source, required] if source
                 next unless fact
 
-                (origins ? origins.values : [site]).each do |origin|
+                (origins || [site]).each do |origin|
                   anchor = origin || site
                   (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, fact]
                 end
