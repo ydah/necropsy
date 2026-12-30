@@ -101,7 +101,9 @@ module Necropsy
           'accepts_keywords' => accepts_keywords,
           'no_keywords' => no_keywords,
           'keyword_rest' => !keyword_rest.nil? && !no_keywords
-        }
+        }.tap do |signature|
+          signature['optional_positionals'] = parameters.optionals.size if parameters&.rest && parameters.optionals.any?
+        end
       end
 
       def call_arguments(values, offset: 0, complete: true)

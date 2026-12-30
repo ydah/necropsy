@@ -12,9 +12,10 @@ module Necropsy
           count
         end
 
-        def initialize(graph, callers)
+        def initialize(graph, callers, &targets)
           @graph = graph
           @callers = callers
+          @targets = targets
           @counts = {}
           @limits = {}
         end
@@ -58,7 +59,7 @@ module Necropsy
 
         def collect(root)
           pending = [root]
-          edges = {}
+          edges = { root => [] }
           seeds = []
           width = 0
           pending.each do |id|
@@ -119,16 +120,24 @@ module Necropsy
         end
 
         def forwarded_width(edges)
-          edges.each_key.sum do |id|
-            @graph.call_sites_for_caller(id).filter_map do |site|
-              next unless site.metadata['forwarded_rest']
+          pending = edges.keys
+          seen = Set.new
+          width = 0
+          pending.each do |id|
+            next unless seen.add?(id)
 
-              @graph.method_lookup(site).targets.filter_map do |target|
-                signature = @graph.method_signatures[target.graph_id]
-                signature['maximum_positionals'] || signature['minimum_positionals'] if signature
-              end.max
-            end.max.to_i
+            signature = @graph.method_signatures[id]
+            if signature
+              width += signature['maximum_positionals'] ||
+                       (signature.fetch('minimum_positionals', 0) + signature.fetch('optional_positionals', 0))
+            end
+            @graph.call_sites_for_caller(id).each do |site|
+              next unless site.metadata['forwarded_rest'] || site.metadata['alias_method'] || site.metadata['zsuper']
+
+              @targets.call(site).each { |target| pending << target.graph_id }
+            end
           end
+          width
         end
 
         def rest_size(rest, count)

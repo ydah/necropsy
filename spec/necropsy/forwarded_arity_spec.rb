@@ -139,4 +139,25 @@ RSpec.describe 'arity-dependent conversion calls' do
     expect(callback(report)).to be_nil
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Other#to_proc')
   end
+
+  [
+    [Array.new(16) { |i| "x#{i}" }, 'x0'],
+    [Array.new(16) { |i| "x#{i} = nil" }, 'x15'],
+    [Array.new(16) { |i| "x#{i} = nil" } + ['*rest'], 'x15']
+  ].each do |parameters, callback_name|
+    it "retains the final width with #{parameters.last} after a narrower relay" do
+      chain = Array.new(4) { |i| "def f#{i}(*args) = f#{i + 1}(*args, *args)" }
+      report = analyze(<<~RUBY, 'Consumer.new.f0(Callback.new)')
+        def narrow(unused = nil, *) = [1].map(&unused)
+        def run(#{parameters.join(', ')}) = [1].map(&#{callback_name})
+        #{chain.join("\n")}
+        def f4(*args)
+          narrow(nil, *args)
+          pass(*args)
+        end
+        def pass(*args) = run(*args)
+      RUBY
+      expect(callback(report)).to be_nil
+    end
+  end
 end

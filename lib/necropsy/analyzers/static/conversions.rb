@@ -111,7 +111,7 @@ module Necropsy
           return [] if pending.empty?
 
           callers = conversion_callers(graph, sites)
-          arities = ForwardedArities.new(graph, callers)
+          arities = ForwardedArities.new(graph, callers) { |site| conversion_targets(graph, site) }
           seen = Set.new
           inputs = {}
           pending.each do |request|
