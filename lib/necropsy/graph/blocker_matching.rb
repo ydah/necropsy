@@ -363,6 +363,7 @@ module Necropsy
         metadata['method_table_self'],
         metadata['synthetic_body_definition_id'],
         metadata['method_name_prefixes'] && canonical_key_value(metadata['method_name_prefixes']),
+        metadata['method_name_affixes'] && canonical_key_value(metadata['method_name_affixes']),
         metadata['original_message'] || metadata[:original_message],
         metadata['call_site_id'] || metadata[:call_site_id],
         metadata['producer'] || metadata[:producer],

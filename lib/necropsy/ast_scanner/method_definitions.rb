@@ -169,7 +169,7 @@ module Necropsy
         call_sites.concat(build_call_sites(node, context).compact) unless owner
         kind = receiver_kind == :constant ? :singleton_method : :instance_method
         record_method_lifecycle_event(context, node, :add, owner, kind, nil) if owner
-        record_unresolved_define_method(node, context, block, owner, receiver_kind, method_name)
+        record_unresolved_define_method(node, context, block, owner, receiver_kind, method_name, args.first)
         return handled_call
       end
 
@@ -218,9 +218,9 @@ module Necropsy
       nil
     end
 
-    def record_unresolved_define_method(node, context, block, owner, receiver_kind, name)
+    def record_unresolved_define_method(node, context, block, owner, receiver_kind, name, argument)
       purpose = receiver_kind == :constant ? :dynamic_define_singleton_method : :dynamic_define_method
-      details = unresolved_body_details(block, context, purpose, name, owner)
+      details = unresolved_body_details(block, context, purpose, name, owner, argument)
       details['message'] = name if name
       reason = owner ? 'define_method name is not statically bounded' : 'define_method receiver is not statically bounded'
       record_semantic_blocker(
@@ -242,7 +242,7 @@ module Necropsy
       unless owner && method_name && receiver_kind == :constant
         record_object_singleton_callback(node, context, owner, receiver_kind)
         body_owner = owner if receiver_kind == :constant
-        details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner)
+        details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner, arguments(node).first)
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
@@ -269,11 +269,24 @@ module Necropsy
       handled_call
     end
 
-    def unresolved_body_details(node, context, purpose, name, owner = nil)
+    def method_name_affixes(argument)
+      return unless argument.is_a?(Prism::InterpolatedSymbolNode) || argument.is_a?(Prism::InterpolatedStringNode)
+
+      parts = argument.parts
+      affixes = [parts.first, parts.last].map do |part|
+        part.is_a?(Prism::StringNode) && part.unescaped.ascii_only? ? part.unescaped : ''
+      end
+      affixes unless affixes.all?(&:empty?)
+    end
+
+    def unresolved_body_details(node, context, purpose, name, owner = nil, argument = nil)
       return {} unless node.is_a?(Prism::DefNode) || node.is_a?(Prism::BlockNode)
 
       details = {}
       details['message'] = name if name
+      if !name && (affixes = method_name_affixes(argument))
+        details['method_name_affixes'] = affixes
+      end
       body_context = context.dup
       body_context.owner = owner
       body_context.dynamic_method_details = details unless name

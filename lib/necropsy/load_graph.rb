@@ -106,13 +106,24 @@ module Necropsy
       nil
     end
 
+    def source_directory_definition?(blocker)
+      return false unless %i[dynamic_definition dynamic_singleton_definition].include?(blocker.kind)
+      return blocker.message == '__dir__' if blocker.message
+
+      affixes = blocker.metadata['method_name_affixes']
+      return true unless affixes.is_a?(Array) && affixes.size == 2 && affixes.all? { |part| part.is_a?(String) && part.ascii_only? }
+
+      operation = blocker.metadata['semantic_operation']
+      return true if graph.nodes_by_name.key?(operation)
+      return true if operation != 'define_singleton_method' && graph.nodes_by_name.key?('define_method')
+
+      '__dir__'.start_with?(affixes.first) && '__dir__'.end_with?(affixes.last)
+    end
+
     def source_directory_override?(site)
       return true if graph.nodes_by_name.key?('__dir__')
 
-      @directory_definitions ||= graph.blockers.select do |blocker|
-        %i[dynamic_definition dynamic_singleton_definition].include?(blocker.kind) &&
-          (blocker.message.nil? || blocker.message == '__dir__')
-      end
+      @directory_definitions ||= graph.blockers.select { |blocker| source_directory_definition?(blocker) }
       caller = graph.nodes.exact(site.caller_id)
       @directory_definitions.any? do |blocker|
         next true if blocker.message || blocker.kind == :dynamic_singleton_definition || blocker.scope_kind == :global

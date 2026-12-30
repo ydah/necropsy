@@ -168,4 +168,54 @@ RSpec.describe Necropsy::LoadGraph do
       expect { JSON.parse(report.to_json(include_graph: true)) }.not_to raise_error
     end
   end
+
+  [
+    [%(define_method(:"\#{name}=") { |value| value }), 1],
+    [%(send(:define_method, "get_\#{name}") { 1 }), 1],
+    [%(receiver.define_singleton_method(:"\#{name}_dir__") { 1 }), 0],
+    [%(define_method(:"__\#{name}__") { 1 }), 0],
+    ['define_method(name) { 1 }', 0]
+  ].each do |definition, resolved|
+    it "checks whether #{definition} could override __dir__" do
+      files = {
+        'lib/loader.rb' => %(require "\#{__dir__}/target"),
+        'lib/target.rb' => "TARGET = true\n",
+        'lib/macros.rb' => "module Macros; def install(name); #{definition}; end; end"
+      }
+      with_project(files: files, config: { cache: { enabled: false } }) do |root|
+        project = project_for(root)
+        graph = Necropsy::CallGraph.new(project.scan_result)
+        described_class.new(graph: graph, project: project).apply
+
+        expect(graph.observation.fetch('load_graph')).to include('resolved_count' => resolved, 'dynamic_count' => 1 - resolved)
+      end
+    end
+  end
+
+  it 'does not assume a redefined macro passes the generated name through unchanged' do
+    files = {
+      'lib/loader.rb' => <<~'RUBY',
+        module Macros
+          def install(name)
+            define_method(:"#{name}=") { ENV.fetch('DIR') }
+          end
+        end
+        class Loader
+          extend Macros
+          def self.define_method(name, &block) = super(name.to_s.delete_suffix('='), &block)
+          install(:__dir__)
+          def boot
+            require "#{__dir__}/target"
+          end
+        end
+      RUBY
+      'lib/target.rb' => "TARGET = true\n"
+    }
+    with_project(files: files, config: { cache: { enabled: false } }) do |root|
+      project = project_for(root)
+      graph = Necropsy::CallGraph.new(project.scan_result)
+      described_class.new(graph: graph, project: project).apply
+      expect(graph.observation.fetch('load_graph')).to include('resolved_count' => 0, 'dynamic_count' => 1)
+    end
+  end
 end
