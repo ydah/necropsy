@@ -329,6 +329,7 @@ module Necropsy
       @collection_flow.link_reads
     ensure
       @collection_flow = nil
+      @parameter_bindings = nil
     end
 
     def index_constants(node, nesting, writes, file, conditional: false, owner: nesting.first)

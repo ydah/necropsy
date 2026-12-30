@@ -150,6 +150,43 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     end
   end
 
+  it 'keeps binding metadata independent across uses of an optional parameter' do
+    source = <<~RUBY
+      class Callback; end
+      class Consumer
+        def self.run(leading, callback = Callback.new, *rest, last, options: [Callback.new])
+          copy = callback
+          callback = leading
+          converter = ARGV.empty? ? copy : nil
+          [1].map(&converter)
+          [1].map(&copy)
+          relay(copy, last, options: options)
+          relay(copy, last, options: options)
+        end
+      end
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      scan = scan_project(root)
+      definition = scan.nodes.find { |node| node.symbol_id == 'Consumer.run' }
+      conversions = scan.method_signatures.fetch(definition.graph_id).fetch('block_conversions')
+      expect(conversions).to contain_exactly(
+        a_hash_including('position' => 1, 'trailing' => 1, 'possible' => true),
+        match('position' => 1, 'trailing' => 1, 'default' => a_hash_including('values' => ['Callback']))
+      )
+
+      relays = scan.call_sites.select { |site| site.message == 'relay' }
+      first, second = relays.map { |site| site.metadata.fetch('forwarded_parameters') }
+      expect(first).to eq(second)
+      expect(first).to match(
+        '0' => a_hash_including('position' => 1, 'trailing' => 1, 'default' => a_hash_including('values' => ['Callback'])),
+        '1' => { 'position' => -1 },
+        'options' => a_hash_including('position' => 'options', 'default' => a_hash_including('kind' => 'container'))
+      )
+      first.fetch('options').fetch('default').fetch('summary').clear
+      expect(second.fetch('options').fetch('default').fetch('summary')).not_to be_empty
+    end
+  end
+
   it 'keeps keyword conversion in a test on the test path' do
     with_project(files: {
                    'lib/consumer.rb' => <<~RUBY,

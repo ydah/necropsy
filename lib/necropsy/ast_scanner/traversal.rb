@@ -198,17 +198,23 @@ module Necropsy
       parameters = context.method_parameters
       return unless parameters && (name = parameter_name(operand, context, fact))
 
+      indices = (@parameter_bindings ||= {}.compare_by_identity)
+      (indices[parameters] ||= index_parameter_bindings(parameters))[name]
+    end
+
+    def index_parameter_bindings(parameters)
+      bindings = {}
       parameters.requireds.each_with_index do |parameter, index|
-        return [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
+        bindings[parameter.name] ||= [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode)
       end
       parameters.optionals.each_with_index do |parameter, index|
-        return [parameter, parameters.requireds.size + index] if parameter.name == name
+        bindings[parameter.name] ||= [parameter, parameters.requireds.size + index]
       end
       parameters.posts.each_with_index do |parameter, index|
-        return [parameter, index - parameters.posts.size] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
+        bindings[parameter.name] ||= [parameter, index - parameters.posts.size] if parameter.is_a?(Prism::RequiredParameterNode)
       end
-      parameters.keywords.each { |parameter| return [parameter, name.to_s] if parameter.name == name }
-      nil
+      parameters.keywords.each { |parameter| bindings[parameter.name] ||= [parameter, parameter.name.to_s] }
+      bindings
     end
 
     def native_container?(owner, type)
