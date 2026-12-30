@@ -115,9 +115,10 @@ module Necropsy
         return
       end
 
-      metadata['forwarded_rest'] = {
-        'index' => index, 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
+      rest = metadata['forwarded_rest'] ||= {
+        'indices' => [], 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
       }
+      rest.fetch('indices') << index
     end
 
     def forwarded_rest?(rest, operand, context)

@@ -545,4 +545,37 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
       Consumer.start(nil)
     RUBY
   end
+
+  [
+    ['*others, value', 'head, *args', 'head, *args', 'Callback.new'],
+    ['*others, value', '*args, tail', 'tail, *args', 'Callback.new'],
+    ['*others, value, last', 'head, *args', 'head, *args', 'Callback.new, Other.new'],
+    ['value, *others', 'head, *args', '*args, head', 'Callback.new'],
+    ['value, *others', '*args, tail', '*args, tail', 'Callback.new'],
+    ['value = Callback.new, last', 'head, *args', 'head, *args', 'Other.new'],
+    ['value, last', '*args', '*args, *args', 'Callback.new'],
+    ['head, value, *others, last', '*args', '*args, *args', 'Other.new, Callback.new'],
+    ['*others, value, last', '*args', '*args, *args', 'Callback.new']
+  ].each do |parameters, relay, passthrough, arguments|
+    it "uses the actual length of #{passthrough} when binding #{parameters} via #{relay}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def self.run(#{parameters}) = [1].map(&value)
+          def self.start(#{relay}) = run(#{passthrough})
+        end
+        Consumer.start(#{arguments})
+      RUBY
+    end
+  end
+
+  it 'keeps argument positions local to each arity of the wrapper' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(*args, value) = [1].map(&value)
+        def self.start(first, *args) = run(first, *args)
+      end
+      Consumer.start(Callback.new)
+      Consumer.start(Other.new, Callback.new)
+    RUBY
+  end
 end
