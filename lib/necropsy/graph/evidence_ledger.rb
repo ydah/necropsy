@@ -7,11 +7,11 @@ module Necropsy
     class EvidenceLedger
       include EvidenceStore
 
+      public :normalize_projection, :projected_evidence_records, :projected_evidence_ids
+
       alias stored_evidence_records evidence_records
       alias stored_evidence_record evidence_record
       alias stored_evidence_collisions evidence_collisions
-      alias stored_projected_evidence_records projected_evidence_records
-      alias stored_projected_evidence_ids projected_evidence_ids
 
       def initialize(graph)
         @graph = graph
@@ -35,40 +35,16 @@ module Necropsy
         copy
       end
 
-      def evidence_records
-        stored_evidence_records
-      end
-
-      def evidence_record(evidence_id)
-        stored_evidence_record(evidence_id)
-      end
-
-      def evidence_collisions
-        stored_evidence_collisions
-      end
-
-      def normalize_projection(projection)
-        EvidenceStore.normalize_projection(projection)
-      end
-
-      def projected_evidence_records(evidence_ids, projection:, scope: nil)
-        stored_projected_evidence_records(evidence_ids, projection: projection, scope: scope)
-      end
-
-      def projected_evidence_ids(evidence_ids, projection:, scope: nil)
-        stored_projected_evidence_ids(evidence_ids, projection: projection, scope: scope)
-      end
-
       def register(evidence, domain: :runtime, canonical_payload: nil)
-        send(:register_evidence, evidence, domain: domain, canonical_payload: canonical_payload)
+        register_evidence(evidence, domain: domain, canonical_payload: canonical_payload)
       end
 
       def with_identity(evidence)
-        send(:evidence_with_identity, evidence)
+        evidence_with_identity(evidence)
       end
 
       def payload_registered?(evidence, canonical_payload: nil)
-        send(:evidence_payload_registered?, evidence, canonical_payload: canonical_payload)
+        evidence_payload_registered?(evidence, canonical_payload: canonical_payload)
       end
 
       private

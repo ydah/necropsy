@@ -56,4 +56,18 @@ RSpec.describe Necropsy::Reachability::Engine do
     expect(result.external_alive).to eq([external_root.id])
     expect(result.test_alive).to contain_exactly(test_bridge.id, production_target.id)
   end
+
+  it 'can reach a target through a later edge if a filter rejected the earlier one' do
+    a, b, c = %w[A#run B#run C#run].map { |id| node(id) }
+    graph = graph_with(nodes: [a, b, c])
+    graph.add_entry_point(a.id, :main_script)
+    graph.add_edge(a.id, c.id, evidence(details: 'reject'))
+    graph.add_edge(a.id, b.id, evidence)
+    graph.add_edge(b.id, a.id, evidence)
+    graph.add_edge(b.id, c.id, evidence)
+    graph.add_edge(c.id, c.id, evidence)
+
+    paths = described_class.new(graph).production_paths { |records| records.none? { |record| record.details == 'reject' } }
+    expect(paths).to eq(a.id => nil, b.id => a.id, c.id => b.id)
+  end
 end

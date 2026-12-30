@@ -137,11 +137,11 @@ module Necropsy
     end
 
     def projected_evidence_records(evidence_ids, projection:, scope: nil)
-      projection = normalize_projection(projection)
+      projection = normalize_projection(projection) unless projection == :conservative
       records = []
       evidence_ids.each do |id|
         record = evidence_record(id)
-        records << record if record && evidence_in_projection?(record, projection, scope)
+        records << record if record && (projection == :conservative || evidence_in_projection?(record, projection, scope))
       end
       records.sort_by!(&:evidence_id) if records.length > 1
       records
@@ -168,8 +168,6 @@ module Necropsy
     end
 
     def evidence_in_projection?(evidence, projection, requested_scope)
-      return true if projection == :conservative
-
       grade = evidence.grade&.to_sym
       case projection
       when :exact

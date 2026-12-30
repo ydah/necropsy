@@ -276,10 +276,12 @@ module Necropsy
       }
     end
 
-    def edges_from(node_id, projection: :conservative, scope: nil, domain: nil)
+    def edges_from(node_id, projection: :conservative, scope: nil, domain: nil, excluding: nil)
       projection = normalize_projection(projection)
       projected = {}
       evidence_ids_by_callee(node_id)&.each do |callee_id, evidence_ids|
+        next if excluding&.include?(callee_id)
+
         records = projected_evidence_records(evidence_ids, projection: projection, scope: scope)
         records.reject! { |record| test_mixin_edge?(record) } if @test_dispatch && domain && domain != :test
         projected[callee_id] = records unless records.empty?

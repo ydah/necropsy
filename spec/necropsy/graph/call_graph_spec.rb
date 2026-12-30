@@ -923,6 +923,19 @@ RSpec.describe Necropsy::CallGraph do
     expect(graph.blockers.map(&:kind)).to eq([:blocker_invalid])
     expect(graph.matching_blockers(private_target).map(&:kind)).to eq([:blocker_invalid])
   end
+
+  it 'skips targets already visited without losing a nil-valued root or changing later reads' do
+    a, b, c = %w[A#run B#run C#run].map { |id| node(id) }
+    graph = graph_with(nodes: [a, b, c])
+    graph.add_edge(a.id, a.id, evidence)
+    graph.add_edge(a.id, b.id, evidence)
+    graph.add_edge(a.id, c.id, evidence)
+    paths = { a.id => nil, b.id => a.id }.freeze
+
+    expect(graph.edges_from(a.id, excluding: paths).keys).to eq([c.id])
+    expect(graph.edges_from(a.id).keys).to eq([a.id, b.id, c.id])
+    expect { graph.edges_from(a.id, projection: :invalid, excluding: paths) }.to raise_error(ArgumentError)
+  end
 end
 
 def edge_evidence(caller_id, callee_id, evidence)

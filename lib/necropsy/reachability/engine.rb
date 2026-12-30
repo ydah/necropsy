@@ -92,8 +92,7 @@ module Necropsy
         while head < queue.length
           node_id = queue.fetch(head)
           head += 1
-          graph.edges_from(node_id, projection: projection, scope: scope, domain: domain).each do |callee_id, evidences|
-            next if visited.key?(callee_id)
+          graph.edges_from(node_id, projection: projection, scope: scope, domain: domain, excluding: visited).each do |callee_id, evidences|
             next unless traversable_in_domain?(callee_id, domain)
             next if block_given? && !yield(evidences)
 
