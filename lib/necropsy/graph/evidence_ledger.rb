@@ -26,10 +26,9 @@ module Necropsy
         return memo.fetch(self) if memo.key?(self)
 
         copy = dup
+        copy.send(:initialize_evidence_encoder)
         memo[self] = copy
-        instance_variables.each do |name|
-          next if name == :@graph
-
+        (instance_variables - %i[@graph @idle_evidence_encoders]).each do |name|
           copy.instance_variable_set(name, yield(instance_variable_get(name), memo))
         end
         copy

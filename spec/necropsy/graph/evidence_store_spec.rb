@@ -43,6 +43,27 @@ RSpec.describe Necropsy::EvidenceStore do
     expect(graph.edges_from(caller.graph_id, projection: :exact).fetch(target.graph_id)).to eq([exact])
   end
 
+  it 'detects a payload cycle after converting an object that registers evidence' do
+    graph, caller, target = edge_graph
+    outer = graded_evidence(id: 'evidence:v1:outer', grade: :exact, producer: :fixture)
+    inner = graded_evidence(id: 'evidence:v1:inner', grade: :exact, producer: :fixture)
+    callback = Object.new
+    callback.define_singleton_method(:to_h) do
+      graph.add_edge(caller.graph_id, target.graph_id, inner)
+      outer.metadata
+    end
+    outer.metadata['callback'] = callback
+
+    expect do
+      graph.add_edge(caller.graph_id, target.graph_id, outer)
+    end.to raise_error(Necropsy::BoundedCanonicalizer::CycleError, /cycle at Hash/)
+    expect(graph.evidence_records).to eq([inner])
+
+    recovered = outer.with(metadata: {})
+    graph.add_edge(caller.graph_id, target.graph_id, recovered)
+    expect(graph.evidence_records).to eq([inner, recovered])
+  end
+
   it 'exports edges and their relations in one pass with separate evidence ID lists' do
     graph, caller, target = edge_graph
     %w[z a].each do |id|

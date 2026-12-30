@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'digest'
+require_relative '../bounded_canonicalizer'
 
 module Necropsy
   module EvidenceStore
@@ -40,6 +41,12 @@ module Necropsy
       @evidence_domains = Hash.new { |hash, key| hash[key] = Set.new }
       @quarantined_evidence_ids = Set.new
       @evidence_collision_payloads = Hash.new { |hash, key| hash[key] = Set.new }
+      initialize_evidence_encoder
+    end
+
+    def initialize_evidence_encoder
+      @idle_evidence_encoders = Queue.new
+      @idle_evidence_encoders << BoundedCanonicalizer.new
     end
 
     def register_evidence(evidence, domain: :runtime, canonical_payload: nil)
@@ -77,7 +84,15 @@ module Necropsy
     end
 
     def canonical_evidence_payload(evidence)
-      BoundedCanonicalizer.dump(evidence.to_h.except('evidence_id'))
+      payload = evidence.to_h.except('evidence_id')
+      # Conversion hooks can register more evidence before this dump finishes.
+      encoder = @idle_evidence_encoders.pop(timeout: 0)
+      return BoundedCanonicalizer.dump(payload) unless encoder
+
+      output = encoder.dump(payload)
+    ensure
+      # An interrupted dump can still hold references to its input containers.
+      @idle_evidence_encoders << (output ? encoder : BoundedCanonicalizer.new) if encoder
     end
 
     def quarantine_evidence(evidence_id)

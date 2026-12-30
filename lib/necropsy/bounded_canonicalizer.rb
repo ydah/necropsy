@@ -299,11 +299,11 @@ module Necropsy
       def reset_state
         super
         @copied_bytes = 0
-        @hash_byte_starts = []
+        @hash_payload_starts = []
       end
 
       def start_hash(stack, value, depth, output)
-        @hash_byte_starts << (@written_bytes - @copied_bytes)
+        @hash_payload_starts << (@written_bytes - @copied_bytes)
         super
       end
 
@@ -312,8 +312,7 @@ module Necropsy
       end
 
       def finish_hash(value, pairs, _output)
-        # Subtract nested pair copies to count only the bytes encoded in this hash's pairs.
-        pair_bytes = @written_bytes - @copied_bytes - @hash_byte_starts.pop
+        pair_bytes = @written_bytes - @copied_bytes - @hash_payload_starts.pop
         @copied_bytes += pair_bytes
         @written_bytes += HASH_WRAPPER_BYTES + pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
         raise_byte_limit! if @written_bytes > @max_total_bytes
