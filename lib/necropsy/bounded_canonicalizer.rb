@@ -53,6 +53,10 @@ module Necropsy
     private
 
     def reset_state
+      if @active_containers && !@key_prefixes
+        @key_prefixes = {}.compare_by_identity
+        @prefix_budget = 64
+      end
       @active_containers = {}.compare_by_identity
       @items = 0
       @written_bytes = 0
@@ -129,15 +133,36 @@ module Necropsy
 
       pairs = []
       each_pair.call do |key, item|
-        pair = new_output
-        append(pair, '[')
-        process_value(nil, key, depth + 1, pair)
-        append(pair, ',')
+        if (prefix = @key_prefixes&.[](key)) && depth < @max_depth && @items < @max_items
+          @items += 1
+          @written_bytes += prefix.bytesize
+          raise_byte_limit! if @written_bytes > @max_total_bytes
+
+          pair = prefix.dup
+        else
+          pair = new_output
+          append(pair, '[')
+          process_value(nil, key, depth + 1, pair)
+          append(pair, ',')
+          remember_prefix(key, pair) if @prefix_budget
+        end
         process_value(nil, item, depth + 1, pair)
         append(pair, ']')
         pairs << pair
       end
       finish_hash(value, pairs, output)
+    end
+
+    def remember_prefix(key, pair)
+      @prefix_budget -= 1
+      @prefix_budget = nil if @prefix_budget.zero?
+      return unless pair && pair.bytesize <= 256
+
+      case key
+      when String
+        # Only an interned plain string can match the identity of this copy.
+        @key_prefixes[key] = pair.dup if (-String.new(key)).equal?(key)
+      end
     end
 
     def process_hash_next(stack, value, iterator, pairs, depth, output)

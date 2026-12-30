@@ -113,6 +113,41 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
     end.to raise_error(described_class::LimitError, /maximum size/)
   end
 
+  it 'checks item and depth limits after reusing keys' do
+    warmup = { 'id' => nil }
+    payload = { 'id' => { 'id' => true }, 'kind' => nil }
+    [{ max_items: 6 }, { max_depth: 1 }].each do |limits|
+      encoder = described_class.new(**limits)
+      3.times { expect(encoder.dump(warmup)).to eq(described_class.dump(warmup)) }
+      expect { encoder.dump(payload) }.to raise_error(described_class::LimitError)
+      expect(encoder.dump(warmup)).to eq(described_class.dump(warmup))
+    end
+  end
+
+  it 'charges the full key prefix again on a warm encoder' do
+    payload = { 'id' => true }
+    pair = '[["string",["UTF-8","6964"]],["boolean",true]]'
+    limit = described_class.dump(payload).bytesize + pair.bytesize - 1
+    encoder = described_class.new(max_total_bytes: limit)
+    3.times { encoder.dump({ 'id' => nil }) }
+    expect { encoder.dump(payload) }.to raise_error(described_class::LimitError, /maximum size/)
+  end
+
+  it 'rechecks mutable keys and user-defined conversions on reused encoders' do
+    mutable = String.new('id')
+    special = String.new('id')
+    bytes = %w[61 62 63]
+    special.define_singleton_method(:unpack1) { |_format| bytes.shift }
+    special.freeze
+    payload = {}.compare_by_identity
+    payload[mutable] = payload[special] = true
+    encoder = described_class.new
+    %w[61 62 63].each do |hex|
+      mutable << 'x'
+      expect(encoder.dump(payload)).to include(mutable.unpack1('H*'), %(["UTF-8","#{hex}"]))
+    end
+  end
+
   describe '.validate!' do
     it 'counts strings, symbols and binary values at their exact encoded boundary' do
       values = ['plain', :plain, :名前, 'あ', "\xFE".b, "\xFE".dup.force_encoding(Encoding::UTF_8), -12, 2**96, false, true]
