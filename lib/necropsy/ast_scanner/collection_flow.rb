@@ -8,6 +8,7 @@ module Necropsy
         grep grep_v map reject select take take_while to_enum uniq with_index
       ].to_set.freeze
       ITERATION_LIMITS = %w[cycle drop each_cons each_slice first max max_by min min_by take].to_set.freeze
+      SUPER_RESULTS = %w[super_node forwarding_super_node].freeze
       TABLE_CHANGES = %w[extend singleton_class define_singleton_method instance_eval instance_exec].freeze
 
       def initialize(custom_nil_splat:)
@@ -48,7 +49,7 @@ module Necropsy
       def record_join(result, inputs)
         return unless inputs.any? do |value|
           value.conversion_source? || value.exact_instance_types? || value.exact_class_object? || value.kind == :container ||
-          %w[super_node forwarding_super_node].include?(value.origin) || @joins&.key?(value)
+          SUPER_RESULTS.include?(value.origin) || @joins&.key?(value)
         end
 
         @joins ||= {}.compare_by_identity
@@ -127,7 +128,9 @@ module Necropsy
           next unless producers
 
           mode = choices || fact.equal?(fallback) || producers.is_a?(Array) ? 'possible' : 'direct'
-          Array(producers).each { |site| site.metadata['returned_value'] = mode if site.caller_id == caller_id }
+          Array(producers).each do |site|
+            site.metadata['returned_value'] = mode if site.caller_id == caller_id && site.receiver_kind != :super
+          end
         end
       end
 
@@ -281,12 +284,7 @@ module Necropsy
         end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && !node.attribute_write? && (key = source_key(node, context.flow_result&.fact_for(node)))
-          @results ||= {}.compare_by_identity
-          previous = @results[key]
-          @results[key] = previous ? Array(previous) << site : site
-          if key.is_a?(ValueFact) && key.origin == 'invocation_result'
-            @joins.fetch(key).each { |input| @results[input] ||= site if input.origin == 'call_result' }
-          end
+          record_producer(key, site)
         end
         if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
            !RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
@@ -309,6 +307,15 @@ module Necropsy
             (@possible_reads ||= []) << key
           end
         end
+      end
+
+      def record_producer(key, site)
+        @results ||= {}.compare_by_identity
+        previous = @results[key]
+        @results[key] = previous ? Array(previous) << site : site
+        return unless key.is_a?(ValueFact) && key.origin == 'invocation_result'
+
+        @joins.fetch(key).each { |input| @results[input] ||= site if input.origin == 'call_result' }
       end
 
       def conditional_flow(flow, repeating: false)
@@ -596,7 +603,7 @@ module Necropsy
       end
 
       def source_key(node, fact)
-        return fact if fact&.origin == 'call_result' || @joins&.key?(fact)
+        return fact if fact&.origin == 'call_result' || SUPER_RESULTS.include?(fact&.origin) || @joins&.key?(fact)
 
         node if !fact && node.is_a?(Prism::CallNode)
       end

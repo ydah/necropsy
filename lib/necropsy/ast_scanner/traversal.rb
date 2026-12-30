@@ -495,7 +495,7 @@ module Necropsy
         if result.origin == 'unbound_local' && result.summary['parameter_owner'] == owner
           @collection_flow.record_parameter_return(result, slot, method_signatures.fetch(owner), possible: early_return)
         end
-      elsif %w[new allocate].include?(method_context.current_method_name) && %w[super_node forwarding_super_node].include?(result.origin)
+      elsif %w[new allocate].include?(method_context.current_method_name) && CollectionFlow::SUPER_RESULTS.include?(result.origin)
         signature['returns_super'] = true
       elsif result.readable_container?
         record_returned_arguments(signature, method_context, result)
@@ -889,7 +889,7 @@ module Necropsy
         if !zsuper && RubyProtocols::ENUMERATOR_FACTORIES.include?(method_name)
           metadata['forwarded_enumerator_methods'] = enumerator_methods(arguments(node).first, context)
         end
-        add_scanned_call_site(
+        site = add_scanned_call_site(
           source_node: node,
           context: context,
           role: :super,
@@ -899,6 +899,7 @@ module Necropsy
           dynamic: false,
           metadata: metadata
         )
+        @collection_flow.record_producer(fact, site) if fact
       elsif context.dynamic_method_details
         context.dynamic_method_details['forwards_super'] = true
       end

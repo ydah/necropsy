@@ -88,7 +88,7 @@ module Necropsy
     BOUND_METHOD_INVOCATIONS = %i[call [] ===].freeze
     REFLECTIVE_METHOD_CHANGES = (SINGLE_METHOD_CHANGES + MULTIPLE_METHOD_CHANGES + OPAQUE_METHOD_CHANGES + DYNAMIC_SENDS).freeze
     CONTAINER_METHOD_CALLS = (REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_INVOCATIONS).freeze
-    NESTED_CHANGES = /const_|remove_const|\b(?:#{(REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_LOOKUPS).join('|')})\b/
+    NESTED_CHANGES = /const_|remove_const|\b(?:lambda|#{(REFLECTIVE_METHOD_CHANGES + BOUND_METHOD_LOOKUPS).join('|')})\b/
     CONTAINER_METHOD_SELECTORS = (FlowInterpreter::ARRAY_METHODS + FlowInterpreter::CONTAINER_METHODS).freeze
     NESTED_CONTAINER_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{Regexp.union(CONTAINER_METHOD_SELECTORS.map(&:to_s))})(?!\w)/
     private_constant :INHERITED_ARRAY_ITERATORS, :SINGLE_METHOD_CHANGES, :MULTIPLE_METHOD_CHANGES, :OPAQUE_METHOD_CHANGES,
@@ -333,6 +333,7 @@ module Necropsy
         native_array_iterators: @native_array_methods,
         core_container_overrides: @core_container_overrides,
         native_raise: !@raise_overridden,
+        native_lambda: !@lambda_overridden,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
       ).analyze(node, parameters: parameters, captures: captures, parameter_owner: parameter_owner, &)
@@ -441,6 +442,7 @@ module Necropsy
 
     def index_dispatch_override(name)
       @raise_overridden = true if name == :raise
+      @lambda_overridden = true if name == :lambda
       @overridden_sends << name if DYNAMIC_SENDS.include?(name)
     end
 

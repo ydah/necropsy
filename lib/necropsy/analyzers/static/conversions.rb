@@ -757,6 +757,14 @@ module Necropsy
         end
 
         def returned_constructor(graph, call, binding, elements)
+          if call.receiver_kind == :super && binding&.first == call.caller_id && binding[1] == :constant
+            owner = binding[2]
+            calls = []
+            allocations = []
+            native = constructor_returns(graph, call.with(receiver_name: owner), calls, allocations)
+            return [calls, constructed_types(native ? [owner] : [], allocations)]
+          end
+
           ids = call.metadata.dig('argument_result_ids', 'receiver:class')
           if ids
             classes = Array(ids).map do |id|

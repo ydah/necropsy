@@ -38,7 +38,7 @@ module Necropsy
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
                    constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true,
-                   core_container_overrides: {})
+                   native_lambda: true, core_container_overrides: {})
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
@@ -46,6 +46,7 @@ module Necropsy
       @native_array_methods = native_array_iterators
       @core_container_overrides = core_container_overrides
       @native_raise = native_raise
+      @native_lambda = native_lambda
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
       @allow_constant_writes = allow_constant_writes
@@ -471,6 +472,10 @@ module Necropsy
     end
 
     def evaluate_call(node)
+      if @native_lambda && node.name == :lambda && !node.receiver && !node.arguments && node.block.is_a?(Prism::BlockNode)
+        return evaluate_callable(node.block, lambda_scope: true)
+      end
+
       lambda = invoked_lambda(node)
       receiver_fact = evaluate(node.receiver) if node.receiver && !lambda
       return receiver_fact if transfer?(receiver_fact)

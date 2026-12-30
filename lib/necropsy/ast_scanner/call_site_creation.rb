@@ -20,7 +20,7 @@ module Necropsy
     end
 
     def add_scanned_call_site(**attributes)
-      call_site_emitter.append(scanned_call_site(**attributes))
+      call_site_emitter.emit(**attributes, append: true)
     end
 
     def derived_call_site(site, derivation:, caller_id: site.caller_id, message: site.message, metadata: {})
