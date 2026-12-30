@@ -23,7 +23,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       RUBY
 
       expect(findings(report)).to include('Other.inherited' => :unreachable, 'Other.other_helper' => :unreachable)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -68,7 +68,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(findings(report)).to eq(
       'Base.inherited' => :unreachable, 'RuboCop::Cop::Base#inherited' => :unreachable, 'RuboCop::Cop::Base.unused' => :unreachable
     )
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'dispatches both hooks for each static mixin argument, without activating unrelated hooks' do
@@ -103,7 +103,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     hooks = %w[First.included First.append_features First.extended First.extend_object Second.included Second.prepend_features Second.prepended]
     expect(report.reachability.runtime_alive).to include(*hooks.map { |name| report.graph.nodes.fetch(name).graph_id })
     expect(findings(report)).to eq('First.prepended' => :unreachable, 'Second.extended' => :unreachable, 'Other.included' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps callbacks triggered only by tests out of runtime paths' do
@@ -113,7 +113,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       'lib/support.rb' => 'module Support; def self.included(host); end; end'
     )
     expect(findings(report)).to eq('Parent.inherited' => :test_only_reachable, 'Support.included' => :test_only_reachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps test-only mixins in test dispatch across cache reads' do
@@ -146,7 +146,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
         expect(targets).to eq(false => ['Host#run'], true => ['Fake#run'])
         expect(report.reachability.runtime_alive).to include(graph.nodes.fetch('Host#run').graph_id, graph.nodes.fetch('Host#real').graph_id)
         expect(findings(report)).to include('Fake#run' => :test_only_reachable, 'Fake#hook' => :test_only_reachable)
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end
@@ -183,7 +183,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
         )
         path = Necropsy::Diagnostics.new(report).why('Fake#hello')['path']
         expect(path&.last&.dig('edge', 'evidences')).to include(include('metadata' => include('test' => true)))
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end
@@ -260,7 +260,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       'spec/app_spec.rb' => 'Host.include Features; Host.extend Features; App.run'
     )
     expect(findings(report)).to include('Utility#value' => :test_only_reachable, 'Features#build' => :test_only_reachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps a test override and its super call on the test path' do
@@ -307,7 +307,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       }
       report = analyze(files, { analyzers: { static: [analyzer] } })
       expect(findings(report)).to include('Fake#help' => :test_only_reachable)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -327,12 +327,12 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     }
     report = analyze(files, { analyzers: { static: ['rta'] } })
     expect(findings(report)).to include('Fake#help' => :test_only_reachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
 
     files['lib/alternatives.rb'] = 4.times.map { |i| "class Option#{i}; def hello = #{i}; end" }.join("\n")
     report = analyze(files)
     expect(findings(report)).to include('Fake#help' => :test_only_reachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'does not add unresolved test sites when static analyzers are disabled' do
@@ -342,7 +342,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     }
     report = analyze(files, { analyzers: { static: [] } })
     expect(report.graph.call_sites.map { |site| site.metadata['derived_via'] }).not_to include('test_mixin')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'does not duplicate unrelated production calls with the same selector' do
@@ -381,7 +381,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       SOURCE
     )
     expect(findings(report)).to eq('Unused#included' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'omits sites when the named receivers have no matching singleton hooks' do
@@ -427,7 +427,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(host.singleton_includes).to eq(['Second'])
     expect(report.graph.class_info('Installer').dynamic).to be(false)
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'does not manufacture inherited calls from a local replacement for Class.new' do
@@ -458,7 +458,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     calls = graph.call_sites.select { |site| site.message == 'inherited' }
     expect(calls.map(&:caller_id)).to include(graph.nodes.fetch('Parent.factory').graph_id)
     expect(findings(report)).to eq('Unrelated.inherited' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps self in a factory separate from unrelated inheritance hooks' do
@@ -486,7 +486,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       Host.new.install
     RUBY
     expect(findings(report)).to eq('Host.extend' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   %w[include prepend extend].each do |macro|
@@ -515,7 +515,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       expect(report.graph.class_info('Host').public_send(key)).to eq(['Feature'])
       expect(report.graph.class_info('Inactive').public_send(key)).to be_empty
       expect(findings(report)).to eq('Ignored#run' => :unreachable, "Inactive.#{macro}" => :unreachable)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -536,7 +536,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     expect(report.graph.class_info('Worker').prepends).to be_empty
     expect(report.graph.blockers).to include(have_attributes(kind: :dynamic_ancestry, scope_value: contain_exactly('Worker', 'Layer')))
     expect(findings(report)['Worker#compute']).not_to eq(:unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps conditional forwarding super out of the static lookup order' do
@@ -577,7 +577,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
     RUBY
     expect(report.graph.class_info('Child')).to have_attributes(superclass: 'NS::Parent', includes: ['NS::Feature'])
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'dispatches inherited for Class.new and parenthesized superclasses at the caller' do
@@ -602,7 +602,7 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       ['Factory.build', 8], ['file:bin/run.rb', 12], ['file:bin/run.rb', 13]
     )
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'does not treat a namespaced Class constant as Ruby Class' do
@@ -646,6 +646,6 @@ RSpec.describe 'Ruby inheritance and mixin callbacks' do
       %w[file:bin/run.rb extended], %w[file:bin/run.rb included]
     )
     expect(findings(report)).to eq('Host.unused' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 end

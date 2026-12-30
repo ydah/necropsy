@@ -36,7 +36,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
       report = analyze('bin/run.rb' => source)
       expect(findings(report).keys).not_to include('Recorder#singleton_method_added', 'Recorder#register')
       expect(findings(report)).to include('Other#singleton_method_added' => :unreachable)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -65,7 +65,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
       Child.new.install
     RUBY
     expect(findings(report)).to include('Child#singleton_method_added' => :blocked, 'Child#register' => :blocked)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'dispatches the class hook for a local alias even when the method name is unknown' do
@@ -104,7 +104,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(callbacks(report).map { |site| [site.receiver_name, site.message, site.line] }).to contain_exactly(
       ['Job', 'singleton_method_added', 4], ['Job', 'method_added', 5], ['Feature', 'method_added', 9]
     )
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps hooks and private helpers only when the matching method table changes' do
@@ -149,7 +149,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(findings(report)).not_to have_key('Parent.method_added')
     expect(findings(report)).not_to have_key('Parent.record')
     expect(callbacks(report).map { |site| [site.receiver_name, site.message] }.uniq).to eq([%w[Child method_added]])
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'uses active singleton mixins in lookup order' do
@@ -176,7 +176,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(findings(report)).to include('Hooks#method_added' => :unreachable)
     expect(findings(report)).not_to have_key('Wrapper#method_added')
     expect(callbacks(report).map { |site| [site.receiver_name, site.message, site.line] }).to eq([['Host', 'method_added', 12]])
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps callbacks that run before another file prepends a hook' do
@@ -195,7 +195,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
       'lib/patch.rb' => 'class << Host; prepend Hooks; end'
     )
     expect(findings(report).keys).not_to include('Host.method_added', 'Host.register')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'considers a hook replaced by a required file before the next definition' do
@@ -217,7 +217,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
       RUBY
     )
     expect(findings(report)).not_to have_key('Host.register')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps the original hook when a conditional prepend may not have run' do
@@ -254,7 +254,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(last.size).to eq(1)
     expect(report.reachability.runtime_paths).to have_key(first.first.graph_id)
     expect(report.reachability.runtime_paths).not_to have_key(last.first.graph_id)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'uses hooks prepended to Module only after the relation is installed' do
@@ -271,7 +271,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(callbacks(report).map(&:receiver_name)).to contain_exactly('After', 'Feature')
     expect(findings(report)).not_to have_key('Hooks#method_added')
     expect(findings(report)).not_to have_key('Hooks#record')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'dispatches removal and undefinition hooks to the class for the affected table' do
@@ -307,7 +307,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(findings(report).keys).not_to include(
       'Host.method_removed', 'Host.method_undefined', 'Host.singleton_method_removed', 'Host.singleton_method_undefined'
     )
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps an inherited hook when a conditional local hook may be absent' do
@@ -327,7 +327,7 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     report = analyze('bin/run.rb' => source)
     expect(callbacks(report).count { |site| site.message == 'method_added' && site.receiver_name == 'Child' }).to eq(2)
     expect(findings(report)).not_to have_key('Parent.method_added')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'resolves physical alias evidence in RTA without substituting a missing target' do
@@ -368,6 +368,6 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
       'Host.method_added' => :test_only_reachable, 'Host.helper' => :test_only_reachable,
       'Installer.unused' => :unreachable, 'Host#later' => :unreachable
     )
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 end

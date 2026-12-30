@@ -28,7 +28,7 @@ RSpec.describe 'Ruby super lookup' do
       Host.register
     RUBY
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'checks inherited singleton methods before Class even without a scanned Object' do
@@ -43,7 +43,7 @@ RSpec.describe 'Ruby super lookup' do
       Host.fetch
     RUBY
     expect(report.findings.map { |finding| finding.node.symbol_id }).to eq(['Class#fetch'])
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'reaches Object and Kernel on class objects and BasicObject on instances' do
@@ -67,7 +67,7 @@ RSpec.describe 'Ruby super lookup' do
       Host.new.core
     RUBY
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps the implicit Kernel mixin when Object is outside the scan' do
@@ -96,6 +96,6 @@ RSpec.describe 'Ruby super lookup' do
       RUBY
     )
     expect(report.findings.select(&:actionable?)).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 end

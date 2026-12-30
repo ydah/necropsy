@@ -19,7 +19,7 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     RUBY
     with_project(files: { 'bin/run.rb' => source }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
     end
   end

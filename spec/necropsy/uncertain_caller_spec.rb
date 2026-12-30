@@ -66,7 +66,7 @@ RSpec.describe 'uncertain caller protection' do
     expect(graph.edges_from(site.caller_id)).not_to have_key(job.graph_id)
     expect(results.fetch('Job#spare')).to have_attributes(classification: :unreachable)
     expect(results.fetch('Job#readiness')).to have_attributes(classification: :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'explains the unresolved call in diagnostics and benchmark findings' do
@@ -113,7 +113,7 @@ RSpec.describe 'uncertain caller protection' do
     expect(results.fetch('Task#prepare').blockers).to contain_exactly(have_attributes(kind: :uncertain_caller, metadata: provenance))
     expect(results.fetch('Task#spare')).to have_attributes(classification: :unreachable)
     expect(graph.edges_from(caller.graph_id)).not_to have_key(target.graph_id)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'does not propagate uncertainty from dead callers or runtime method-presence or visibility checks' do

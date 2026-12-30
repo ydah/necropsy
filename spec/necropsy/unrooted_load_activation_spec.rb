@@ -71,7 +71,7 @@ RSpec.describe 'unrooted file activation' do
       expect(results.fetch(symbol)).to have_attributes(classification: :unreachable)
     end
     expect(results.fetch('Inactive.setup')).to have_attributes(classification: :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps load-time calls actionable after presence, observation and test-only references' do

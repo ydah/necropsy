@@ -5,7 +5,7 @@ RSpec.describe 'call validity with mutable splat arguments' do
     callback = 'class Callback; def to_proc = ->(value) { value }; end'
     with_project(files: { 'bin/run.rb' => "#{callback}\n#{source}" }) do |root|
       Necropsy.analyze(root: root).tap do |report|
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end

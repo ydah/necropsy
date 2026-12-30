@@ -1,6 +1,12 @@
 # frozen_string_literal: true
 
 module GraphHelpers
+  def expect_valid_analysis(report)
+    failures = report.graph.blockers.filter_map { |blocker| blocker.reason if blocker.kind == :analyzer_failure }
+    expect(failures).to be_empty
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
   def node(id, kind: :instance_method, file: 'app/models/sample.rb', line: 1, end_line: line, owner: 'Sample',
            name: id.split(/[.#]/).last, test: false, defined_via: :def, visibility: :public, symbol_id: id,
            definition_id: id, body_digest: nil, ordinal: 0)

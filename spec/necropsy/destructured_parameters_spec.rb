@@ -12,8 +12,7 @@ RSpec.describe 'conversions of destructured method parameters' do
     RUBY
     with_project(files: { 'bin/run.rb' => definitions + body }) do |root|
       Necropsy.analyze(root: root).tap do |report|
-        expect(report.graph.blockers.map(&:kind)).not_to include(:analyzer_failure)
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end

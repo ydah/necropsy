@@ -200,7 +200,7 @@ RSpec.describe Necropsy::ConventionRules do
                                             ))
       expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
         .to contain_exactly('Spacing#other', 'Utility#on_unrelated')
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 

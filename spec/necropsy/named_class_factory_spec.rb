@@ -6,7 +6,7 @@ RSpec.describe 'named class and module factories' do
     files['spec/run_spec.rb'] = test if test
     files['lib/job.rb'] = lib if lib
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

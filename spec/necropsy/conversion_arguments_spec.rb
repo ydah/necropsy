@@ -12,7 +12,7 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     RUBY
     with_project(files: { 'bin/run.rb' => definitions + body }) do |root|
       Necropsy.analyze(root: root).tap do |report|
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end
@@ -145,7 +145,7 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
         calls = report.graph.call_sites.select { |site| site.message == 'to_proc' }
         expect(calls.map(&:receiver_name)).to contain_exactly('First', 'Second')
         expect(calls.map(&:call_site_id).uniq.size).to eq(2)
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end

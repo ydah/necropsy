@@ -75,7 +75,7 @@ RSpec.describe 'virtual self dispatch' do
       site = graph.call_sites.find { |call| call.caller_id == caller_id && call.message == 'hook' }
       expect(graph.method_lookup(site)).not_to be_complete
       expect(graph.edges_from(caller_id)).not_to have_key(override_id)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 

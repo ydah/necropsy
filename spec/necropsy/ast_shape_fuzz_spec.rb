@@ -39,7 +39,7 @@ RSpec.describe 'deterministic Prism AST shape fuzzing' do
     with_project(files: fuzz_files(seed: 14_091), config: { cache: { enabled: false } }) do |root|
       report = Necropsy::Runner.new(root: root).analyze
 
-      expect { Necropsy::GraphSelfCheck.new(report).validate! }.not_to raise_error
+      expect_valid_analysis(report)
       expect(report.graph.nodes.length).to be < 1_000
       expect(report.graph.call_sites.length).to be < 2_000
       expect(JSON.generate(report.to_h(include_graph: true)).bytesize).to be < 10_000_000

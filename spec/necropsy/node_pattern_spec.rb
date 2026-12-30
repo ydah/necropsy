@@ -26,7 +26,7 @@ RSpec.describe 'RuboCop node pattern methods' do
     expect(search).to have_attributes(defined_via: :def_node_search, visibility: :public, line: 7)
     expect(report.reachability.runtime_alive).to include(matcher.graph_id, search.graph_id)
     expect(report.graph.call_sites.map(&:message)).to include('pattern', 'default_limit')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'follows implicit matcher and search predicates from a RuboCop callback' do
@@ -66,7 +66,7 @@ RSpec.describe 'RuboCop node pattern methods' do
       have_attributes(message: 'excluded?', receiver_kind: :implicit, receiver_name: 'Checker')
     )
     expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id }).to include('Checker#spare')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'treats a generated event handler as a RuboCop callback' do
@@ -126,7 +126,7 @@ RSpec.describe 'RuboCop node pattern methods' do
     expect(report.reachability.runtime_alive).to include(*alive.map { |name| graph.nodes.fetch(name).graph_id })
     dead = %w[Rules::Matcher.allowed? Rules::Checker#allowed?].map { |name| graph.nodes.fetch(name).graph_id }
     expect(report.reachability.runtime_alive & dead).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'skips qualified-looking text in large regexp literals, strings and comments, and rejects malformed receivers' do

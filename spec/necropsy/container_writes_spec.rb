@@ -21,7 +21,7 @@ RSpec.describe 'conversions after local container writes' do
     RUBY
     with_project(files: { 'bin/run.rb' => source }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.actionable_candidates.map { |finding| finding.node.symbol_id }
     end
   end

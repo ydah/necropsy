@@ -43,7 +43,7 @@ RSpec.describe 'method name guards on enumerated symbols' do
     expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
       .to include('Base#spare', 'Job#before_send', 'Job#hidden', 'Other#on_send')
     expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Job#after_send').graph_id)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps public lookup visibility and inherited table constraints' do

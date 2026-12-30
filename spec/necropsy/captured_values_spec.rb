@@ -15,7 +15,7 @@ RSpec.describe 'callback conversions in generated method closures' do
     RUBY
     with_project(files: { 'bin/run.rb' => definitions + source }, config: config) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
     end
   end

@@ -22,7 +22,7 @@ RSpec.describe 'Enumerator factories' do
     files['spec/run_spec.rb'] = test if test
     files['config/jobs.yml'] = "handler: #{scheduler}\n" if scheduler
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

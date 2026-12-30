@@ -13,7 +13,7 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions through bare su
     with_project(files: { 'bin/run.rb' => definitions + body }) do |root|
       expect(scan_project(root).file_statuses).to eq('bin/run.rb' => :complete)
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
     end
   end

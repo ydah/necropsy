@@ -20,7 +20,7 @@ RSpec.describe 'arity-dependent conversion calls' do
     files['.necropsy.yml'] = "entry_points:\n  extra: ['#{extra}']\n" if extra
     with_project(files: files) do |root|
       Necropsy.analyze(root: root).tap do |report|
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end

@@ -46,7 +46,7 @@ RSpec.describe 'load-time calls without production roots' do
     expect(graph.entry_points).to be_empty
     expect(report.reachability.runtime_paths).to be_empty
     expect(report.reachability.external_paths).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'leaves bodies referenced only by presence, observations and tests unprotected' do

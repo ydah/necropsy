@@ -44,7 +44,7 @@ RSpec.describe 'dynamic send with a known receiver' do
     expect(graph.matching_blockers('Helper.prepare')).to contain_exactly(have_attributes(kind: :uncertain_caller))
     expect(graph.edges_from(graph.nodes.fetch('Job#dispatch').graph_id)).to be_empty
     expect(graph.uncertainties(graph.nodes.fetch('Job#dispatch').graph_id)).to include('Dynamic dispatch at lib/jobs.rb:5')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'protects inherited and subclass singleton dispatch targets through self' do

@@ -109,7 +109,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
           expect(report.reachability.runtime_paths).not_to have_key(finding.node.graph_id)
         end
         expect(findings.fetch('unused')).to be_actionable
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end
@@ -134,7 +134,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
         expect(jobs.map(&:blockers)).to all(include(have_attributes(kind: :unparsed_external_reference)))
         expect(helpers.size).to eq(jobs.size)
         expect(helpers.map(&:blockers)).to all(include(have_attributes(kind: :uncertain_caller)))
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end
@@ -152,7 +152,7 @@ RSpec.describe Necropsy::ReferenceBarrier do
       expect(findings.keys).to contain_exactly('execute_step', 'unused')
       expect(findings.fetch('execute_step').blockers).to include(have_attributes(kind: :uncertain_caller))
       expect(findings.fetch('unused')).to be_actionable
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 

@@ -17,7 +17,7 @@ RSpec.describe 'implicit parameters in generated methods' do
     RUBY
     with_project(files: { 'bin/run.rb' => source }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       findings = report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
       definition = report.graph.nodes.fetch(macro == 'define_method' ? 'Consumer#run' : 'Consumer.run')
       [findings, report.graph.method_signatures.fetch(definition.graph_id)]

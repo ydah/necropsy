@@ -15,7 +15,7 @@ RSpec.describe 'conversions after copying literal containers' do
       #{operation}
     RUBY
     with_project(files: { 'bin/run.rb' => source }) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

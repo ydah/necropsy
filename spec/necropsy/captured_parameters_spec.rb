@@ -16,7 +16,7 @@ RSpec.describe 'conversion arguments captured by generated methods' do
     RUBY
     with_project(files: { 'bin/run.rb' => converters + call }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
     end
   end

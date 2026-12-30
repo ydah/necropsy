@@ -5,7 +5,7 @@ RSpec.describe 'Ruby protocol dispatch' do
     files = { 'bin/main.rb' => source }
     files['spec/run_spec.rb'] = test if test
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

@@ -14,7 +14,7 @@ RSpec.describe 'implicit iteration and conversion in Ruby syntax' do
     entry = test ? 'spec/run_spec.rb' : 'bin/run.rb'
     files[entry] = "#{files[entry]}#{expression}\n"
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

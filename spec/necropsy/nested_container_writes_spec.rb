@@ -15,7 +15,7 @@ RSpec.describe 'conversions after writes through a nested container alias' do
     RUBY
     with_project(files: { 'bin/run.rb' => source }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.actionable_candidates.map { |finding| finding.node.symbol_id }
     end
   end
@@ -111,7 +111,7 @@ RSpec.describe 'conversions after writes through a nested container alias' do
         candidates = report.actionable_candidates.map { |finding| finding.node.symbol_id }
         expect(candidates).not_to include('Replacement#to_proc')
         expect(candidates).to include('Original#to_proc')
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
       end
     end
   end

@@ -4,7 +4,7 @@ RSpec.describe 'references required when Ruby evaluates method declarations' do
   def analyze(body, call: '', extra: {})
     source = "module Tool\n  #{body}\nend\n"
     with_project(files: { 'lib/tool.rb' => source, 'bin/run.rb' => "require_relative '../lib/tool'\n#{call}" }.merge(extra)) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

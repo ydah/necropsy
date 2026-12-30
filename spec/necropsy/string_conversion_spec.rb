@@ -4,7 +4,7 @@ RSpec.describe 'Kernel String conversion' do
   def analyze(definitions, calls)
     files = { 'lib/types.rb' => definitions, 'bin/run.rb' => "require_relative '../lib/types'\n#{calls}\n" }
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

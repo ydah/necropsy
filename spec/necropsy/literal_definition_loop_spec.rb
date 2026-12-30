@@ -43,7 +43,7 @@ RSpec.describe 'methods defined by a literal array loop' do
     end
     expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
       .to contain_exactly('Handler#finish', 'Handler#clean', 'Proxy#finish', 'Proxy#spare')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'preserves singleton names and ordinary calls in the generated body' do
@@ -69,7 +69,7 @@ RSpec.describe 'methods defined by a literal array loop' do
     expect(report.graph.nodes.fetch('Proxy.start').defined_via).to eq(:define_singleton_method)
     expect(report.findings.select(&:actionable?).map { |finding| finding.node.symbol_id })
       .to contain_exactly('Handler.finish', 'Proxy.finish')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   %w[define_method define_singleton_method].each do |macro|
@@ -99,7 +99,7 @@ RSpec.describe 'methods defined by a literal array loop' do
       expect(sites.filter_map { |call| call.message if call.metadata['original_message'] == 'public_send' })
         .to contain_exactly('run', 'unused')
       expect(report.findings.select(&:actionable?)).to be_empty
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 

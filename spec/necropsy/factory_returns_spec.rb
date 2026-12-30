@@ -31,8 +31,7 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     with_project(files: { 'lib/factory.rb' => library, 'bin/run.rb' => main }) do |root|
       report = Necropsy.analyze(root: root)
-      expect(report.graph.blockers.map(&:kind)).not_to include(:analyzer_failure)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.actionable_candidates.map { |finding| finding.node.symbol_id }
     end
   end

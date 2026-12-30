@@ -12,7 +12,7 @@ RSpec.describe 'writes to captured bindings in generated methods' do
       #{calls}
     RUBY
       report = Necropsy.analyze(root: root)
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       report.findings.find { |finding| finding.node.symbol_id == 'Callback#to_proc' }&.classification
     end
   end

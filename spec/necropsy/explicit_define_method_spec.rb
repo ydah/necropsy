@@ -37,7 +37,7 @@ RSpec.describe 'Ruby define_method receivers' do
     expect(graph.call_sites.select { |site| site.message == 'prepare' }.map(&:caller_id)).to contain_exactly(
       graph.nodes.fetch('Target#direct').graph_id, graph.nodes.fetch('Target#local').graph_id, graph.nodes.fetch('Target#reflected').graph_id
     )
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'uses class-body visibility and module-function state on the matching receiver' do
@@ -110,7 +110,7 @@ RSpec.describe 'Ruby define_method receivers' do
     report = analyze(source)
     expect(report.graph.method_nodes.map(&:symbol_id)).to contain_exactly('Parent.define_method', 'Interceptor.send')
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'records hooks and deferred method bodies under their respective callers' do
@@ -136,7 +136,7 @@ RSpec.describe 'Ruby define_method receivers' do
     expect(graph.call_sites.select { |site| site.message == 'helper' }.map(&:caller_id))
       .to include(graph.nodes.fetch('Target#deferred').graph_id)
     expect(report.findings.map { |finding| finding.node.symbol_id }).to include('Target.method_added', 'Target#helper')
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'ignores a literal block when a separate callable supplies the method body' do
@@ -169,7 +169,7 @@ RSpec.describe 'Ruby define_method receivers' do
     expect(Module.new.module_eval(source)).to eq(:done)
     report = analyze(source)
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps hook dispatch for implicit and self-receiver calls in class methods' do
@@ -190,6 +190,6 @@ RSpec.describe 'Ruby define_method receivers' do
 
     report = analyze(source)
     expect(report.findings).to be_empty
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 end

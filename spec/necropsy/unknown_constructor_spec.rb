@@ -78,7 +78,7 @@ RSpec.describe 'Unknown constructor dispatch' do
     %w[Job#spare Zero#initialize Zero#unused Named#initialize Custom#initialize PrivateFactory#initialize].each do |symbol|
       expect(results.fetch(symbol)).to be_actionable
     end
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'activates constructor protection in a possible target of another unresolved call' do
@@ -99,7 +99,7 @@ RSpec.describe 'Unknown constructor dispatch' do
     report = analyze('Caller.start', { 'lib/caller.rb' => source })
 
     expect(findings(report).fetch('Job#prepare')).to have_attributes(classification: :blocked)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps initializers when dynamic lookup prevents proving constructor delegation' do

@@ -39,7 +39,7 @@ RSpec.describe 'implicit and unknown method tables' do
     expect(sandbox::Caller.run).to eq(%i[class singleton item instance])
     report = analyze(source)
     expect(findings(report)).to eq('Caller#second' => :unreachable, 'Caller#third' => :unreachable)
-    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    expect_valid_analysis(report)
   end
 
   it 'keeps the result of an overridden constructor uncertain inside instance_eval' do

@@ -137,7 +137,7 @@ RSpec.describe 'method definitions on unresolved receivers' do
         Job.perform
       RUBY
       graph = report.graph
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       %w[Job.perform Job.fetch Job.load_default].each do |id|
         expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch(id).graph_id)
       end
@@ -164,7 +164,7 @@ RSpec.describe 'method definitions on unresolved receivers' do
         end
         Job.new_hook
       RUBY
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include("Job##{method}")
       expect(report.graph.matching_blockers('Job#spare')).to be_empty
     end

@@ -3,7 +3,7 @@
 RSpec.describe 'Kernel collection conversions' do
   def analyze(expression, definitions, entry: 'bin/main.rb')
     with_project(files: { 'lib/items.rb' => definitions, entry => "require_relative '../lib/items'\n#{expression}\n" }) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

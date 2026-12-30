@@ -33,7 +33,7 @@ RSpec.describe Necropsy::LoadGraph do
       %w[Helpers.from_hook Helpers.from_block Helpers.support].each do |id|
         expect(graph.matching_blockers(id)).to include(have_attributes(kind: :uncertain_caller))
       end
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 

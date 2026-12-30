@@ -19,7 +19,7 @@ RSpec.describe 'conversions after lexical block writes' do
     RUBY
 
     with_project(files: { 'bin/run.rb' => source }, config: { cache: { enabled: false } }) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 

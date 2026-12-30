@@ -445,7 +445,7 @@ RSpec.describe Necropsy::AstScanner do
       expect(definitions(scan, 'Tools#later').first.visibility).to eq(:public)
       copied_calls = scan.call_sites.select { |site| site.metadata['module_function'] }
       expect(copied_calls.map(&:message)).to eq(%w[helper work])
-      expect(Necropsy::GraphSelfCheck.new(Necropsy.analyze(root: root)).validate!).to be(true)
+      expect_valid_analysis(Necropsy.analyze(root: root))
     end
   end
 

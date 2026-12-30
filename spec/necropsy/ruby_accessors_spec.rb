@@ -261,7 +261,7 @@ RSpec.describe 'Ruby accessor declarations' do
       expect(result.semantic_blockers).to contain_exactly(have_attributes(kind: :dynamic_generated_methods, scope_value: 'Types::Box'))
       report = Necropsy.analyze(root: root)
       expect(report.findings.map { |finding| finding.node.symbol_id }).not_to include('Types.field', 'Types.keywords?')
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -315,7 +315,7 @@ RSpec.describe 'Ruby accessor declarations' do
       ids = report.findings.map { |finding| finding.node.symbol_id }
       expect(ids).to include('Other.new')
       expect(ids).not_to include('Register#new', 'Register#mark')
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 
@@ -370,7 +370,7 @@ RSpec.describe 'Ruby accessor declarations' do
       expect(factories.map(&:message)).to contain_exactly('define', 'new')
       report = Necropsy.analyze(root: root)
       expect(report.findings.map { |finding| finding.node.symbol_id }).not_to include('Data.define', 'Data.original', 'Data.register', 'Types::Point#x')
-      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect_valid_analysis(report)
     end
   end
 end

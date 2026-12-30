@@ -20,7 +20,7 @@ RSpec.describe 'implicit conversions on method results' do
     RUBY
     files = { 'lib/items.rb' => library, 'bin/run.rb' => "require_relative '../lib/items'\n#{calls}\n" }
     with_project(files: files) do |root|
-      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+      Necropsy.analyze(root: root).tap { |report| expect_valid_analysis(report) }
     end
   end
 
@@ -133,7 +133,7 @@ RSpec.describe 'implicit conversions on method results' do
     with_project(files: files) do |root|
       2.times do
         report = Necropsy.analyze(root: root)
-        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+        expect_valid_analysis(report)
         expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
         expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#to_proc').graph_id)
         calls = report.graph.call_sites.select { |site| site.message == 'consume' }
