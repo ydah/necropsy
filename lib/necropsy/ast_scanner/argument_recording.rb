@@ -392,6 +392,7 @@ module Necropsy
                 record_keyword_value(metadata, context, keywords, name, value)
               else
                 metadata['non_symbol_keywords'] = true
+                record_string_keyword(metadata, context, name, value) if kind == 'string'
               end
             end
             add_keyword_names(metadata, keywords.keys)
@@ -407,6 +408,7 @@ module Necropsy
 
         unless pair.key.is_a?(Prism::SymbolNode)
           metadata['non_symbol_keywords'] = true
+          record_string_keyword(metadata, context, pair.key.unescaped, pair.value) if pair.key.is_a?(Prism::StringNode)
           next
         end
 
@@ -414,6 +416,11 @@ module Necropsy
       end
       keywords.compact!
       metadata['keyword_value_facts'] = keywords unless keywords.empty?
+    end
+
+    def record_string_keyword(metadata, context, name, value)
+      metadata['keyword_sources']&.push('string_key' => name)
+      (metadata['keyword_string_value_facts'] ||= {})[name] = @collection_flow.element_value(value, context, metadata)
     end
 
     def call_argument_fact(argument, context, metadata, position)

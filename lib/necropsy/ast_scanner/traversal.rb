@@ -489,7 +489,7 @@ module Necropsy
     def record_method_return(signature, method_context, body, result, early_return:)
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
-      elsif (slot = parameter_slot(nil, method_context, result))
+      elsif (slot = parameter_slot(nil, method_context, result) || returned_keyword_rest(method_context, result))
         signature['returned_parameter'] = slot
         owner = method_context.current_caller_id
         if result.origin == 'unbound_local' && result.summary['parameter_owner'] == owner
@@ -508,6 +508,17 @@ module Necropsy
         end
       end
       signature
+    end
+
+    def returned_keyword_rest(context, result)
+      parameters = context.method_parameters
+      return unless parameters.is_a?(Prism::ParametersNode)
+
+      rest = parameters.keyword_rest
+      return unless rest.is_a?(Prism::KeywordRestParameterNode) && rest.name && parameter_name(nil, context, result) == rest.name
+      return if context.flow_result.writes_for(result)
+
+      { 'position' => nil, 'keyword_rest' => true }
     end
 
     def visit_default_parameters(parameters, context)

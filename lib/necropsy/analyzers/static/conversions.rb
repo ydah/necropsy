@@ -186,13 +186,14 @@ module Necropsy
           facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
         end
 
-        def each_return_operand(graph, site, slot, signature, delegation, pending, binding)
+        def each_return_operand(graph, site, slot, signature, delegation, pending, binding, collections: false)
           id, invocations = delegation
           unless invocations.key?(site.caller_id)
             each_conversion_call(graph, site) do |call|
               rest = call.metadata['forwarded_rest']
               projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
-              yield call, block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding)&.[](1), binding
+              operand = block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding, collections: collections)
+              yield call, operand&.[](1), binding
             end
             return
           end
@@ -218,7 +219,7 @@ module Necropsy
             end
 
             defaults = graph.method_signatures.dig(target, 'argument_result_ids')
-            options = { pending: pending, binding: receiver }
+            options = { pending: pending, binding: receiver, collections: collections }
             each_block_operand(graph, arities, call, input, target, requirement, defaults, **options) do |_, value, source, required|
               yield call, value, receiver if value
               next unless source
@@ -333,13 +334,15 @@ module Necropsy
           return unless source
 
           results = returned_values(graph, source) do |signature, _call|
-            [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
+            [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords'), signature&.[]('returned_string_entries')]
           end.uniq
           return [] if results.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
-          return unless results.size == 1
+          return if results.empty?
 
-          values, non_symbol = results.first
-          yield if non_symbol && block_given?
+          values, non_symbol, strings = results.first
+          return unless results.all? { |entries, flag| entries == values && flag == non_symbol }
+
+          yield(results.one? ? strings : nil) if non_symbol && block_given?
           values
         end
 
@@ -411,14 +414,20 @@ module Necropsy
 
         def merge_returned_keywords(graph, site, metadata, sources)
           values = {}
+          strings = {}
           fallbacks = []
           sources.each do |source|
             if source.is_a?(String)
               values.delete(source)
+            elsif source['string_key']
+              strings.delete(source['string_key'])
             elsif source['incoming_except']
               fallbacks |= values.keys - source.fetch('incoming_except')
             else
-              result = returned_arguments(graph, site, source.fetch('from_result')) { metadata = metadata.merge('non_symbol_keywords' => true) }
+              result = returned_arguments(graph, site, source.fetch('from_result')) do |entries|
+                metadata = metadata.merge('non_symbol_keywords' => true)
+                strings.merge!(entries) if entries
+              end
               unless result.is_a?(Hash)
                 yield
                 next
@@ -428,6 +437,7 @@ module Necropsy
               values.merge!(result)
             end
           end
+          metadata = metadata.merge('keyword_string_value_facts' => metadata.fetch('keyword_string_value_facts', {}).merge(strings)) if strings.any?
           if values.any?
             metadata = metadata.dup
             names = values.keys
@@ -547,7 +557,7 @@ module Necropsy
           reader = parameter_element_reader(reader, signature, slot)
           sources = []
           results = []
-          each_return_operand(graph, producer, slot, signature, parents, sources, binding) do |call, argument, receiver|
+          each_return_operand(graph, producer, slot, signature, parents, sources, binding, collections: true) do |call, argument, receiver|
             if (collection = collection_argument_signature(graph, call, argument, receiver))
               element = element_from_signature(graph, reader, index, collection)
               results << element if element
@@ -975,7 +985,13 @@ module Necropsy
         end
 
         def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil,
-                          default_results: signature&.[]('argument_result_ids'), binding: nil)
+                          default_results: signature&.[]('argument_result_ids'), binding: nil, collections: false)
+          if slot['keyword_rest']
+            return [nil, keyword_hash_argument(site, signature.fetch('accepted_keywords'))] if collections
+
+            return
+          end
+
           position = slot.fetch('position')
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
@@ -1003,6 +1019,11 @@ module Necropsy
             else
               index = positional_input(site, slot, signature, projection, position)
               return unless index
+
+              if collections && packed_keyword_argument?(site, signature, index)
+                fact = keyword_hash_argument(site)
+                break
+              end
 
               if index.is_a?(Hash)
                 if index.key?('kind') || index['argument_result']
@@ -1088,6 +1109,27 @@ module Necropsy
             end
           end.uniq
           inputs.first if inputs.size == 1
+        end
+
+        def packed_keyword_argument?(site, signature, index)
+          return false unless ForwardedArities.pack_keywords?(signature)
+
+          arguments = site.metadata.fetch('arguments')
+          packed_index = arguments.fetch('positional_count') + (site.metadata['dynamic_dispatch'] ? 1 : 0)
+          index == packed_index && (arguments.fetch('keywords').any? || site.metadata['non_symbol_keywords'])
+        end
+
+        def keyword_hash_argument(site, excluded = [])
+          metadata = site.metadata
+          values = metadata.fetch('keyword_value_facts', {})
+          sources = metadata.fetch('argument_result_ids', {})
+          symbols = (metadata.dig('arguments', 'keywords') - excluded).to_h do |name|
+            value = values[name]
+            value = (value || ValueFact.unknown(:keyword_argument).to_h).merge('argument_result' => name) if sources.key?(name)
+            [name, value]
+          end
+          entries = { 'symbol' => symbols, 'string' => metadata.fetch('keyword_string_value_facts', {}) }
+          ValueFact.new(kind: :container, summary: { 'type' => 'hash', 'entries' => entries }).to_h
         end
 
         def destructured_argument(fact, path)
