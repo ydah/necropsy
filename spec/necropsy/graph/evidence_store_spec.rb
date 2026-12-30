@@ -269,4 +269,22 @@ RSpec.describe Necropsy::EvidenceStore do
     expect(graph.edge_relations).to eq(graph.each_edge_relation.to_a)
     expect { graph.each_edge(projection: :invalid).first }.to raise_error(ArgumentError)
   end
+
+  it 'returns independent evidence arrays for one definition and merges duplicate physical callers' do
+    first = node('A#run@a', symbol_id: 'A#run')
+    second = node('A#run@b', symbol_id: 'A#run')
+    target = node('B#call')
+    graph = graph_with(nodes: [first, second, target])
+    exact = graded_evidence(id: 'evidence:v1:exact', grade: :exact, producer: :literal)
+    fallback = graded_evidence(id: 'evidence:v1:fallback', grade: :conservative, producer: :cha)
+    graph.add_edge(first.graph_id, target.graph_id, fallback)
+    graph.add_edge(second.graph_id, target.graph_id, exact)
+    graph.add_edge(second.graph_id, target.graph_id, fallback)
+
+    graph.edges_from(first.graph_id).fetch(target.graph_id).clear
+    expect(graph.edges_from(first.graph_id)).to eq(target.graph_id => [fallback])
+    expect(graph.edges_from('A#run')).to eq(target.graph_id => [exact, fallback])
+    expect(graph.edges_from('A#run', projection: :exact)).to eq(target.graph_id => [exact])
+    expect(graph.edges_from('Unknown#run')).to be_empty
+  end
 end

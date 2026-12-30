@@ -138,13 +138,17 @@ module Necropsy
 
     def projected_evidence_records(evidence_ids, projection:, scope: nil)
       projection = normalize_projection(projection)
-      evidence_ids.filter_map { |evidence_id| evidence_record(evidence_id) }
-                  .select { |evidence| evidence_in_projection?(evidence, projection, scope) }
-                  .sort_by(&:evidence_id)
+      records = []
+      evidence_ids.each do |id|
+        record = evidence_record(id)
+        records << record if record && evidence_in_projection?(record, projection, scope)
+      end
+      records.sort_by!(&:evidence_id) if records.length > 1
+      records
     end
 
     def projected_evidence_ids(evidence_ids, projection:, scope: nil)
-      projected_evidence_records(evidence_ids, projection: projection, scope: scope).map(&:evidence_id).freeze
+      projected_evidence_records(evidence_ids, projection: projection, scope: scope).map!(&:evidence_id).freeze
     end
 
     def normalize_projection(projection)
@@ -164,10 +168,10 @@ module Necropsy
     end
 
     def evidence_in_projection?(evidence, projection, requested_scope)
+      return true if projection == :conservative
+
       grade = evidence.grade&.to_sym
       case projection
-      when :conservative
-        true
       when :exact
         grade == :exact || (grade == :observed && verified_observed_scope?(evidence.scope, requested_scope))
       when :observed

@@ -278,16 +278,13 @@ module Necropsy
 
     def edges_from(node_id, projection: :conservative, scope: nil, domain: nil)
       projection = normalize_projection(projection)
-      evidence_ids_by_callee = resolve_definitions(node_id).each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |definition, merged|
-        store.physical_edges.fetch(definition.graph_id, {}).each do |callee_id, evidence_ids|
-          merged[callee_id].merge(evidence_ids)
-        end
-      end
-      evidence_ids_by_callee.each_with_object({}) do |(callee_id, evidence_ids), projected|
+      projected = {}
+      evidence_ids_by_callee(node_id)&.each do |callee_id, evidence_ids|
         records = projected_evidence_records(evidence_ids, projection: projection, scope: scope)
         records.reject! { |record| test_mixin_edge?(record) } if @test_dispatch && domain && domain != :test
         projected[callee_id] = records unless records.empty?
       end
+      projected
     end
 
     def edge_present?(caller_id, callee_id, domain: nil)
@@ -821,6 +818,19 @@ module Necropsy
         Array(metadata['receiver_candidates'] || metadata[:receiver_candidates]).sort,
         metadata['implicit_from'] || metadata[:implicit_from]
       ]
+    end
+
+    def evidence_ids_by_callee(node_id)
+      definitions = resolve_definitions(node_id)
+      return store.physical_edges[definitions.first.graph_id] if definitions.one?
+
+      merged = {}
+      definitions.each do |definition|
+        store.physical_edges[definition.graph_id]&.each do |callee_id, ids|
+          (merged[callee_id] ||= Set.new).merge(ids)
+        end
+      end
+      merged
     end
 
     def each_physical_edge
