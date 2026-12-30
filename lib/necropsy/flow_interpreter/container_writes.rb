@@ -2,6 +2,8 @@
 
 module Necropsy
   class FlowInterpreter
+    ANY_HASH_WRITER = ''
+
     private
 
     def record_literal_override(receiver, name, body = nil)
@@ -41,7 +43,7 @@ module Necropsy
 
       mixin = %i[extend include prepend].include?(node.name)
       declarations = if mixin && !arguments.empty?
-                       [[nil]]
+                       [[ANY_HASH_WRITER]]
                      elsif node.name == :alias_method && arguments.size == 2
                        [[literal_key(arguments.first)&.last&.to_sym]]
                      elsif !mixin && node.name != :alias_method
@@ -102,7 +104,7 @@ module Necropsy
       hash = result.summary['type'] == 'hash'
       container_sources(result).each do |source|
         @literal_overrides[source]&.each do |name, bodies|
-          hash_writers << name.to_s if hash && (!name || self.class.mutating_method?(name))
+          hash_writers << name.to_s if hash && (name.to_s == ANY_HASH_WRITER || self.class.mutating_method?(name))
           next unless %i[[] at dig fetch first last].include?(name)
 
           values = literal_override_values(bodies).map(&:to_h)
@@ -262,7 +264,7 @@ module Necropsy
 
       written = updated
       if (overrides = @literal_overrides&.[](receiver))
-        updated = join_facts([receiver, written]) if overrides.include?(node.name)
+        updated = join_facts([receiver, written]) if overrides.include?(node.name) || overrides.include?(ANY_HASH_WRITER)
         @literal_overrides[updated] = overrides
       end
       replacements = updated_container_aliases(receiver, updated, sources, outcomes, pending)

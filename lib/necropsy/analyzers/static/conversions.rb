@@ -543,7 +543,7 @@ module Necropsy
             fallback.concat(updates.values.flat_map(&:values))
             next if possible
 
-            if writers.include?('') || writers.include?(site.message) || !native_collection_write?(graph, site, 'Hash')
+            if writers.include?(FlowInterpreter::ANY_HASH_WRITER) || writers.include?(site.message) || !native_collection_write?(graph, site, 'Hash')
               possible = true
               next
             end

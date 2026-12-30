@@ -325,6 +325,37 @@ RSpec.describe 'conversions of factory return values' do
     expect_conversions(ids)
   end
 
+  it 'retains the original entry when a mixin overrides a write inside a factory' do
+    ids = analyze(<<~RUBY, 'Factory.items[:key]')
+      module Writer
+        def []=(*); end
+      end
+      def self.items
+        items = { key: Callback.new }
+        items.extend(Writer)
+        items[:key] = Other.new
+        items
+      end
+    RUBY
+    expect(ids & %w[Callback#to_s Callback#to_proc]).to be_empty
+  end
+
+  %w[dup clone].each do |copy|
+    it "preserves the entries of a #{copy} after a writer mixin" do
+      ids = analyze(<<~RUBY, 'Factory.items[:key]')
+        module Writer
+          def []=(*); end
+        end
+        def self.items
+          items = { key: Callback.new }
+          items.singleton_class.prepend(Writer)
+          items.#{copy}
+        end
+      RUBY
+      expect_conversions(ids)
+    end
+  end
+
   it 'still narrows a write through an unmodified hash writer' do
     ids = analyze(<<~RUBY, 'items = Factory.items; items.store(:key, Callback.new); items[:key]')
       def self.items
