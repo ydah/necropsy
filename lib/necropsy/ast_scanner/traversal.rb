@@ -179,7 +179,11 @@ module Necropsy
       return unless (values.is_a?(Array) ? values : values.values).all? { |fact| fact['exact'] }
 
       compact = ->(fact) { fact if %w[instance_types class_object].include?(fact['kind']) }
-      values.is_a?(Array) ? values.map(&compact) : values.transform_values(&compact)
+      return values.transform_values(&compact) unless values.is_a?(Array)
+
+      arguments = values.map(&compact)
+      arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
+      arguments
     end
 
     def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false)
@@ -591,8 +595,7 @@ module Necropsy
       record_symbol_to_proc(node, context)
       call_sites.concat(sites)
       record_reflected_method_changes(node, context, sites) if DYNAMIC_SENDS.include?(node.name)
-      sites.each { |site| record_uncertainty(site) if site.dynamic }
-      record_dynamic_dispatch(node, context) if sites.empty? && unresolved_dynamic_dispatch?(node)
+      record_dynamic_dispatch(node, context) if (sites.empty? || sites.first.dynamic) && unresolved_dynamic_dispatch?(node)
 
       visit_call_children(node, context, visit_block: !callback_block_consumed)
     end

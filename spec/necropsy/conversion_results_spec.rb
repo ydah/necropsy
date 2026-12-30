@@ -350,4 +350,37 @@ RSpec.describe 'implicit conversions on method results' do
     expect(ids).not_to include('Callback#to_proc')
     expect(ids).to include('NilClass#unrelated')
   end
+
+  [
+    'send(*command, Callback.new)', 'public_send(*complete)', '__send__(*complete)',
+    'send(*Box.new, Callback.new)', 'send(*nil, Callback.new)', 'send(*string_command, Callback.new)',
+    'names = command; send(*names, Callback.new)', 'send(*keyword_command, cb: Callback.new)',
+    'send(*command, *arguments)', 'send(*command, input)', 'send(*last_command, Callback.new)'
+  ].each do |operation|
+    it "checks callback conversions through returned selectors in #{operation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Callback.new)')
+        class NilClass
+          def to_a = [:run]
+        end
+        class Box
+          def to_a = [:run]
+        end
+        class Factory
+          def self.command = [:run]
+          def self.complete = [:run, Callback.new]
+          def self.arguments = [Callback.new]
+          def self.string_command = ['run']
+          def self.keyword_command = [:named]
+          def self.last_command = [:last, Other.new]
+          def self.run(cb) = [1].map(&cb)
+          def self.named(cb:) = run(cb)
+          def self.last(first, cb) = run(cb)
+          def self.start(input); #{operation}; end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc')
+    end
+  end
 end

@@ -32,7 +32,13 @@ module Necropsy
         metadata['receiver_candidates'] = [receiver[:name]]
         metadata['unbound_receiver'] = true
       end
-      values = record_call_arguments(metadata, context, node, offset: reflective ? 1 : 0)
+      if reflective
+        message = message_override || literal_argument(node, index: 0)
+        dynamic = message.nil?
+        metadata['dynamic_dispatch'] = true unless dynamic
+        metadata['finite_dynamic_dispatch'] = true if message_override
+      end
+      values = record_call_arguments(metadata, context, node, offset: reflective && !dynamic ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
@@ -43,12 +49,10 @@ module Necropsy
       load_reference = load_reference_metadata(node)
       metadata['load_reference'] = load_reference if load_reference
 
-      if reflective
-        literal = literal_argument(node, index: 0)
-        message = message_override || literal
-        dynamic = message.nil?
-        metadata['dynamic_dispatch'] = true
-        metadata['finite_dynamic_dispatch'] = true if message_override
+      if dynamic && metadata.dig('argument_result_ids', 'splat:0')
+        return if @overridden_sends.include?(node.name)
+
+        message = node.name.to_s
       end
 
       unless message
@@ -266,10 +270,6 @@ module Necropsy
       Array(receiver[:candidates] || receiver[:name]).each do |name|
         instantiated_classes << name
       end
-    end
-
-    def record_uncertainty(site)
-      uncertainties[site.caller_id] << "Dynamic dispatch at #{site.file}:#{site.line}"
     end
 
     def record_uncertainty_at(node, context)

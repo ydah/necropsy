@@ -267,6 +267,19 @@ module Necropsy
         def conversion_callers(graph, sites)
           by_name = sites.group_by(&:message)
           reflected = {}
+          %w[send public_send __send__].each do |message|
+            by_name[message]&.each do |site|
+              next if site.metadata['dynamic_dispatch'] || !site.metadata.dig('argument_result_ids', 'splat:0')
+
+              values = returned_arguments(graph, site, 'splat:0')
+              next unless values.is_a?(Array) && %w[symbol_set string_set].include?(values.first&.[]('kind'))
+
+              arguments = site.metadata.fetch('arguments')
+              adjusted = arguments.merge('positional_count' => arguments.fetch('positional_count') - 1)
+              metadata = site.metadata.merge('arguments' => adjusted, 'dynamic_dispatch' => true, 'possible_arguments' => true)
+              values.first.fetch('values').each { |name| (reflected[name] ||= []) << site.with(message: name, metadata: metadata) }
+            end
+          end
           %w[call [] === bind_call].each do |message|
             by_name[message]&.each do |site|
               fact = site.metadata['receiver_value_fact']
