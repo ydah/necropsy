@@ -155,6 +155,7 @@ module Necropsy
             end
             owner = RubyProtocols.core_container_owner(site)
             return declared_protocol_sites(graph, site, 'Enumerable', 'each') unless owner
+            return [] if owner == 'Array' && %w[first take drop].include?(site.message) && graph&.core_collection_operation(site) == 'Array'
 
             if graph&.class_info(owner)
               lookup = graph.method_lookup(site)

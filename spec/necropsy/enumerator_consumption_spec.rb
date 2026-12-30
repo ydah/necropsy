@@ -394,4 +394,30 @@ RSpec.describe 'Enumerable result consumption' do
     expect(iterations(report).map { |site| site.metadata['derived_from_call_site_id'] }).to eq([sources.first.call_site_id])
     expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Other#each').graph_id)
   end
+
+  it 'does not route native array slices through a reopened each' do
+    report = analyze(<<~RUBY)
+      class Array
+        def each = yield(1)
+      end
+      [1].first
+      [1].first(1)
+      [1].take(1)
+      [1].drop(1)
+      Bag.new.first
+    RUBY
+    expect(iterations(report).map(&:receiver_name)).to eq(['Bag'])
+    expect(report.findings.map { |finding| finding.node.symbol_id }).to contain_exactly('Array#each')
+  end
+
+  it 'retains each when a slice implementation dispatches it explicitly' do
+    report = analyze(<<~RUBY)
+      class Array
+        def each = yield(1)
+        def first = each { |v| return v }
+      end
+      [1].first
+    RUBY
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Array#each').graph_id)
+  end
 end
