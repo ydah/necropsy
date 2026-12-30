@@ -57,6 +57,9 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
                             'lib/ordinary.rb' => "class Normal\n  def live = 3\nend\n"
                           })
     commit_project(root, 'long names')
+    temporary = File.join(create_project, '一時')
+    FileUtils.mkdir_p(temporary)
+    allow(Dir).to receive(:tmpdir).and_return(temporary)
 
     result = described_class.compare(root: root, base_revision: 'HEAD')
 

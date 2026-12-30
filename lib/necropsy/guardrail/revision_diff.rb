@@ -136,7 +136,7 @@ module Necropsy
 
           path = data.byteslice(prefix.end(0)...(offset - 1)) if prefix[2] == 'path'
         end
-        path
+        path&.force_encoding(Encoding::UTF_8)
       end
 
       def safe_archive_path(destination, relative)
