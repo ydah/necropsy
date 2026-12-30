@@ -10,6 +10,7 @@ require_relative 'ast_scanner/call_site_emitter'
 require_relative 'ast_scanner/definition_creation'
 require_relative 'ast_scanner/call_site_creation'
 require_relative 'ast_scanner/traversal'
+require_relative 'ast_scanner/method_lifecycle'
 require_relative 'ast_scanner/value_definitions'
 require_relative 'ast_scanner/method_definitions'
 require_relative 'ast_scanner/dsl_rules'
@@ -152,6 +153,8 @@ module Necropsy
       @namespace_factories = {}
       @namespace_factory_overrides = []
       @lifecycle_declarations = []
+      @method_lifecycle_events = []
+      @method_lifecycle_relations = {}.compare_by_identity
       @state = ScanState.new(
         nodes: [],
         call_sites: [],
@@ -188,6 +191,7 @@ module Necropsy
       resolve_accessor_overrides
       ordered_files.each { |file| scan_file(file, parsed_files[file]) }
       record_lifecycle_callbacks
+      record_method_lifecycle_callbacks
       record_convention_callbacks
       resolve_deferred_module_function_sources
       copy_module_function_call_sites

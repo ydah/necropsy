@@ -354,6 +354,7 @@ module Necropsy
     def direct_lookup?
       unbound_lookup? || synthetic_initialize? || metadata['constructor_alias'] == true || metadata['core_container'] == true ||
         metadata['relative_lifecycle_receiver'] == true || metadata['value_factory'] == true ||
+        !metadata['physical_target_definition_id'].nil? ||
         (case_comparison? && receiver_kind != :self)
     end
 

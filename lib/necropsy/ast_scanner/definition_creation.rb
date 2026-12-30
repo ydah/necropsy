@@ -6,7 +6,7 @@ module Necropsy
 
     def add_definition(symbol_id:, kind:, source_node:, context:, defined_via:, owner:, name:,
                        visibility: context.visibility)
-      definition_emitter.emit(
+      definition = definition_emitter.emit(
         symbol_id: symbol_id,
         kind: kind,
         source_node: source_node,
@@ -16,6 +16,8 @@ module Necropsy
         name: name,
         visibility: visibility
       )
+      record_method_lifecycle_event(context, source_node, :add, owner, kind, definition.name, definition) if owner && definition.method?
+      definition
     end
   end
 end

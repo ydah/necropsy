@@ -27,7 +27,7 @@ module Necropsy
         convention_ancestors custom_validator_names defer_lifecycle_callbacks definition_macro_override delegated_method_name handled_call
         keyword_keys keyword_value known_constant_key
         literal_argument literal_name? literal_value method_kind_and_separator project record_delegate_target
-        record_delegated_message
+        record_delegated_message record_method_lifecycle_relation
         entrypoint_hints record_semantic_blocker symbol_arguments visit visit_synthetic_body
       ].each do |method_name|
         define_method(method_name) do |*args, **kwargs, &block|
@@ -102,6 +102,7 @@ module Necropsy
 
       def record_module_relation(data, key, group, name, context)
         data[key] << group
+        record_method_lifecycle_relation(group, context)
         (data[:test_module_relations] ||= {}.compare_by_identity)[group] = true if context.test
         data[:extends] << group if name == :extend
       end

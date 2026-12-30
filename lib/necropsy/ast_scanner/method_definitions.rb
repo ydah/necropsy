@@ -549,6 +549,13 @@ module Necropsy
         )
       end
 
+      if owners.one? && %i[instance constant].include?(kind) && %i[remove_method undef_method].include?(operation)
+        table = kind == :constant ? :singleton_method : :instance_method
+        names.each do |targets|
+          record_method_lifecycle_event(context, node, operation, owners.first, table, targets.first) if targets.one?
+        end
+      end
+
       receiver = owners.empty? ? 'An unresolved receiver' : owners.join(', ')
       names.flatten.uniq.each do |name|
         details = { 'message' => name, 'owner_scope' => owners }

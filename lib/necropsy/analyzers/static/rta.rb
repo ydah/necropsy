@@ -75,7 +75,8 @@ module Necropsy
                 )
               )
             end
-            resolutions << resolution_record(site, targets, site_edges, unknown_scope: graph.residual_scope_for(site))
+            status = :complete if site.metadata['physical_target_definition_id'] && targets.any?
+            resolutions << resolution_record(site, targets, site_edges, status: status, unknown_scope: graph.residual_scope_for(site))
             site_edges
           end
 

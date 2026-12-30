@@ -325,11 +325,7 @@ module Necropsy
       end
       return if receivers.empty?
 
-      # A Prism node would keep its entire source file alive through the last scan.
-      location = {
-        caller_id: context.current_caller_id, file: context.relative_file, test: context.test,
-        line: source.location.start_line, structural_digest: context.source_digest(source)
-      }
+      location = lifecycle_location(source, context)
       receivers.reverse_each { |receiver| @lifecycle_declarations << [origin, receiver, location] }
     end
 
@@ -345,19 +341,32 @@ module Necropsy
         test = location.fetch(:test)
         messages = available[[receiver, test]] ||= lifecycle_hook_names(receiver, hooks, test)
         (LIFECYCLE_HOOKS.fetch(origin) & messages).each do |message|
-          metadata = {
-            'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
-            'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
-          }
-          metadata['relative_lifecycle_receiver'] = true if receiver == :self
-          call_site_emitter.emit_at(
-            **location,
-            role: :call, message: message, append: true,
-            receiver_kind: receiver == :self ? :self : :constant, receiver_name: receiver == :self ? nil : receiver,
-            metadata: metadata
-          )
+          emit_lifecycle_callback(origin, receiver, location, message)
         end
       end
+    end
+
+    def lifecycle_location(source, context)
+      # A Prism node would keep its entire source file alive through the last scan.
+      {
+        caller_id: context.current_caller_id, file: context.relative_file, test: context.test,
+        line: source.location.start_line, structural_digest: context.source_digest(source)
+      }
+    end
+
+    def emit_lifecycle_callback(origin, receiver, location, message, definition_id: nil)
+      metadata = {
+        'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
+        'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
+      }
+      metadata['relative_lifecycle_receiver'] = true if receiver == :self
+      metadata['physical_target_definition_id'] = definition_id if definition_id
+      call_site_emitter.emit_at(
+        **location,
+        role: :call, message: message, append: true,
+        receiver_kind: receiver == :self ? :self : :constant, receiver_name: receiver == :self ? nil : receiver,
+        metadata: metadata
+      )
     end
 
     def lifecycle_hook_names(receiver, hooks, test)
