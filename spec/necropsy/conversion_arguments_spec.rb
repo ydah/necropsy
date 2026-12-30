@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe 'arguments that trigger implicit Ruby conversions' do
-  def analyze(body, test: false)
+  def analyze(body)
     definitions = <<~RUBY
       class Callback
         private def to_proc = ->(value) { value }
@@ -10,8 +10,7 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
         private def to_proc = ->(value) { value }
       end
     RUBY
-    entry = test ? 'spec/use_spec.rb' : 'bin/run.rb'
-    with_project(files: { entry => definitions + body }) do |root|
+    with_project(files: { 'bin/run.rb' => definitions + body }) do |root|
       Necropsy.analyze(root: root).tap do |report|
         expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
       end
@@ -80,5 +79,86 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     RUBY
     expect(statuses(report)).not_to have_key('Values#to_ary')
     expect(statuses(report)).to include('Values#to_hash' => :blocked)
+  end
+
+  [
+    ['value = Callback.new', 'Consumer.run'],
+    ['value = Other.new', 'Consumer.run(Callback.new)'],
+    ['value = Callback.new', 'Consumer.run(*[])'],
+    ['value:', 'Consumer.run(value: Callback.new)'],
+    ['value: Callback.new', 'Consumer.run'],
+    ['value: Other.new', 'Consumer.run(value: Callback.new)'],
+    ['ignored, value:', 'Consumer.send(:run, Other.new, value: Callback.new)'],
+    ['value = Callback.new, tail', 'Consumer.run(Other.new)'],
+    ['ignored = Other.new, value', 'Consumer.run(Other.new, Callback.new)'],
+    ['*others, value', 'Consumer.run(Other.new, Callback.new)']
+  ].each do |parameters, call|
+    it "binds #{parameters} when called as #{call}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def self.run(#{parameters}) = [1].map(&value)
+        end
+        #{call}
+      RUBY
+    end
+  end
+
+  it 'forwards keyword arguments to initialize and keeps overrides separate from defaults' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def initialize(value: Other.new) = [1].map(&value)
+      end
+      Consumer.new(value: Callback.new)
+    RUBY
+  end
+
+  it 'does not use default conversions when nil was passed explicitly' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(a = Callback.new, b: Other.new)
+          [1].map(&a)
+          [1].map(&b)
+        end
+      end
+      Consumer.run(nil, b: nil)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable, 'Other#to_proc' => :unreachable)
+  end
+
+  it 'keeps distinct callback evidence for two keyword slots, including a cache hit' do
+    source = <<~RUBY
+      class First; def to_proc = ->(value) { value }; end
+      class Second; def to_proc = ->(value) { value }; end
+      class Consumer
+        def self.run(a:, b: Second.new)
+          [1].map(&a)
+          [1].map(&b)
+        end
+      end
+      Consumer.run(a: First.new)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      reports = Array.new(2) { Necropsy.analyze(root: root, profile: true) }
+      expect(reports.map { |report| report.performance_profile['scan_cache_status'] }).to eq(%w[miss hit])
+      reports.each do |report|
+        expect(report.findings).to be_empty
+        calls = report.graph.call_sites.select { |site| site.message == 'to_proc' }
+        expect(calls.map(&:receiver_name)).to contain_exactly('First', 'Second')
+        expect(calls.map(&:call_site_id).uniq.size).to eq(2)
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
+    end
+  end
+
+  it 'keeps keyword conversion in a test on the test path' do
+    with_project(files: {
+                   'lib/consumer.rb' => <<~RUBY,
+                     class Callback; def to_proc = ->(x) { x }; end
+                     class Consumer; def self.run(value:) = [1].map(&value); end
+                   RUBY
+                   'spec/run_spec.rb' => 'Consumer.run(value: Callback.new)'
+                 }) do |root|
+      expect(statuses(Necropsy.analyze(root: root))).to include('Callback#to_proc' => :test_only_reachable)
+    end
   end
 end

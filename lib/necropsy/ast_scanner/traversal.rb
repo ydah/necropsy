@@ -152,18 +152,41 @@ module Necropsy
       return unless operand
 
       fact = context.flow_result&.fact_for(operand)
-      if operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
-        index = context.method_parameters&.requireds&.index do |parameter|
-          parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == operand.name
+      parameter, position = argument_parameter(operand, context, fact)
+      signature = method_signatures[context.current_caller_id]
+      if parameter && signature
+        slots = (signature['block_conversions'] ||= [])
+        return if slots.any? { |slot| slot['position'] == position }
+
+        slot = { 'position' => position }
+        if parameter.respond_to?(:value)
+          default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
+          slot['default'] = argument_value_fact(parameter.value, context, default)
+          trailing = context.method_parameters.posts.size
+          slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
         end
-        signature = method_signatures[context.current_caller_id]
-        if index && signature
-          positions = (signature['block_conversions'] ||= [])
-          positions << index unless positions.include?(index)
-          return
-        end
+        slots << slot.compact
+        return
       end
       record_syntax_call(operand, context, 'to_proc', 'block_argument', fact)
+    end
+
+    def argument_parameter(operand, context, fact)
+      parameters = context.method_parameters
+      return unless parameters && operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
+
+      name = operand.name
+      parameters.requireds.each_with_index do |parameter, index|
+        return [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
+      end
+      parameters.optionals.each_with_index do |parameter, index|
+        return [parameter, parameters.requireds.size + index] if parameter.name == name
+      end
+      parameters.posts.each_with_index do |parameter, index|
+        return [parameter, index - parameters.posts.size] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
+      end
+      parameters.keywords.each { |parameter| return [parameter, name.to_s] if parameter.name == name }
+      nil
     end
 
     def native_container?(owner, type)

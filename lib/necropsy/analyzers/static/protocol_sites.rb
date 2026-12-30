@@ -44,8 +44,8 @@ module Necropsy
           end
         end
 
-        def derived_protocol_site(site, message, receiver, index: 0, receiver_site: site)
-          receiver_kind, receiver_name, receiver_metadata = protocol_receiver(receiver_site, receiver)
+        def derived_protocol_site(site, message, receiver, index: 0, receiver_site: site, receiver_fact: nil)
+          receiver_kind, receiver_name, receiver_metadata = protocol_receiver(receiver_site, receiver, receiver_fact)
           receiver_label = protocol_receiver_label(receiver)
           discriminator = "#{receiver_label}:#{index}" if index.positive?
           arity = site.metadata['chain_arity'] || site.metadata['enumerator_reader_arity']
@@ -104,7 +104,9 @@ module Necropsy
           end
         end
 
-        def protocol_receiver(site, receiver)
+        def protocol_receiver(site, receiver, fact = nil)
+          return receiver_from_fact(fact) if fact
+
           if receiver == :core_container
             owner = RubyProtocols.core_container_owner(site)
             return [:instance, owner, { 'receiver_candidates' => [owner], 'core_container' => true }]

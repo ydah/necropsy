@@ -89,12 +89,28 @@ module Necropsy
       metadata['arguments'] = call_arguments(values, offset: offset)
       return if values.empty?
 
-      facts = values.map { |argument| argument_value_fact(argument, context) }
+      facts = values.map do |argument|
+        if argument.is_a?(Prism::KeywordHashNode)
+          record_keyword_arguments(metadata, argument, context)
+          next
+        end
+        argument_value_fact(argument, context)
+      end
       metadata['argument_value_facts'] = facts if facts.any?
     end
 
-    def argument_value_fact(argument, context)
-      fact = context.flow_result&.fact_for(argument)
+    def record_keyword_arguments(metadata, argument, context)
+      keywords = {}
+      argument.elements.each do |pair|
+        next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+
+        keywords[pair.key.unescaped] = argument_value_fact(pair.value, context)
+      end
+      keywords.compact!
+      metadata['keyword_value_facts'] = keywords unless keywords.empty?
+    end
+
+    def argument_value_fact(argument, context, fact = context.flow_result&.fact_for(argument))
       return fact.to_h if fact&.exact_class_object?
       return compact_receiver_fact(fact) if fact&.exact
       return @collection_flow.possible_instances(fact) if fact
@@ -245,7 +261,7 @@ module Necropsy
     def record_initialize_call(node, context, receiver, site)
       return unless node.name == :new
 
-      metadata = site.metadata.slice('arguments', 'argument_value_facts').merge(
+      metadata = site.metadata.slice('arguments', 'argument_value_facts', 'keyword_value_facts').merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true
       )
