@@ -155,14 +155,17 @@ module Necropsy
           results.first if results.one?
         end
 
-        def resolve_returned_arguments(graph, site)
+        def each_returned_call(graph, site)
           metadata = site.metadata
+          unknown_rest = metadata.dig('forwarded_rest', 'uncertain')
+          unknown_keywords = metadata['uncertain_keyword_writes']
           if (writes = metadata.dig('forwarded_rest', 'writes')) && writes.any? { |_, edits| edits.any? { |edit| edit['from_result'] } }
             resolved = writes.transform_values do |edits|
               edits.filter_map do |edit|
                 next edit unless (key = edit['from_result'])
 
                 values = returned_arguments(graph, site, key)
+                unknown_rest = true unless values.is_a?(Array)
                 { edit.fetch('operation') => values } if values.is_a?(Array)
               end
             end
@@ -170,12 +173,21 @@ module Necropsy
           end
           if (sources = metadata['keyword_sources'])
             values = {}
+            fallbacks = []
             sources.each do |source|
               if source.is_a?(String)
                 values.delete(source)
+              elsif source['incoming_except']
+                fallbacks |= values.keys - source.fetch('incoming_except')
               else
                 result = returned_arguments(graph, site, source.fetch('from_result'))
-                values.merge!(result) if result.is_a?(Hash)
+                unless result.is_a?(Hash)
+                  unknown_keywords = true
+                  next
+                end
+
+                fallbacks -= result.keys
+                values.merge!(result)
               end
             end
             if values.any?
@@ -183,13 +195,35 @@ module Necropsy
               names = values.keys
               metadata['keyword_value_facts'] = metadata.fetch('keyword_value_facts', {}).merge(values)
               metadata['forwarded_parameters'] = metadata['forwarded_parameters']&.except(*names)
-              metadata['forwarded_keywords_except'] |= names if metadata['forwarded_keywords_except']
+              metadata['forwarded_keywords_except'] |= names - fallbacks if metadata['forwarded_keywords_except']
               metadata['argument_result_ids'] = metadata['argument_result_ids']&.except(*names)
               arguments = metadata.fetch('arguments')
               metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | names).sort)
             end
           end
-          metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
+          unless unknown_rest || unknown_keywords
+            yield metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
+            return
+          end
+
+          metadata = metadata.merge('possible_arguments' => true)
+          yield site.with(metadata: metadata)
+          fallback = metadata.merge('arguments' => metadata.fetch('arguments').merge('complete' => false))
+          fallback['forwarded_rest'] = metadata.fetch('forwarded_rest').except('writes') if unknown_rest
+          fallback['forwarded_keywords_except'] = graph.method_signatures.dig(site.caller_id, 'accepted_keywords') || [] if unknown_keywords
+          yield site.with(metadata: fallback)
+        end
+
+        def each_conversion_call(graph, site, &)
+          variants = site.metadata['conversion_arguments']
+          return each_returned_call(graph, site, &) unless variants
+
+          context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources',
+                                         'uncertain_keyword_writes', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
+                                         'unexpanded_positional_arguments')
+          variants.each do |arguments|
+            each_returned_call(graph, site.with(metadata: context.merge(arguments)), &)
+          end
         end
 
         def conversion_callers(graph, sites)
@@ -210,16 +244,7 @@ module Necropsy
               next if site.metadata['symbol_reference']
               next unless site.metadata['arguments'] || site.metadata['alias_method']
 
-              if (variants = site.metadata['conversion_arguments'])
-                variants.each do |arguments|
-                  context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources',
-                                                 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
-                                                 'unexpanded_positional_arguments')
-                  call = resolve_returned_arguments(graph, site.with(metadata: context.merge(arguments)))
-                  conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
-                end
-              else
-                call = resolve_returned_arguments(graph, site)
+              each_conversion_call(graph, site) do |call|
                 conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
               end
             end

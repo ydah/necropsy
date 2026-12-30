@@ -40,7 +40,8 @@ module Necropsy
                       [parameters.rest, parameters.keyword_rest].filter_map { |rest| rest.name if rest.respond_to?(:name) }
                     end
       @rest_names&.each { |name| @locals[name] = unbound_local(name) }
-      @rest_writes = nil
+      @rest_writes = @rest_reads = nil
+      @rest_steps = 0
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
       @fact_dependents = {}.compare_by_identity
@@ -410,8 +411,22 @@ module Necropsy
     end
 
     def rest_input(receiver, key)
-      while (entry = @rest_writes&.[](receiver))
-        consume_step!
+      return key unless @rest_writes&.key?(receiver)
+
+      @rest_reads ||= {}.compare_by_identity
+      value = prior_rest_input(receiver, key)
+      @rest_reads[receiver] = [key, value]
+      value
+    end
+
+    def prior_rest_input(receiver, key)
+      while (entry = @rest_writes[receiver])
+        cached = @rest_reads[receiver]
+        return cached.last if cached && cached.first == key
+
+        @rest_steps += 1
+        return ValueFact.unknown(:rest_read_budget) if @rest_steps > @max_steps
+
         receiver = entry.receiver
         name = entry.name
         args = entry.arguments

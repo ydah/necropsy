@@ -170,7 +170,9 @@ module Necropsy
       return unless result.kind == :container && result.exact && (entries = result.summary&.[]('entries'))
 
       values = result.summary['type'] == 'array' ? entries.values : entries.fetch('symbol')
-      compact = ->(fact) { fact if %w[instance_types class_object].include?(fact['kind']) && fact['exact'] }
+      return unless (values.is_a?(Array) ? values : values.values).all? { |fact| fact['exact'] }
+
+      compact = ->(fact) { fact if %w[instance_types class_object].include?(fact['kind']) }
       values.is_a?(Array) ? values.map(&compact) : values.transform_values(&compact)
     end
 

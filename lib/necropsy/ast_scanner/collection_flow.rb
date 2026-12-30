@@ -36,7 +36,11 @@ module Necropsy
       def escape(node, fact)
         key = source_key(node, fact)
         key ||= fact if fact&.kind == :container
-        @escaped[key] = true if key
+        @escaped[key] ||= node || true if key
+      end
+
+      def escaped_before?(fact, node)
+        @escaped.key?(fact) && !@escaped[fact].equal?(node)
       end
 
       def record_join(result, inputs)
@@ -194,6 +198,7 @@ module Necropsy
           end
           record_enumerator(node, context, site, receiver_fact)
         elsif (key = source_key(node.receiver, receiver_fact))
+          @escaped[key] ||= node.receiver if FlowInterpreter::MUTATING_CALLS.include?(node.name) || node.name.end_with?('!')
           if RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
             @reads << [key, site, captured_read?(node.receiver)]
           else

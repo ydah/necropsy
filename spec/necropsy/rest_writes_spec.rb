@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 RSpec.describe 'conversions after mutating rest arguments' do
-  def analyze(parameters, edit, forwarding, call, sink)
+  def analyze(parameters, edit, forwarding, call, sink, methods: nil)
     source = <<~RUBY
       class Callback
         def to_proc = ->(v) { v }
@@ -14,6 +14,7 @@ RSpec.describe 'conversions after mutating rest arguments' do
       end
       class Consumer < Parent
         def build = Callback.new
+        #{methods}
         def run(#{parameters})
           #{edit}
           #{forwarding}
@@ -247,5 +248,52 @@ RSpec.describe 'conversions after mutating rest arguments' do
         expect(findings['Callback#to_proc']).not_to eq(:unreachable)
       end
     end
+  end
+
+  [
+    ['*args', 'args.insert(0, nil); args.compact!', 'Callback.new', 'cb'],
+    ['*args', 'args.push(*[Callback.new]); args.shift', 'Callback.new', 'cb'],
+    ['*args', 'args.concat(args); args.shift', 'Callback.new', 'cb'],
+    ['*args', 'args.insert(0, Other.new); args.slice!(0)', 'Callback.new', 'cb'],
+    ['*args', 'first = args.shift(1); args.concat(first)', 'Callback.new', 'cb'],
+    ['*args', 'args.replace(setup(args.first))', 'Callback.new', 'cb', 'def setup(cb) = [cb]'],
+    ['*args', 'args.replace(setup)', 'Callback.new', 'cb', 'def setup = [build]'],
+    ['*args', 'list = setup; list[0] = Callback.new; args.replace(list)', 'Callback.new', 'cb', 'def setup = [Other.new]'],
+    ['*args', 'list = setup; alter(list); args.replace(list)', 'Callback.new', 'cb',
+     'def setup = [Other.new]; def alter(list) = list[0] = Callback.new'],
+    ['**opts', 'opts.replace(opts.compact)', 'cb: Callback.new', 'cb:'],
+    ['**opts', 'attrs = {cb: Callback.new}; opts.replace(attrs)', 'cb: Callback.new', 'cb:'],
+    ['**opts', 'opts.update(setup)', 'cb: Callback.new', 'cb:', 'def setup = {cb: build}'],
+    ['**opts', 'opts.merge!(setup(opts[:cb]))', 'cb: Callback.new', 'cb:', 'def setup(cb) = {cb: cb}'],
+    ['**opts', 'opts.update(setup); opts.merge!({**later})', 'cb: Callback.new', 'cb:',
+     'def setup = {cb: Other.new}; def later = {cb: build}'],
+    ['**opts', 'attrs = setup; attrs[:cb] = Callback.new; opts.merge!(attrs)', 'cb: Callback.new', 'cb:', 'def setup = {cb: Other.new}']
+  ].each do |parameters, edit, call, sink, methods|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "keeps possible inputs for #{edit} before #{forwarding}" do
+        findings = analyze(parameters, edit, forwarding, call, sink, methods: methods)
+        expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+      end
+    end
+  end
+
+  it 'lets a named keyword at bare super supersede a merge into the keyword rest' do
+    findings = analyze('cb:, **opts', 'opts.update(setup)', 'super', 'cb: Callback.new', 'cb:', methods: 'def setup = {cb: Other.new}')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
+
+  it 'honors a later incoming keyword when an earlier splat merged a returned hash' do
+    findings = analyze('**opts', 'copy = opts.dup; opts.update(setup)', 'super(**opts, **copy)',
+                       'cb: Callback.new', 'cb:', methods: 'def setup = {cb: Other.new}')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
+
+  it 'does not spend the method analysis budget rescanning previous writes' do
+    writes = (1..45).map { |index| "args[#{index}] = args.first" }.join("\n")
+    findings = analyze('*args', writes, 'cb = Callback.new; [1].map(&cb)', 'Other.new', 'cb')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
   end
 end

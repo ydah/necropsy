@@ -110,6 +110,7 @@ module Necropsy
 
       parameters.keywords.each do |parameter|
         name = parameter.name.to_s
+        metadata['keyword_sources']&.push(name)
         keywords[name] = super_argument_fact(metadata, context, locals, parameter, name)
       end
       metadata['keyword_value_facts'] = keywords if keywords.values.any?
@@ -255,6 +256,7 @@ module Necropsy
           rest_values(metadata, args, context, operation)
         end
       end
+      rest['uncertain'] = true if changes.length != writes.length
       (rest['writes'] ||= {})[rest.fetch('indices').last.to_s] = changes unless changes.empty?
     end
 
@@ -270,7 +272,7 @@ module Necropsy
       return unless fact&.origin == 'call_result'
 
       key = "rest:#{node.location.start_offset}"
-      @collection_flow.record_argument_result(metadata, key, node, fact)
+      @collection_flow.record_argument_result(metadata, key, node, fact) unless @collection_flow.escaped_before?(fact, node)
       key
     end
 
@@ -288,7 +290,10 @@ module Necropsy
         args = write.arguments
         case write.name
         when :[]=, :store
-          next unless args.size == 2 && write.key.is_a?(String)
+          unless args.size == 2 && write.key.is_a?(String)
+            metadata['uncertain_keyword_writes'] = true
+            next
+          end
 
           entries[write.key] = args.last
           sources << write.key if sources.any?
@@ -312,15 +317,22 @@ module Necropsy
                   sources << pair.key.unescaped if sources.any?
                 elsif pair.is_a?(Prism::AssocSplatNode) && (key = returned_argument_key(metadata, pair.value, context))
                   sources << { 'from_result' => key }
+                else
+                  metadata['uncertain_keyword_writes'] = true
                 end
               end
             elsif (key = returned_argument_key(metadata, arg, context))
               sources << { 'from_result' => key }
+            else
+              metadata['uncertain_keyword_writes'] = true
             end
           end
+        else
+          metadata['uncertain_keyword_writes'] = true
         end
       end
       if excluded
+        metadata['keyword_sources']&.push('incoming_except' => excluded.dup)
         earlier = metadata['forwarded_keywords_except']
         metadata['forwarded_keywords_except'] = earlier ? earlier & excluded : excluded
       end
