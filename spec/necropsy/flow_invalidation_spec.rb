@@ -173,6 +173,10 @@ RSpec.describe 'Invalidation of reflective flow facts' do
     'class Array; def hello = 1; end',
     'class Array; def map = 1; end',
     'class Array; def self.each = 1; end',
+    'class << Array; def each = 1; end',
+    'class Array; class << self; define_method(:each) { 1 }; end; end',
+    'class Array; method(:define_method).call(:map) { 1 }; end',
+    'module Hook; end; String.extend(Hook)',
     'module Nested; class Array; def each = 1; end; end',
     'Array.send(:new)',
     'Array.send(:define_method, :map) { 1 }',
@@ -207,6 +211,28 @@ RSpec.describe 'Invalidation of reflective flow facts' do
     ['lib/z_override.rb', 'class Array; def iterate = yield(Callback.new); alias_method :each, :iterate; end'],
     ['lib/z_override.rb', 'def install; Array.define_method(:each) { |&block| block.call(Callback.new) }; end; install'],
     ['lib/z_override.rb', 'class Array; def self.install; def each = yield(Callback.new); end; end; Array.install'],
+    ['lib/z_override.rb', <<~RUBY],
+      class Array
+        class << self
+          def install
+            define_method(:each) { |&block| block.call(Callback.new) }
+          end
+        end
+      end
+      Array.install
+    RUBY
+    ['lib/z_override.rb', 'class << Array; def install; self.define_method(:each) { |&b| b.call(Callback.new) }; end; end; Array.install'],
+    ['lib/z_override.rb', 'class Array; method(:define_method).call(:each) { |&b| b.call(Callback.new) }; end'],
+    ['lib/z_override.rb', <<~RUBY],
+      module Hook
+        def self.extended(receiver)
+          receiver.define_method(:each) { |&block| block.call(Callback.new) }
+        end
+      end
+      class Array
+        extend Hook
+      end
+    RUBY
     ['lib/a_override.rb', 'List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }; List = Class.new'],
     ['lib/z_override.rb', 'class Array; def map = yield(Callback.new); end', :map],
     ['lib/z_override.rb', 'class Array; def each = yield(Callback.new); end', :filter_map],
