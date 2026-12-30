@@ -265,7 +265,12 @@ module Necropsy
       return left if transfer?(left)
 
       right_branch = evaluate_branch(node.right)
-      join_branch_results([[left, @locals.dup, nil], right_branch])
+      value = join_branch_results([[left, @locals.dup, nil], right_branch])
+      if node.is_a?(Prism::OrNode) && left.origin == 'rest_element' && !right_branch.last && right_branch.first.exact_instance_types?
+        return left.with(summary: left.summary.merge('default' => right_branch.first.to_h, 'or_default' => true))
+      end
+
+      value
     end
 
     def unbound_local(name)
@@ -351,7 +356,7 @@ module Necropsy
       ValueFact.unknown(:call_result)
     end
 
-    RestWrite = Data.define(:receiver, :name, :arguments, :block)
+    RestWrite = Data.define(:receiver, :name, :arguments, :key)
     private_constant :RestWrite
 
     def rest_parameter?(fact)
@@ -394,6 +399,13 @@ module Necropsy
       case node
       when Prism::IntegerNode then node.value
       when Prism::SymbolNode then node.unescaped
+      else
+        fact = @value_facts[node]
+        return unless fact&.exact && fact.values.one?
+
+        return fact.values.first if fact.kind == :symbol_set
+
+        fact.values.first.to_i if fact.kind == :integer_set
       end
     end
 
@@ -405,9 +417,9 @@ module Necropsy
         args = entry.arguments
         case name
         when :[]=, :store
-          return @value_facts[args.last] if args.size == 2 && rest_key(args.first) == key
+          return @value_facts[args.last] if args.size == 2 && entry.key == key
         when :clear then return
-        when :delete then return if rest_key(args.first) == key
+        when :delete then return if entry.key == key
         when :replace, :merge!, :update
           if args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode)
             pair = args.first.elements.reverse_each.find { |item| item.is_a?(Prism::AssocNode) && rest_key(item.key) == key }
@@ -465,13 +477,18 @@ module Necropsy
         name = selector.last.to_sym
         args = args.drop(1)
       end
+      if block && %i[delete_if keep_if reject! select! filter!].include?(name)
+        name = :clear
+        conditional = true
+      end
+      conditional = true if block && %i[update merge!].include?(name)
       replaces = name == :replace || (name == :concat && @rest_writes&.[](receiver)&.name == :clear)
       source = @value_facts[args.first] if replaces && args.one?
       if source && rest_parameter?(source) && source.summary == receiver.summary
         updated = copy_rest(source)
       else
         updated = receiver.dup
-        (@rest_writes ||= {}.compare_by_identity)[updated] = RestWrite.new(receiver, name, args, block)
+        (@rest_writes ||= {}.compare_by_identity)[updated] = RestWrite.new(receiver, name, args, rest_key(args.first))
       end
       updated = uncertain_join(:conditional_rest_write, [receiver, updated]) if conditional
       @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }

@@ -225,22 +225,22 @@ module Necropsy
             'append' => args.drop(index + 1).map { |element| rest_value(metadata, element, context) }
           }
         when :[]=
-          next unless args.size == 2 && args.first.is_a?(Prism::IntegerNode)
+          next unless args.size == 2 && write.key.is_a?(Integer)
 
-          { 'store' => args.first.value, 'value' => rest_value(metadata, args.last, context) }
+          { 'store' => write.key, 'value' => rest_value(metadata, args.last, context) }
         when :clear then { 'replace' => [] }
         when :reverse! then { 'reverse' => true }
         when :pop, :shift, :rotate!
-          next unless args.empty? || (args.one? && args.first.is_a?(Prism::IntegerNode))
+          next unless args.empty? || (args.one? && write.key.is_a?(Integer))
 
-          count = args.first&.value || 1
+          count = write.key || 1
           { write.name.to_s => count } if write.name == :rotate! || count >= 0
         when :delete_at
-          { 'delete_at' => args.first.value } if args.first.is_a?(Prism::IntegerNode)
+          { 'delete_at' => write.key } if write.key.is_a?(Integer)
         when :insert
-          next unless args.first.is_a?(Prism::IntegerNode) && args.size > 1 && args.none?(Prism::SplatNode)
+          next unless write.key.is_a?(Integer) && args.size > 1 && args.none?(Prism::SplatNode)
 
-          { 'insert' => args.first.value, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context) } }
+          { 'insert' => write.key, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context) } }
         when :concat, :replace
           next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
 
@@ -272,18 +272,17 @@ module Necropsy
         args = write.arguments
         case write.name
         when :[]=, :store
-          entries[args.first.unescaped] = args.last if args.size == 2 && args.first.is_a?(Prism::SymbolNode)
+          entries[write.key] = args.last if args.size == 2 && write.key.is_a?(String)
         when :delete
-          next unless args.first.is_a?(Prism::SymbolNode)
+          next unless write.key.is_a?(String)
 
-          name = args.first.unescaped
-          entries.delete(name)
-          excluded&.push(name)
+          entries.delete(write.key)
+          excluded&.push(write.key)
         when :clear
           excluded = nil
           entries.clear
         when :update, :merge!, :replace
-          next unless args.one? && !write.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
+          next unless args.one? && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
 
           if write.name == :replace
             excluded = nil

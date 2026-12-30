@@ -260,6 +260,7 @@ module Necropsy
             if supplied
               source = site.metadata['forwarded_parameters']&.[](index.to_s)
               source = nil if fact && source&.fetch('fallback', false)
+              fact = slot['default'] if slot['or_default'] && !fact && !source
               break
             end
 

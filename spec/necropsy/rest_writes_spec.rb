@@ -229,4 +229,23 @@ RSpec.describe 'conversions after mutating rest arguments' do
       expect(findings).to include('Other#to_proc' => :unreachable)
     end
   end
+
+  [
+    ['*args', 'args[0] = args[0] || Other.new', 'Callback.new', 'cb'],
+    ['*args', 'args[0] = args[0] || Callback.new', 'nil', 'cb'],
+    ['**opts', 'opts[:cb] = opts[:cb] || Other.new', 'cb: Callback.new', 'cb:'],
+    ['**opts', 'opts[:cb] = opts[:cb] || Callback.new', '', 'cb:'],
+    ['**opts', 'key = :cb; opts[:cb] = Other.new; opts[key] = Callback.new', 'cb: Other.new', 'cb:'],
+    ['**opts', 'key = :cb; opts.delete(key)', 'cb: Other.new', 'cb: Callback.new'],
+    ['**opts', 'opts[:cb] = Other.new; opts.delete_if { true }', 'cb: Other.new', 'cb: Callback.new'],
+    ['**opts', 'opts[:cb] = Other.new; opts.merge!(cb: Callback.new) { |_, _, value| value }', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Callback.new; opts.merge!(cb: Other.new) { |_, value, _| value }', 'cb: Other.new', 'cb:']
+  ].each do |parameters, edit, call, sink|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "retains a possible callback after #{edit} before #{forwarding}" do
+        findings = analyze(parameters, edit, forwarding, call, sink)
+        expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+      end
+    end
+  end
 end
