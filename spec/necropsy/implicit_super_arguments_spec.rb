@@ -270,4 +270,21 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions through bare su
       expect(findings).to include('Other#to_proc' => :unreachable)
     end
   end
+
+  it 'does not let a string key hide an omitted symbol keyword' do
+    findings = analyze(<<~RUBY)
+      class Parent
+        def run(cb: Callback.new, **more) = [1].map(&cb)
+      end
+      class Child < Parent
+        def run(**opts)
+          opts = {"cb" => Other.new}
+          super
+        end
+      end
+      Child.new.run
+    RUBY
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
 end

@@ -120,6 +120,30 @@ module Necropsy
         (@possible_reads ||= []) << container if context.current_method_name && flow&.return_fact.equal?(container)
       end
 
+      def splat_variants(node, context)
+        return unless @joins && context.flow_result && node.arguments
+
+        reads = {}.compare_by_identity
+        node.arguments.arguments.each do |arg|
+          if arg.is_a?(Prism::SplatNode)
+            record_splat_read(reads, context, arg.expression)
+          elsif arg.is_a?(Prism::KeywordHashNode)
+            arg.elements.each { |pair| record_splat_read(reads, context, pair.value) if pair.is_a?(Prism::AssocSplatNode) }
+          end
+        end
+        return if reads.empty?
+
+        variants = [{}]
+        reads.each do |fact, operands|
+          choices = alternatives(fact)
+          next if choices.size > FlowInterpreter::MAX_ATOMS
+          break if variants.size * choices.size > FlowInterpreter::MAX_ATOMS**2
+
+          variants = variants.flat_map { |values| choices.map { |choice| values.merge(operands.to_h { |read| [read, choice] }) } }
+        end
+        variants unless variants.first.empty?
+      end
+
       def expanded_arguments(node, context, &)
         arguments = node.arguments&.arguments
         return EMPTY_ARGUMENT_NODES unless arguments
@@ -259,6 +283,11 @@ module Necropsy
         return unless range&.left.is_a?(Prism::IntegerNode) && range.right.is_a?(Prism::IntegerNode)
 
         [range.right.value - range.left.value + (range.exclude_end? ? 0 : 1), 0].max
+      end
+
+      def record_splat_read(reads, context, operand)
+        fact = context.flow_result.fact_for(operand)
+        (reads[fact] ||= []) << operand if @joins.key?(fact)
       end
 
       def expand_splats(arguments, flow, &mutable_splat)

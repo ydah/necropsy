@@ -160,16 +160,28 @@ module Necropsy
     end
   end
 
-  FlowResult = Data.define(:receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals) do
+  FlowResult = Data.define(:receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes) do
     def initialize(receiver_facts: {}, value_facts: {}, return_fact: ValueFact.unknown(:no_direct_return), issues: [], steps: 0,
-                   constant_facts: {}, super_locals: nil)
+                   constant_facts: {}, super_locals: nil, rest_writes: nil)
       receiver_facts = receiver_facts.dup.compare_by_identity.freeze
       value_facts = value_facts.dup.compare_by_identity.freeze
       super_locals = super_locals&.freeze
+      rest_writes = rest_writes&.freeze
       issues = Array(issues).map(&:to_s).uniq.sort.freeze
       steps = Integer(steps)
       constant_facts = constant_facts.transform_keys(&:to_s).freeze
       super
+    end
+
+    def writes_for(fact)
+      return unless rest_writes&.key?(fact)
+
+      calls = []
+      while (change = rest_writes[fact])
+        fact, call = change
+        calls << call
+      end
+      calls.reverse!
     end
 
     def fact_for(node)

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'forwarded_rest'
+
 module Necropsy
   module Analyzers
     module Static
@@ -12,7 +14,7 @@ module Necropsy
           arguments = site.metadata.fetch('arguments')
           count = arguments.fetch('positional_count')
           count -= 1 if site.metadata['unbound_receiver'] && site.message == 'bind_call'
-          count += 1 if arguments.fetch('keywords').any? && pack_keywords?(signature)
+          count += 1 if pack_keywords?(signature) && (arguments.fetch('keywords').any? || site.metadata['non_symbol_keywords'])
           count
         end
 
@@ -43,12 +45,12 @@ module Necropsy
           packed = excluded && self.class.pack_keywords?(signature) && site.metadata.dig('arguments', 'keywords').empty?
           0.upto(packed ? 1 : 0) do |extra|
             call = extra.zero? ? site : with_keyword_hash(site)
-            each_match(call, counts, required, target) do |size, count, origins|
+            each_match(call, counts, required, target) do |projection, count, origins|
               origins.each do |source, keys|
                 next if group && group != source
                 next if packed && keys && (keys - excluded).empty? != extra.zero?
 
-                yield call, size, count && [count, source], @sources.fetch(source)
+                yield call, projection, count && [count, source], @sources.fetch(source)
               end
             end
           end
@@ -80,23 +82,24 @@ module Necropsy
             minimum = required || signature&.fetch('minimum_positionals', 0) || 0
             first = ([minimum - fixed, 0].max + copies - 1) / copies
             last = required ? first : [first, positional_width(signature)].max
-            first.upto(last) { |size| yield size, nil, unknown }
+            first = 0 if rest['writes']
+            first.upto(last) { |size| yield ForwardedRest.new(rest, size), nil, unknown }
           end
-          if required && required > fixed && required != @limits[target]
+          if !rest['writes'] && required && required > fixed && required != @limits[target]
             size, remainder = (required - fixed).divmod(copies)
             count = size + rest.fetch('leading') + rest.fetch('trailing')
-            yield size, count, counts[count] if remainder.zero? && counts.key?(count)
+            yield ForwardedRest.new(rest, size), count, counts[count] if remainder.zero? && counts.key?(count)
             return
           end
 
           counts.each do |count, origins|
             next unless count
 
-            size = rest_size(rest, count)
-            expanded = fixed + (size * copies)
+            projection = ForwardedRest.new(rest, rest_size(rest, count))
+            expanded = fixed + (projection.size * copies)
             next if required && expanded != required && !(required == @limits[target] && expanded > required)
 
-            yield size, count, origins
+            yield projection, count, origins
           end
         end
 
@@ -116,7 +119,7 @@ module Necropsy
             inputs[[id, nil]] = [nil] if incoming.empty? || entry?(id)
             incoming.each do |site|
               rest = site.metadata['forwarded_rest']
-              implicit = site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
+              implicit = site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['conversion_arguments'])
               if rest || site.metadata['forwarded_keywords_except'] || implicit
                 (edges[site.caller_id] ||= []) << [id, site, rest]
                 width += rest.fetch('leading') + rest.fetch('trailing') + self.class.positional_count(site, @graph.method_signatures[id]) if rest
@@ -174,7 +177,11 @@ module Necropsy
           return [count, keys] unless rest || excluded
 
           expanded = self.class.positional_count(site, signature)
-          expanded += (rest_size(rest, count) - 1) * rest.fetch('indices').size if rest && count
+          if rest && count
+            size = rest_size(rest, count)
+            size = ForwardedRest.new(rest, size).size if rest['writes']
+            expanded += (size - 1) * rest.fetch('indices').size
+          end
           expanded = nil if rest && !count
           explicit = site.metadata.dig('arguments', 'keywords')
           forwarded = excluded ? keys && (keys - excluded) : []

@@ -85,6 +85,19 @@ module Necropsy
     end
 
     def record_call_arguments(metadata, context, node, offset: 0)
+      if (variants = @collection_flow.splat_variants(node, context))
+        metadata['conversion_arguments'] = variants.map do |values|
+          variant = context.dup
+          variant.flow_result = context.flow_result.with(value_facts: context.flow_result.value_facts.merge(values))
+          arguments = { 'possible_arguments' => true }
+          record_expanded_arguments(arguments, variant, node, offset)
+          arguments
+        end
+      end
+      record_expanded_arguments(metadata, context, node, offset)
+    end
+
+    def record_expanded_arguments(metadata, context, node, offset)
       complete = true
       mutable_positionals = false
       values = @collection_flow.expanded_arguments(node, context) do |kind|
@@ -113,11 +126,14 @@ module Necropsy
         next unless rest.respond_to?(:name) && rest.name
 
         value = variants.first[rest.name]
-        next unless value&.kind == :container && (choices = @collection_flow.alternatives(value))
+        choices = @collection_flow.alternatives(value)
+        next unless choices && choices.size <= FlowInterpreter::MAX_ATOMS
 
         variants = variants.flat_map { |locals| choices.map { |choice| locals.merge(rest.name => choice) } }
       end
-      variants.map { |locals| super_arguments_for(context, parameters, locals) }.uniq
+      arguments = variants.map { |locals| super_arguments_for(context, parameters, locals) }.uniq
+      arguments.each { |variant| variant['possible_arguments'] = true } if arguments.size > 1
+      arguments
     end
 
     def super_arguments_for(context, parameters, locals)
@@ -138,6 +154,7 @@ module Necropsy
           metadata['forwarded_rest'] = {
             'indices' => [positionals.size], 'leading' => leading.size, 'trailing' => parameters.posts.size
           }
+          record_rest_writes(metadata, metadata.fetch('forwarded_rest'), context, locals[parameters.rest.name]) unless forwarding
           positionals << nil
         end
       end
@@ -147,7 +164,7 @@ module Necropsy
       metadata['argument_value_facts'] = positionals if positionals.any?
       keywords = implicit_super_keywords(metadata, context, locals, parameters, forwarding)
       metadata['arguments'] = {
-        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] || metadata['unknown_zsuper_keywords']),
+        'complete' => !(metadata['forwarded_rest'] || metadata['forwarded_keywords_except'] || metadata['non_symbol_keywords']),
         'positional_count' => positionals.size,
         'keywords' => keywords
       }
@@ -163,10 +180,11 @@ module Necropsy
           rest.summary.fetch('entries').fetch('symbol').each do |name, entry|
             keywords[name] = super_rest_entry(metadata, context, name, entry) unless signature_keywords.include?(name)
           end
-          metadata['unknown_zsuper_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
+          metadata['non_symbol_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
         elsif rest&.kind != :nil
           metadata['uncertain_super_keywords'] = true if rest
           metadata['forwarded_keywords_except'] = signature_keywords
+          record_keyword_writes(metadata, context, locals[parameters.keyword_rest.name], keywords) unless forwarding
         end
       end
 
@@ -212,7 +230,13 @@ module Necropsy
       return entry if entry['exact']
 
       binding = parameter_binding(context.method_parameters, entry.dig('summary', 'local').to_sym) if entry['origin'] == 'unbound_local'
-      slot = binding ? bound_parameter_slot(*binding, context) : { 'position' => index, 'possible' => true }
+      slot = if entry['origin'] == 'rest_element'
+               entry.fetch('summary')
+             elsif binding
+               bound_parameter_slot(*binding, context)
+             else
+               { 'position' => index, 'possible' => true }
+             end
       (metadata['forwarded_parameters'] ||= {})[index.to_s] = slot
       nil
     end
@@ -254,6 +278,7 @@ module Necropsy
       rest = metadata['forwarded_rest'] ||= {
         'indices' => [], 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
       }
+      record_rest_writes(metadata, rest, context, context.flow_result&.fact_for(argument.expression)) if argument.is_a?(Prism::SplatNode)
       rest.fetch('indices') << index
     end
 
@@ -264,19 +289,104 @@ module Necropsy
       rest.name && parameter_name(operand, context, context.flow_result&.fact_for(operand)) == rest.name
     end
 
+    def record_rest_writes(metadata, rest, context, fact)
+      writes = context.flow_result&.writes_for(fact)
+      return unless writes
+
+      changes = writes.filter_map do |call|
+        if call.is_a?(Prism::ArrayNode)
+          index = call.elements.index { |element| element.is_a?(Prism::SplatNode) }
+          next {
+            'prepend' => call.elements.take(index).map { |element| rest_value(metadata, element, context) },
+            'append' => call.elements.drop(index + 1).map { |element| rest_value(metadata, element, context) }
+          }
+        end
+        args = arguments(call)
+        case call.name
+        when :[]=
+          next unless args.size == 2 && args.first.is_a?(Prism::IntegerNode)
+
+          { 'store' => args.first.value, 'value' => rest_value(metadata, args.last, context) }
+        when :clear then { 'replace' => [] }
+        when :concat, :replace
+          next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
+
+          operation = call.name == :concat ? 'append' : 'replace'
+          { operation => args.first.elements.map { |element| rest_value(metadata, element, context) } }
+        when :<<, :append, :push, :prepend, :unshift
+          next if args.any?(Prism::SplatNode)
+
+          operation = %i[prepend unshift].include?(call.name) ? 'prepend' : 'append'
+          { operation => args.map { |arg| rest_value(metadata, arg, context) } }
+        end
+      end
+      rest['writes'] = changes unless changes.empty?
+    end
+
+    def rest_value(metadata, node, context)
+      fact = context.flow_result.fact_for(node)
+      if fact&.origin == 'call_result'
+        key = "rest:#{node.location.start_offset}"
+        @collection_flow.record_argument_result(metadata, key, node, fact)
+        return { 'argument_result' => key }
+      end
+      parameter_slot(node, context, fact) || argument_value_fact(node, context, fact)
+    end
+
+    def record_keyword_writes(metadata, context, fact, keywords)
+      writes = context.flow_result&.writes_for(fact)
+      return unless writes
+
+      entries = {}
+      writes.each do |call|
+        args = arguments(call)
+        case call.name
+        when :[]=, :store
+          entries[args.first.unescaped] = args.last if args.size == 2 && args.first.is_a?(Prism::SymbolNode)
+        when :delete
+          next unless args.first.is_a?(Prism::SymbolNode)
+
+          name = args.first.unescaped
+          entries.delete(name)
+          metadata['forwarded_keywords_except']&.push(name)
+        when :clear
+          metadata.delete('forwarded_keywords_except')
+          entries.clear
+        when :update, :merge!, :replace
+          next unless args.one? && !call.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
+
+          if call.name == :replace
+            metadata.delete('forwarded_keywords_except')
+            entries.clear
+          end
+          args.first.elements.each do |pair|
+            entries[pair.key.unescaped] = pair.value if pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+          end
+        end
+      end
+      entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
+      if (arguments = metadata['arguments'])
+        metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | entries.keys).sort)
+      end
+    end
+
+    def record_keyword_value(metadata, context, keywords, name, argument)
+      metadata['forwarded_keywords_except']&.push(name)
+      metadata['forwarded_parameters']&.delete(name)
+      metadata['argument_result_ids']&.delete(name)
+      keywords[name] = call_argument_fact(argument, context, metadata, name)
+    end
+
     def record_keyword_arguments(metadata, argument, context)
       keywords = {}
       argument.elements.each do |pair|
         if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
           metadata['forwarded_keywords_except'] = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+          record_keyword_writes(metadata, context, context.flow_result&.fact_for(pair.value), keywords)
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 
-        name = pair.key.unescaped
-        metadata['forwarded_keywords_except']&.push(name)
-        metadata['forwarded_parameters']&.delete(name)
-        metadata['argument_result_ids']&.delete(name)
-        keywords[name] = call_argument_fact(pair.value, context, metadata, name)
+        record_keyword_value(metadata, context, keywords, pair.key.unescaped, pair.value)
       end
       keywords.compact!
       metadata['keyword_value_facts'] = keywords unless keywords.empty?
@@ -284,7 +394,7 @@ module Necropsy
 
     def call_argument_fact(argument, context, metadata, position)
       fact = context.flow_result&.fact_for(argument)
-      if context.method_parameters && argument.is_a?(Prism::LocalVariableReadNode) && (slot = parameter_slot(argument, context, fact))
+      if context.method_parameters && (slot = parameter_slot(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
       end
@@ -446,7 +556,7 @@ module Necropsy
 
       metadata = site.metadata.slice(
         'arguments', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
-        'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'unexpanded_positional_arguments'
+        'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'unexpanded_positional_arguments', 'conversion_arguments'
       ).merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true

@@ -1,0 +1,122 @@
+# frozen_string_literal: true
+
+RSpec.describe 'conversions after mutating rest arguments' do
+  def analyze(parameters, edit, forwarding, call, sink)
+    source = <<~RUBY
+      class Callback
+        def to_proc = ->(v) { v }
+      end
+      class Other
+        def to_proc = ->(v) { v }
+      end
+      class Parent
+        def run(#{sink}) = [1].map(&cb)
+      end
+      class Consumer < Parent
+        def build = Callback.new
+        def run(#{parameters})
+          #{edit}
+          #{forwarding}
+        end
+      end
+      Consumer.new.run(#{call})
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      report.findings.to_h { |finding| [finding.node.symbol_id, finding.classification] }
+    end
+  end
+
+  [
+    ['*args', 'args[0] = Callback.new', 'Other.new', 'cb'],
+    ['*args', 'args[0] = Callback.new', '', 'cb'],
+    ['*args', 'args[-1] = Callback.new', 'Other.new, Other.new', 'first, cb'],
+    ['*args', 'args << Callback.new', '', 'cb'],
+    ['*args', 'args.push(Callback.new)', 'Other.new', 'first, cb'],
+    ['*args', 'args.unshift(Callback.new)', 'Other.new', 'cb, last'],
+    ['*args', 'args.replace([Callback.new])', 'Other.new, Other.new', 'cb'],
+    ['*args', 'args.concat([Other.new, Callback.new])', '', 'first, cb'],
+    ['*args', 'copy = args; copy[0] = Callback.new', 'Other.new', 'cb'],
+    ['first, *args', 'args << first', 'Callback.new', 'first, cb'],
+    ['*args', 'args.unshift(Other.new)', 'Callback.new', 'first, cb'],
+    ['*args', 'args[1] = Other.new', 'Callback.new', 'cb, second'],
+    ['*args', 'args[0] = Other.new; args[0] = Callback.new', 'Other.new', 'cb'],
+    ['*args', 'args << Other.new; args.unshift(Callback.new)', '', 'cb, last']
+  ].each do |parameters, edit, call, sink|
+    ['super', parameters.start_with?('first') ? 'super(first, *args)' : 'super(*args)'].each do |forwarding|
+      it "tracks #{edit} in (#{parameters}) before #{forwarding} to (#{sink}) from (#{call})" do
+        findings = analyze(parameters, edit, forwarding, call, sink)
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
+
+  ['opts[:cb] = Callback.new', 'opts.store(:cb, Callback.new)', 'opts.update(cb: Callback.new)',
+   'opts.merge!(cb: Callback.new)', 'opts.replace({cb: Callback.new})', 'copy = opts; copy[:cb] = Callback.new'].each do |edit|
+    ['super', 'super(**opts)'].each do |forwarding|
+      it "tracks #{edit} before #{forwarding}" do
+        findings = analyze('**opts', edit, forwarding, 'cb: Other.new', 'cb:')
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
+
+  it 'retains the default after clearing keyword rest' do
+    findings = analyze('**opts', 'opts.clear', 'super', 'cb: Other.new', 'cb: Callback.new')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
+
+  it 'keeps an explicit nil distinct from an omitted element' do
+    findings = analyze('*args', 'args[0] = nil', 'super(*args)', 'Other.new', 'cb = Callback.new')
+    expect(findings).to include('Callback#to_proc' => :unreachable, 'Other#to_proc' => :unreachable)
+  end
+
+  [
+    ['*args', 'args[0] = Callback.new if flag', 'Other.new', 'cb'],
+    ['*args', 'args[0] = Other.new unless flag', 'Callback.new', 'cb'],
+    ['*args', 'args << Callback.new if flag', '', 'cb'],
+    ['*args', 'args = [Callback.new] if flag', 'Other.new', 'cb'],
+    ['*args', 'args = flag ? [Callback.new] : [Other.new]', 'Other.new', 'cb'],
+    ['**opts', 'opts[:cb] = Callback.new if flag', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Other.new unless flag', 'cb: Callback.new', 'cb:'],
+    ['**opts', 'opts = flag ? {cb: Callback.new} : {cb: Other.new}', 'cb: Other.new', 'cb:']
+  ].each do |parameters, edit, call, sink|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "preserves the input at #{forwarding} when #{edit}" do
+        findings = analyze(parameters, "flag = ARGV.empty?; #{edit}", forwarding, call, sink)
+        expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+      end
+    end
+  end
+
+  it 'does not change earlier calls when updating a rest argument' do
+    findings = analyze('*args', 'super; args[0] = Other.new', 'super', 'Callback.new', 'cb')
+    expect(findings).not_to have_key('Callback#to_proc')
+    expect(findings).not_to have_key('Other#to_proc')
+  end
+
+  [
+    ['*args', 'args[0] = build', 'Other.new', 'cb'],
+    ['*args', 'cb = build; args[0] = cb', 'Other.new', 'cb'],
+    ['*args', 'args << build', '', 'cb'],
+    ['*args', 'args.unshift(build)', 'Other.new', 'cb, last'],
+    ['**opts', 'opts.delete(:cb)', 'cb: Other.new', 'cb: Callback.new'],
+    ['*args', 'args = args.dup; args[0] = Callback.new', 'Other.new', 'cb'],
+    ['*args', 'args = [*args]; args[0] = Callback.new', 'Other.new', 'cb'],
+    ['*args', 'args = [Callback.new, *args]', 'Other.new', 'cb, last'],
+    ['*args', 'args = [args[0]]', 'Callback.new', 'cb'],
+    ['**opts', 'opts = opts.dup; opts[:cb] = Callback.new', 'cb: Other.new', 'cb:']
+  ].each do |parameters, edit, call, sink|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "follows #{edit} before #{forwarding}" do
+        findings = analyze(parameters, edit, forwarding, call, sink)
+        expect(findings).not_to have_key('Callback#to_proc')
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
+end

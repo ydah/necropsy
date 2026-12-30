@@ -108,6 +108,20 @@ RSpec.describe Necropsy::FlowInterpreter do
     )
   end
 
+  it 'keeps both the assignment and alternative paths of an unless expression' do
+    source = Prism.parse(<<~RUBY).value
+      service = Original.new
+      service = Updated.new unless enabled
+      unless ready
+        service
+      else
+        Fallback.new
+      end
+    RUBY
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+    expect(result.return_fact).to have_attributes(kind: :instance_types, values: %w[Fallback Original Updated], exact: true)
+  end
+
   it 'preserves the unmatched path of a case without an else clause' do
     source = Prism.parse(<<~RUBY).value
       service = OriginalService.new

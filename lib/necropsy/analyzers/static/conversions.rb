@@ -126,7 +126,7 @@ module Necropsy
               (inputs[entry.call_site_id] ||= [entry, []]).last << [receiver, slot['default'].merge('origin' => 'possible_collection_input')]
             end
             callers[target.name].fetch(id, []).each do |site|
-              if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
+              if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['conversion_arguments'])
                 pending << [site.caller_id, slot, requirement]
                 next
               end
@@ -165,9 +165,12 @@ module Necropsy
               next if site.metadata['symbol_reference']
               next unless site.metadata['arguments'] || site.metadata['alias_method']
 
-              if (variants = site.metadata['zsuper_arguments'])
+              if (variants = site.metadata['conversion_arguments'])
                 variants.each do |arguments|
-                  call = site.with(metadata: site.metadata.merge(arguments))
+                  context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except',
+                                                 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
+                                                 'unexpanded_positional_arguments')
+                  call = site.with(metadata: context.merge(arguments))
                   conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
                 end
               else
@@ -197,11 +200,12 @@ module Necropsy
 
         def each_block_operand(graph, arities, site, slot, id, requirement)
           signature = graph.method_signatures[id]
+          slot = slot.merge('possible' => true) if site.metadata['possible_arguments']
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
           if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
-            arities.each_size(site, requirement, id) do |call, size, required, origins|
+            arities.each_size(site, requirement, id) do |call, projection, required, origins|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
-              operand = block_operand(graph, call, input, signature, size)
+              operand = block_operand(graph, call, input, signature, projection)
               yield(*operand, required, origins) if operand
             end
             return
@@ -223,7 +227,7 @@ module Necropsy
           yield receiver, fact&.merge('origin' => 'possible_collection_input'), source&.merge('possible' => true)
         end
 
-        def block_operand(graph, site, slot, signature = nil, rest_size = nil)
+        def block_operand(graph, site, slot, signature = nil, projection = nil)
           position = slot.fetch('position')
           receiver = fact = source = forwarded = nil
           step = 0
@@ -232,17 +236,20 @@ module Necropsy
               index = position
               receiver = "keyword_#{position}"
               supplied = site.metadata.dig('arguments', 'keywords').include?(position)
-              return if !supplied && site.metadata['unknown_zsuper_keywords']
-
               excluded = site.metadata['forwarded_keywords_except']
               (forwarded ||= []) << position if excluded && !excluded.include?(position)
               fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position) if supplied
             else
-              index = positional_input(site, slot, signature, rest_size, position)
+              index = positional_input(site, slot, signature, projection, position)
               return unless index
 
               if index.is_a?(Hash)
-                source = index
+                if index.key?('kind') || index['argument_result']
+                  receiver = [:argument, position]
+                  fact = index['argument_result'] ? argument_result(graph, site, index['argument_result']) : index
+                else
+                  source = index
+                end
                 break
               end
 
@@ -289,16 +296,16 @@ module Necropsy
           slot
         end
 
-        def positional_input(site, slot, signature, rest_size, position)
+        def positional_input(site, slot, signature, projection, position)
           from_end = position.negative?
           bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
           arguments = site.metadata.fetch('arguments')
           count = ForwardedArities.positional_count(site, signature)
           rest = site.metadata['forwarded_rest']
-          if rest_size
-            count += rest.fetch('indices').length * (rest_size - 1)
-            separated_keywords = site.metadata['zsuper_arguments'] && signature&.fetch('accepts_keywords', false)
+          if projection
+            count += rest.fetch('indices').length * (projection.size - 1)
+            separated_keywords = site.metadata['zsuper'] && signature&.fetch('accepts_keywords', false)
             known = signature&.fetch('complete', false) && bound_receiver.zero? && (separated_keywords || arguments.fetch('keywords').empty?)
             return if known && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(count)
           end
@@ -308,17 +315,14 @@ module Necropsy
           return :default if slot['presence_index'] && position == slot['position'] && slot['presence_index'] >= last
 
           index = position + offset
-          return index unless rest_size
+          return index unless projection
 
           rest.fetch('indices').each do |start|
             break if index < start
 
-            if index < start + rest_size
-              offset = from_end ? -rest_size - rest.fetch('trailing') : rest.fetch('leading')
-              return { 'position' => offset + index - start }
-            end
+            return projection.input(index - start, from_end: from_end) if index < start + projection.size
 
-            index -= rest_size - 1
+            index -= projection.size - 1
           end
           index
         end

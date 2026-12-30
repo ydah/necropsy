@@ -45,8 +45,8 @@ module Necropsy
             if (arguments = site.metadata['unexpanded_positional_arguments'])
               site.metadata['unexpanded_positional_arguments'] = copy_argument_sources(arguments, ids)
             end
-            if (variants = site.metadata['zsuper_arguments'])
-              site.metadata['zsuper_arguments'] = variants.map { |arguments| copy_argument_sources(arguments, ids) }
+            if (variants = site.metadata['conversion_arguments'])
+              site.metadata['conversion_arguments'] = variants.map { |arguments| copy_argument_sources(arguments, ids) }
             end
           end
         end
@@ -186,6 +186,8 @@ module Necropsy
     end
 
     def parameter_slot(operand, context, fact)
+      return fact.summary.dup if fact&.origin == 'rest_element'
+
       parameter, position = argument_parameter(operand, context, fact)
       return unless parameter
 
@@ -359,7 +361,7 @@ module Necropsy
       method_context.visibility = :public
       method_context.module_function = false
       method_context.static_ancestry = false
-      method_context.flow_result = flow_result_for(node.body, method_context.lexical_nesting)
+      method_context.flow_result = flow_result_for(node.body, method_context.lexical_nesting, parameters: node.parameters)
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
@@ -702,7 +704,7 @@ module Necropsy
         metadata = { 'super' => true, 'zsuper' => zsuper }
         if zsuper
           metadata['arguments'] = incomplete_arguments
-          metadata['zsuper_arguments'] = implicit_super_arguments(node, context) if method_signatures.key?(context.current_caller_id)
+          metadata['conversion_arguments'] = implicit_super_arguments(node, context) if method_signatures.key?(context.current_caller_id)
         else
           record_call_arguments(metadata, context, node)
         end

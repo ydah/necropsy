@@ -32,9 +32,15 @@ module Necropsy
       @allow_constant_writes = allow_constant_writes
     end
 
-    def analyze(body)
+    def analyze(body, parameters: nil)
       @locals = {}
       @unbound_locals = nil
+      @parameters = parameters
+      @rest_names = if parameters&.rest || parameters&.keyword_rest
+                      [parameters.rest, parameters.keyword_rest].filter_map { |rest| rest.name if rest.respond_to?(:name) }
+                    end
+      @rest_names&.each { |name| @locals[name] = unbound_local(name) }
+      @rest_writes = nil
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
       @fact_dependents = {}.compare_by_identity
@@ -53,6 +59,7 @@ module Necropsy
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
         super_locals: @super_locals,
+        rest_writes: @rest_writes,
         return_fact: return_fact(value),
         issues: @issues,
         steps: @steps,
@@ -63,6 +70,7 @@ module Necropsy
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
         super_locals: @super_locals,
+        rest_writes: @rest_writes,
         return_fact: ValueFact.unknown(:step_budget),
         issues: [*@issues, 'step_budget'],
         steps: @steps,
@@ -88,7 +96,9 @@ module Necropsy
               when Prism::BeginNode
                 node.rescue_clause || node.ensure_clause ? evaluate_unsupported(node) : evaluate(node.statements)
               when Prism::IfNode
-                evaluate_if(node)
+                evaluate_conditional(node, node.subsequent)
+              when Prism::UnlessNode
+                evaluate_conditional(node, node.else_clause)
               when Prism::CaseNode
                 evaluate_case(node)
               when Prism::ElseNode
@@ -193,12 +203,12 @@ module Necropsy
       evaluate(node.statements)
     end
 
-    def evaluate_if(node)
+    def evaluate_conditional(node, alternative)
       predicate = evaluate(node.predicate)
       return predicate if transfer?(predicate)
 
       branches = [evaluate_branch(node.statements)]
-      branches << (node.subsequent ? evaluate_branch(node.subsequent) : implicit_branch)
+      branches << (alternative ? evaluate_branch(alternative) : implicit_branch)
       join_branch_results(branches)
     end
 
@@ -298,7 +308,16 @@ module Necropsy
       end
       return callable_result(receiver_fact) if lambda
 
-      invalidate_mutable_fact(receiver_fact) if mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
+      mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
+      if @rest_names && rest_parameter?(receiver_fact)
+        record_rest_write(node, receiver_fact) if mutates
+        return receiver_fact if node.name == :itself && arguments.empty?
+        return copy_rest(receiver_fact) if %i[dup clone].include?(node.name) && arguments.empty?
+
+        element = rest_element(node, receiver_fact, arguments)
+        return element if element
+      end
+      invalidate_mutable_fact(receiver_fact) if mutates
       return ControlTransfer.new(kind: :raise, fact: ValueFact.unknown(:raised)) if node.name == :raise && !node.receiver
 
       if node.name == :freeze && arguments.empty? && !node.block && receiver_fact&.exact &&
@@ -324,6 +343,50 @@ module Necropsy
       return concatenate_strings(receiver_fact, arguments.first) if node.name == :+ && receiver_fact
 
       ValueFact.unknown(:call_result)
+    end
+
+    def rest_parameter?(fact)
+      return false unless fact&.origin == 'unbound_local'
+
+      name = fact.summary.fetch('local').to_sym
+      @rest_names.include?(name) && !@block_scopes&.any? { |block, _| block.locals.include?(name) }
+    end
+
+    def rest_element(node, receiver, arguments)
+      return if @rest_writes&.key?(receiver)
+
+      key = case node.name
+            when :first then 0 if arguments.empty?
+            when :last then -1 if arguments.empty?
+            when :[], :fetch
+              arguments.first if arguments.one?
+            end
+      return unless key
+
+      name = receiver.summary.fetch('local').to_sym
+      if @parameters.rest.is_a?(Prism::RestParameterNode) && @parameters.rest.name == name
+        index = key.is_a?(Prism::IntegerNode) ? key.value : key
+        return unless index.is_a?(Integer)
+
+        leading = @parameters.requireds.size + @parameters.optionals.size
+        trailing = @parameters.posts.size
+        slot = { 'position' => index + (index.negative? ? -trailing : leading), 'leading' => leading, 'trailing' => trailing }
+      elsif key.is_a?(Prism::SymbolNode) && @parameters.keywords.none? { |param| param.name.to_s == key.unescaped }
+        slot = { 'position' => key.unescaped }
+      end
+      ValueFact.new(kind: :unknown, exact: false, origin: :rest_element, summary: slot) if slot
+    end
+
+    def copy_rest(receiver)
+      copy = receiver.dup
+      @rest_writes[copy] = @rest_writes[receiver] if @rest_writes&.key?(receiver)
+      copy
+    end
+
+    def record_rest_write(node, receiver)
+      updated = receiver.dup
+      (@rest_writes ||= {}.compare_by_identity)[updated] = [receiver, node]
+      @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
     end
 
     def concatenate_strings(receiver_fact, argument)
@@ -400,7 +463,18 @@ module Necropsy
 
         fact
       end
-      return ValueFact.unknown(:array_splat) if node.contains_splat?
+      if node.contains_splat?
+        if @rest_names && elements.one?(Prism::SplatNode)
+          expansion = elements.find { |item| item.is_a?(Prism::SplatNode) }
+          rest = @value_facts[expansion.expression]
+          if rest_parameter?(rest) && @parameters.rest.is_a?(Prism::RestParameterNode) && @parameters.rest.name.to_s == rest.summary['local']
+            copy = rest.dup
+            (@rest_writes ||= {}.compare_by_identity)[copy] = [rest, node]
+            return copy
+          end
+        end
+        return ValueFact.unknown(:array_splat)
+      end
       return ValueFact.unknown(:array_budget) if elements.length > MAX_ATOMS
 
       entries = element_facts.each_with_index.to_h { |fact, index| [index.to_s, fact] }
@@ -449,11 +523,7 @@ module Necropsy
     def record_super_locals(node)
       locals = @locals
       @block_scopes&.reverse_each { |block, outer| locals = outer.merge(locals.except(*block.locals)) }
-      (@super_locals ||= {}.compare_by_identity)[node] = locals.transform_values do |value|
-        fact = current_fact(value)
-        @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container && @joined_facts.key?(fact)
-        fact
-      end
+      (@super_locals ||= {}.compare_by_identity)[node] = locals.transform_values { |value| current_fact(value) }
     end
 
     def evaluate_callable(node, locals: nil)
@@ -833,6 +903,7 @@ module Necropsy
         return ValueFact.unknown(:atom_budget) if sources.size > MAX_ATOMS
       end
       @joined_facts[fact] = sources.keys
+      @on_uncertain_join&.call(fact, @joined_facts[fact]) if @rest_names && fact.kind == :container
       sources.each_key { |source| track_fact_dependency(source, fact) }
       fact
     end
