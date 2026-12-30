@@ -51,12 +51,12 @@ module Necropsy
           message = KERNEL_CONVERSIONS.fetch(site.message)
           conversion = derived_protocol_site(site, message, [:argument, 0], index: index, receiver_fact: fact)
           lookup = graph.method_lookup(conversion)
-          return [] if lookup.reason == 'constructor_result_unproven'
+          unproven = lookup.reason == 'constructor_result_unproven'
 
           targets = site.test ? lookup.targets : lookup.targets.reject(&:test)
           string = message == 'to_str'
           calls = conversion_hooks(graph, conversion)
-          uncertain = calls.any? || targets.any? do |target|
+          uncertain = unproven || calls.any? || targets.any? do |target|
             !lookup.complete? || graph.method_signatures.dig(target.graph_id, 'conditional_definition')
           end
           unless uncertain || message == 'to_hash'
@@ -65,7 +65,7 @@ module Necropsy
             uncertain = graph.possibly_unavailable?(conversion, entries)
           end
           conversion.metadata['possible_conversion'] = true if uncertain
-          calls << conversion if targets.any? || calls.any?
+          calls << conversion if unproven || targets.any? || calls.any?
           return calls if message == 'to_hash'
 
           arity_mismatch = lookup.rejected_targets.any? do |target|
@@ -80,7 +80,7 @@ module Necropsy
           hooks = string ? conversion_hooks(graph, fallback) : implicit_sites(fallback, graph: graph)
           callbacks = [fallback, *hooks].select do |callback|
             result = graph.method_lookup(callback)
-            result.reason == 'core_protocol' || result.targets.any? { |target| callback.test || !target.test }
+            %w[core_protocol constructor_result_unproven].include?(result.reason) || result.targets.any? { |target| callback.test || !target.test }
           end
           callbacks.unshift(fallback) if callbacks.any? && !callbacks.first.equal?(fallback)
           callbacks.each { |call| call.metadata['possible_conversion'] = true } if uncertain || (!results.empty? && results != ['nil'])
@@ -111,13 +111,13 @@ module Necropsy
         def conversion_result(graph, site, constructors: true)
           return unless site
 
-          results = returned_values(graph, site, elements: true, constructors: constructors) do |signature, call, pending|
+          results = returned_values(graph, site, elements: true, constructors: constructors) do |signature, call, pending, parents|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
               ValueFact.instance_types(owners).to_h if owners&.any?
             elsif (slot = signature&.[]('returned_parameter')) && call.metadata['arguments']
-              returned_parameter(graph, call, slot, signature, pending)
+              returned_parameter(graph, call, slot, signature, pending, parents)
             else
               signature&.fetch('conversion_return', nil)
             end
@@ -127,14 +127,34 @@ module Necropsy
           ValueFact.possible_receivers(results)
         end
 
-        def returned_parameter(graph, site, slot, signature, pending)
+        def returned_parameter(graph, site, slot, signature, pending, parents)
+          slots = [slot]
           facts = []
-          each_conversion_call(graph, site) do |call|
-            rest = call.metadata['forwarded_rest']
-            projection = ForwardedRest.new(rest, 0) if rest && rest['writes']
-            facts << block_operand(graph, call, slot, signature, projection, pending: pending)&.at(1)
+          loop do
+            forwarded = []
+            each_conversion_call(graph, site) do |call|
+              projection = return_projection(graph, call, parents)
+              slots.each do |input|
+                _, value, source = block_operand(graph, call, input, signature, projection, pending: pending)
+                facts << value if value
+                forwarded.concat(source['alternatives'] || [source]) if source && parents
+              end
+            end
+            break if forwarded.empty?
+
+            slots = forwarded.uniq
+            signature = graph.method_signatures[site.caller_id]
+            site, parents = parents
           end
           facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
+        end
+
+        def return_projection(graph, call, parents)
+          rest = call.metadata['forwarded_rest']
+          return unless rest && (parents || rest['writes'])
+
+          count = parents ? ForwardedArities.positional_count(parents.first, graph.method_signatures[call.caller_id]) : 0
+          ForwardedRest.new(rest, [count - rest.fetch('leading') - rest.fetch('trailing'), 0].max)
         end
 
         def result_conversions(graph, site)
@@ -529,29 +549,54 @@ module Necropsy
 
         def returned_constructor(graph, call)
           ids = call.metadata.dig('argument_result_ids', 'receiver:class')
-          return unless ids
-
-          classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false) }
-          classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
-          result = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+          if ids
+            classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false) }
+            classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
+            result = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
+          elsif call.receiver_kind == :constant && call.receiver_name
+            result = call.metadata['receiver_value_fact'] ||
+                     ValueFact.new(kind: :class_object, values: [call.receiver_name], exact: true).to_h
+          end
           return unless result
 
           choices = ValueFact.receiver_choices(result)
           fact = choices.find { |choice| choice['kind'] == 'class_object' }
           return unless fact
 
-          kind, owner, metadata = receiver_from_fact(fact)
-
-          typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
-          native = []
-          calls = fact.fetch('values').map do |name|
-            effective, matches = graph.constructor_result_call(typed, name)
-            native << name if matches.empty? || matches.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
-            [effective, matches]
+          calls = []
+          native = fact.fetch('values').select do |name|
+            kind, owner, metadata = receiver_from_fact(fact.merge('values' => [name]))
+            typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
+            constructor_returns(graph, typed, calls)
           end
           calls << [call, conversion_targets(graph, call)] if choices.size > 1
           value = ValueFact.instance_types(native).to_h if native.any?
           [calls, value]
+        end
+
+        def constructor_returns(graph, typed, calls)
+          pending = [[typed, nil]]
+          seen = {}.compare_by_identity
+          native = false
+          until pending.empty?
+            site, parents = pending.pop
+            next if seen[site]
+
+            seen[site] = true
+            targets = graph.method_lookup(site).targets
+            native = true if targets.empty?
+            targets.each do |target|
+              signature = graph.method_signatures[target.graph_id] || {}
+              native = true if signature['conditional_definition']
+              calls << [site, [target], parents] unless signature['returns_super']
+              next unless signature['returns_super'] || signature['return_choices']&.any? { |choice| choice['returns_super'] }
+
+              graph.call_sites_for_caller(target.graph_id).each do |inner|
+                pending << [inner, [site, parents]] if inner.receiver_kind == :super && inner.message == 'new'
+              end
+            end
+          end
+          native
         end
 
         def returned_values(graph, site, elements: false, constructors: false, &)
@@ -565,7 +610,7 @@ module Necropsy
             if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call))
               calls, value = constructor
               results << value if value
-              calls.each { |effective, matches| collect_returns(graph, effective, matches, pending, results, &) }
+              calls.each { |effective, matches, parents| collect_returns(graph, effective, matches, pending, results, parents, &) }
               next
             end
 
@@ -586,7 +631,7 @@ module Necropsy
           results
         end
 
-        def collect_returns(graph, call, targets, pending, results)
+        def collect_returns(graph, call, targets, pending, results, parents = nil)
           resolve_return_aliases(graph, targets).each do |target|
             direct = false
             graph.call_sites_for_caller(target.graph_id).each do |inner|
@@ -599,9 +644,9 @@ module Necropsy
 
             signature = graph.method_signatures[target.graph_id]
             if (choices = signature&.[]('return_choices'))
-              choices.each { |choice| results << yield(signature.merge(choice), call, pending) }
+              choices.each { |choice| results << yield(signature.merge(choice), call, pending, parents) }
             else
-              results << yield(signature, call, pending)
+              results << yield(signature, call, pending, parents)
             end
           end
         end

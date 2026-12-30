@@ -47,7 +47,8 @@ module Necropsy
 
       def record_join(result, inputs)
         return unless inputs.any? do |value|
-          value.conversion_source? || value.exact_instance_types? || value.exact_class_object? || value.kind == :container || @joins&.key?(value)
+          value.conversion_source? || value.exact_instance_types? || value.exact_class_object? || value.kind == :container ||
+          %w[super_node forwarding_super_node].include?(value.origin) || @joins&.key?(value)
         end
 
         @joins ||= {}.compare_by_identity

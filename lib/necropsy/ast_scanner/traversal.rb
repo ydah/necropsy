@@ -390,12 +390,9 @@ module Necropsy
       end
       signature = method_signature(node.parameters)
       signature['conditional_definition'] = true unless context.static_ancestry && context.current_caller_id == context.root_id
-      if %i[to_ary to_str new].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
+      if %i[to_ary to_str].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
-        if node.name == :new
-          delegate = expression.is_a?(Prism::SuperNode) || expression.is_a?(Prism::ForwardingSuperNode)
-          signature['returns_super'] = true if delegate && !expression.block && !node.breadth_first_search { |child| child.is_a?(Prism::ReturnNode) }
-        elsif expression.is_a?(Prism::NilNode)
+        if expression.is_a?(Prism::NilNode)
           signature['conversion_result'] = 'nil'
         elsif node.name == :to_ary && expression.is_a?(Prism::ArrayNode)
           signature['conversion_result'] = 'array' unless expression.breadth_first_search { |child| child.is_a?(Prism::ReturnNode) }
@@ -459,6 +456,8 @@ module Necropsy
         signature['conversion_return'] = result.to_h
       elsif (slot = parameter_slot(nil, method_context, result))
         signature['returned_parameter'] = slot
+      elsif method_context.current_method_name == 'new' && %w[super_node forwarding_super_node].include?(result.origin)
+        signature['returns_super'] = true
       elsif result.readable_container?
         record_returned_arguments(signature, method_context.flow_result, result)
       elsif method_context.current_kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)

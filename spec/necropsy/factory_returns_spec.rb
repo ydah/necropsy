@@ -550,7 +550,17 @@ RSpec.describe 'conversions of factory return values' do
     ['def self.new(item) = item', 'def self.new = super(Callback.new)', ''],
     ['def self.new(item) = item', 'def self.new(_arg) = super(Callback.new)', 'Other.new'],
     ['def self.new(item:) = item', 'def self.new = super(item: Callback.new)', ''],
-    ['def self.new(item) = item', 'def self.new(item) = super', 'Callback.new']
+    ['def self.new(item) = item', 'def self.new(item) = super', 'Callback.new'],
+    ['def self.new(item) = item', 'def self.new(item) = super(item)', 'Callback.new'],
+    ['def self.new(item:) = item', 'def self.new(item) = super(item: item)', 'Callback.new'],
+    ['def self.new(item) = item', 'def self.new(item:) = super(item)', 'item: Callback.new'],
+    ['def self.new(item) = item', 'def self.new(item = Callback.new) = super(item)', ''],
+    ['def self.new(item) = item', 'def self.new(...) = super(...)', 'Callback.new'],
+    ['def self.new(first, last) = last', 'def self.new(*values) = super(*values)', 'Other.new, Callback.new'],
+    ['def self.new(item) = item', 'def self.new(a, b) = super(b)', 'Other.new, Callback.new'],
+    ['def self.new(item) = item', 'def self.new(a, b) = super(a)', 'Callback.new, Other.new'],
+    ['def self.new(item) = item', 'def self.new(a, b) = super(a) {}', 'Callback.new, Other.new'],
+    ['def self.new = Callback.new', 'def self.new = super; def self.new = super', '']
   ].each do |parent, child, args|
     it "uses the actual super arguments in #{child} calling #{parent}" do
       ids = analyze(<<~RUBY, "Factory.owner.new(#{args})")
@@ -633,5 +643,58 @@ RSpec.describe 'conversions of factory return values' do
   it 'uses the matching local for either branch of a method result' do
     ids = analyze('def self.build(left, right) = ARGV.empty? ? left : right', 'Factory.build(Callback.new, Other.new)')
     expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
+
+  [
+    'return super',
+    'Other.new; super',
+    'super(-> { return Other.new })',
+    'super(lambda { return Other.new })'
+  ].each do |body|
+    it "keeps the instance returned through #{body}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new')
+        class ::Callback
+          def self.new; #{body}; end
+          def initialize(*) = nil
+        end
+        def self.owner = Callback
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'keeps early and ordinary results of an overriding constructor' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class ::Callback
+        def self.new = super(1.times { return Other.new if ARGV.empty? })
+        def initialize(*) = nil
+      end
+      def self.owner = Callback
+    RUBY
+    expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+  end
+
+  it 'does not drop private conversion hooks when the constructor result exceeds the dispatch limit' do
+    source = <<~RUBY
+      class Factory
+        def self.new = Target.allocate
+        private def to_s = 'unused'
+        private def to_proc = ->(input) { input }
+      end
+      class Target
+        private def to_s = 'target'
+        private def to_proc = ->(input) { input }
+      end
+      value = Factory.new
+      [1].map(&value)
+      String(value)
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }, config: { resolution: { ambiguity_limit: 1 } }) do |root|
+      report = Necropsy.analyze(root: root)
+      expect_valid_analysis(report)
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids & %w[Target#to_s Target#to_proc]).to be_empty
+    end
   end
 end

@@ -125,24 +125,6 @@ module Necropsy
         index.fetch(message, [])
       end
 
-      def constructor_result_call(site, owner)
-        entries = singleton_dispatch_entries(owner, 'new')
-        entries.each_with_index do |(candidate, separator), index|
-          definitions = definitions_for("#{candidate}#{separator}new")
-          next if definitions.empty?
-
-          if definitions.one? && method_signatures.dig(definitions.first.graph_id, 'returns_super')
-            delegation = constructor_super_calls[definitions.first.graph_id]&.first
-            site = delegation if delegation && !delegation.metadata['zsuper']
-            next
-          end
-
-          lookup = ordered_method_lookup(site, entries.drop(index), reason: 'constructor_result_lookup')
-          return [site, lookup.targets]
-        end
-        [site, []]
-      end
-
       def uncertain_constructor_initializers(site)
         initializer_receivers.flat_map do |owner, targets|
           calls = constructor_delegations(site, owner, explicit_receiver: true)
