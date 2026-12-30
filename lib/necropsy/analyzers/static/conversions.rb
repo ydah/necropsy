@@ -87,10 +87,18 @@ module Necropsy
           calls.concat(callbacks)
         end
 
-        def argument_result(graph, site, index, direct = nil)
+        def argument_result(graph, site, index, direct = nil, pending: nil)
           id = site.metadata['argument_result_ids']&.[](index.to_s)
-          return direct unless id
-          return direct || conversion_result(graph, graph.unique_call_site(id)) unless id.is_a?(Array)
+          return direct if !id || (direct && !id.is_a?(Array))
+
+          if pending
+            Array(id).each do |source|
+              producer = graph.unique_call_site(source)
+              pending << producer if producer
+            end
+            return direct
+          end
+          return conversion_result(graph, graph.unique_call_site(id)) unless id.is_a?(Array)
 
           results = id.map { |source| conversion_result(graph, graph.unique_call_site(source)) }
           ValueFact.possible_receivers(results << direct)
@@ -99,9 +107,11 @@ module Necropsy
         def conversion_result(graph, site)
           return unless site
 
-          results = returned_values(graph, site) do |signature, call|
+          results = returned_values(graph, site) do |signature, call, pending|
             if signature&.fetch('relative_constructor_return', false) && call.receiver_kind == :constant
               ValueFact.instance_types([call.receiver_name]).to_h
+            elsif (slot = signature&.[]('returned_parameter')) && call.metadata['arguments']
+              block_operand(graph, call, slot, signature, pending: pending)&.at(1)
             else
               signature&.fetch('conversion_return', nil)
             end
@@ -377,7 +387,7 @@ module Necropsy
                 pending << inner
                 direct = true if mode == 'direct'
               end
-              results << yield(graph.method_signatures[target.graph_id], call) unless direct
+              results << yield(graph.method_signatures[target.graph_id], call, pending) unless direct
             end
           end
           results
@@ -441,7 +451,7 @@ module Necropsy
           yield(*operand) if operand
         end
 
-        def block_operand(graph, site, slot, signature = nil, projection = nil)
+        def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil)
           position = slot.fetch('position')
           array_path = slot['array_path']
           receiver = fact = source = forwarded = nil
@@ -453,7 +463,7 @@ module Necropsy
               supplied = site.metadata.dig('arguments', 'keywords').include?(position)
               excluded = site.metadata['forwarded_keywords_except']
               (forwarded ||= []) << position if excluded && !excluded.include?(position)
-              fact = argument_result(graph, site, position, site.metadata.dig('keyword_value_facts', position)) if supplied
+              fact = argument_result(graph, site, position, site.metadata.dig('keyword_value_facts', position), pending: pending) if supplied
             else
               index = positional_input(site, slot, signature, projection, position)
               return unless index
@@ -461,7 +471,7 @@ module Necropsy
               if index.is_a?(Hash)
                 if index.key?('kind') || index['argument_result']
                   receiver = [:argument, position]
-                  fact = index['argument_result'] ? argument_result(graph, site, index['argument_result']) : index
+                  fact = index['argument_result'] ? argument_result(graph, site, index['argument_result'], pending: pending) : index
                 else
                   source = index
                 end
@@ -470,7 +480,7 @@ module Necropsy
 
               supplied = index != :default
               receiver = [:argument, supplied ? index : position]
-              fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index)) if supplied
+              fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index), pending: pending) if supplied
             end
             if supplied
               source = site.metadata['forwarded_parameters']&.[](index.to_s)

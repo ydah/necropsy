@@ -88,4 +88,26 @@ RSpec.describe 'conversions of factory return values' do
     ids = analyze('def self.build = again; def self.again = build', 'Factory.build')
     expect(ids).to include('Callback#to_proc', 'Other#to_proc')
   end
+
+  [
+    ['def self.build(value) = value', 'Factory.build(Callback.new)'],
+    ['def self.build(value:) = value', 'Factory.build(value: Callback.new)'],
+    ['def self.build(value = Callback.new) = value', 'Factory.build'],
+    ['def self.build(value: Other.new) = value', 'Factory.build(value: Callback.new)'],
+    ['def self.build(value, chosen = value) = chosen', 'Factory.send(:build, Callback.new)'],
+    ['def self.build(*values) = values.last', 'Factory.build(Other.new, Callback.new)'],
+    ['def self.build((_, value)) = value', 'Factory.build([Other.new, Callback.new])'],
+    ['class << self; def pass(value) = value; alias build pass; end', 'Factory.build(Callback.new)'],
+    ['def self.build(value) = value; def self.make = Callback.new', 'Factory.build(Factory.make)'],
+    ['def self.build(value) = value', 'Factory.build(Factory.build(Callback.new))']
+  ].each do |body, expression|
+    it "converts the returned parameter of #{expression}" do
+      expect_conversions(analyze(body, expression))
+    end
+  end
+
+  it 'terminates when a returned argument refers to the same computation' do
+    ids = analyze('def self.pass(arg) = arg; def self.build = pass(build)', 'Factory.build')
+    expect(ids).to include('Callback#to_proc', 'Other#to_proc')
+  end
 end
