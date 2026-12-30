@@ -74,7 +74,7 @@ module Necropsy
           metadata['forwarded_rest'] = {
             'indices' => [positionals.size], 'leading' => leading.size, 'trailing' => parameters.posts.size
           }
-          record_rest_writes(metadata, metadata.fetch('forwarded_rest'), context, locals[parameters.rest.name]) unless forwarding
+          record_rest_writes(metadata, metadata.fetch('forwarded_rest'), context, locals[parameters.rest.name]) unless forwarding || rest
           positionals << nil
         end
       end
@@ -104,7 +104,7 @@ module Necropsy
         elsif rest&.kind != :nil
           metadata['uncertain_super_keywords'] = true if rest
           metadata['forwarded_keywords_except'] = signature_keywords
-          record_keyword_writes(metadata, context, locals[parameters.keyword_rest.name], keywords) unless forwarding
+          record_keyword_writes(metadata, context, locals[parameters.keyword_rest.name], keywords) unless forwarding || rest
         end
       end
 

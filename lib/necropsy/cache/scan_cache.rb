@@ -7,7 +7,7 @@ require 'digest'
 module Necropsy
   module Cache
     class ScanCache
-      VERSION = 115
+      VERSION = 116
 
       attr_reader :status
 

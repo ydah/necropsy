@@ -119,4 +119,9 @@ RSpec.describe 'conversions after mutating rest arguments' do
       end
     end
   end
+
+  it 'keeps keyword forwarding when a branch assigns a positional copy to the keyword rest' do
+    findings = analyze('*args, **opts', 'opts = [*args] if false', 'super', 'cb: Callback.new', '*args, cb:, **opts')
+    expect(findings).not_to include('Callback#to_proc' => :unreachable)
+  end
 end
