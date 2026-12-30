@@ -255,15 +255,20 @@ module Necropsy
       end
 
       values, strings = choices.first
-      if choices.size > 1
-        return unless values.is_a?(Array) && choices.all? { |entries,| entries.is_a?(Array) && entries.size == values.size }
-
-        values = choices.map(&:first).transpose.map { |inputs| ValueFact.possible_receivers(inputs) }
-      end
       compact = ->(fact) { fact if fact && (%w[instance_types class_object].include?(fact['kind']) || fact.dig('summary', 'receiver_choices')) }
+      if choices.size > 1
+        arrays = choices.map(&:first)
+        return unless arrays.all?(Array)
+
+        unless arrays.all? { |entries| entries.size == values.size }
+          signature['return_choices'] = arrays.map { |entries| { 'returned_arguments' => compact_returned_array(entries, &compact) } }.uniq
+          return
+        end
+
+        values = arrays.transpose.map { |inputs| ValueFact.possible_receivers(inputs) }
+      end
       if values.is_a?(Array)
-        arguments = values.map(&compact)
-        arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
+        arguments = compact_returned_array(values, &compact)
       else
         arguments = values.transform_values(&compact)
         if strings.any?
@@ -272,6 +277,12 @@ module Necropsy
         end
       end
       signature['returned_arguments'] = arguments
+    end
+
+    def compact_returned_array(values, &)
+      arguments = values.map(&)
+      arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
+      arguments
     end
 
     def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false, site: nil)
