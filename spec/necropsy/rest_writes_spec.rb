@@ -124,4 +124,11 @@ RSpec.describe 'conversions after mutating rest arguments' do
     findings = analyze('*args, **opts', 'opts = [*args] if false', 'super', 'cb: Callback.new', '*args, cb:, **opts')
     expect(findings).not_to include('Callback#to_proc' => :unreachable)
   end
+
+  it 'keeps the original and both replacements across independent splat choices' do
+    edit = 'args = [Callback.new] if ARGV.empty?; opts = {enabled: true} if ARGV.one?'
+    findings = analyze('*args, **opts', edit, 'super(*args, **opts)', 'Other.new', 'cb, **opts')
+    expect(findings['Callback#to_proc']).not_to eq(:unreachable)
+    expect(findings['Other#to_proc']).not_to eq(:unreachable)
+  end
 end

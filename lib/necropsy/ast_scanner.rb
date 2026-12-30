@@ -151,6 +151,12 @@ module Necropsy
       :method_name_guard,
       keyword_init: true
     ) do
+      attr_writer :argument_overrides
+
+      def argument_fact(node)
+        @argument_overrides&.[](node) || flow_result&.fact_for(node)
+      end
+
       def source_digest(node)
         return @digest if node.equal?(@digest_source)
 

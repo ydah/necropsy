@@ -8,7 +8,7 @@ module Necropsy
       if (variants = @collection_flow.splat_variants(node, context))
         metadata['conversion_arguments'] = variants.map do |values|
           variant = context.dup
-          variant.flow_result = context.flow_result.with(value_facts: context.flow_result.value_facts.merge(values))
+          variant.argument_overrides = values
           arguments = { 'possible_arguments' => true }
           record_expanded_arguments(arguments, variant, node, offset)
           arguments
@@ -198,7 +198,7 @@ module Necropsy
       rest = metadata['forwarded_rest'] ||= {
         'indices' => [], 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
       }
-      record_rest_writes(metadata, rest, context, context.flow_result&.fact_for(argument.expression)) if argument.is_a?(Prism::SplatNode)
+      record_rest_writes(metadata, rest, context, context.argument_fact(argument.expression)) if argument.is_a?(Prism::SplatNode)
       rest.fetch('indices') << index
     end
 
@@ -206,7 +206,7 @@ module Necropsy
       return false unless rest.is_a?(Prism::RestParameterNode) || rest.is_a?(Prism::KeywordRestParameterNode)
       return rest.name.nil? unless operand
 
-      rest.name && parameter_name(operand, context, context.flow_result&.fact_for(operand)) == rest.name
+      rest.name && parameter_name(operand, context, context.argument_fact(operand)) == rest.name
     end
 
     def record_rest_writes(metadata, rest, context, fact)
@@ -244,7 +244,7 @@ module Necropsy
     end
 
     def rest_value(metadata, node, context)
-      fact = context.flow_result.fact_for(node)
+      fact = context.argument_fact(node)
       if fact&.origin == 'call_result'
         key = "rest:#{node.location.start_offset}"
         @collection_flow.record_argument_result(metadata, key, node, fact)
@@ -302,7 +302,7 @@ module Necropsy
       argument.elements.each do |pair|
         if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
           metadata['forwarded_keywords_except'] = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
-          record_keyword_writes(metadata, context, context.flow_result&.fact_for(pair.value), keywords)
+          record_keyword_writes(metadata, context, context.argument_fact(pair.value), keywords)
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 
@@ -313,7 +313,7 @@ module Necropsy
     end
 
     def call_argument_fact(argument, context, metadata, position)
-      fact = context.flow_result&.fact_for(argument)
+      fact = context.argument_fact(argument)
       if context.method_parameters && (slot = parameter_slot(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
@@ -323,7 +323,7 @@ module Necropsy
       value
     end
 
-    def argument_value_fact(argument, context, fact = context.flow_result&.fact_for(argument))
+    def argument_value_fact(argument, context, fact = context.argument_fact(argument))
       return fact.to_h if fact&.exact_class_object?
       return compact_receiver_fact(fact) if fact&.exact
       return @collection_flow.possible_instances(fact) if fact
