@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'stringio'
 require 'yaml'
 require 'digest'
 
@@ -111,7 +112,14 @@ module Necropsy
     end
 
     def to_yaml(include_graph: false)
-      to_h(include_graph: include_graph).to_yaml
+      output = StringIO.new
+      write_yaml(output, include_graph: include_graph)
+      output.string
+    end
+
+    def write_yaml(io, include_graph: false)
+      # Shared evidence must round-trip through the artifact loader with aliases disabled.
+      YAML::Stream.new(io).start { |stream| stream.push(to_h(include_graph: include_graph)) }
     end
 
     def summary

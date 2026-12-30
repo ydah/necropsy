@@ -523,6 +523,21 @@ RSpec.describe Necropsy::Reporter do
       end
     end
 
+    context 'with YAML output' do
+      let(:format) { :yaml }
+      let(:report) { Necropsy.analyze(root: fixture_path('benchmark/dynamic_evidence')) }
+
+      it 'round-trips shared evidence without aliases through the report loader' do
+        expect(YAML.safe_load(rendered)).to eq(JSON.parse(report.to_json))
+        Dir.mktmpdir do |directory|
+          path = File.join(directory, 'report.yml')
+          File.write(path, described_class.new(report).render(format: :yml, include_graph: true))
+
+          expect(Necropsy::ArtifactLoader.load_mapping(path)).to eq(JSON.parse(report.to_json(include_graph: true)))
+        end
+      end
+    end
+
     context 'with JSON output' do
       let(:format) { :json }
       let(:report) { report_with_findings([finding]) }

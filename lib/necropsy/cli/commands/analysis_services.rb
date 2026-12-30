@@ -36,6 +36,8 @@ module Necropsy
             reporter.each_ndjson { |line| puts line }
           when :json
             reporter.write_json($stdout, include_graph: options[:include_graph])
+          when :yaml, :yml
+            report.write_yaml($stdout, include_graph: options[:include_graph])
           else
             puts reporter.render(
               format: options[:format],

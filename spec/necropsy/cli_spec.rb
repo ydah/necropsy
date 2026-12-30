@@ -205,7 +205,7 @@ RSpec.describe Necropsy::CLI do
               payload = JSON.parse(text)
               payload.fetch('findings').empty? && payload.dig('artifact_provenance', 'inputs', 'findings_partial')
             when 'yaml', 'yml'
-              YAML.safe_load(text, aliases: true).fetch('findings').empty?
+              YAML.safe_load(text).fetch('findings').empty?
             when 'ndjson'
               records = text.lines.map { |line| JSON.parse(line) }
               records.first.fetch('record') == 'report' && records.first.dig('data', 'findings') == [] &&
@@ -760,6 +760,18 @@ RSpec.describe Necropsy::CLI do
       expect(described_class.run(['analyze', '--format', 'json', '--include-graph', '--root', root])).to eq(0)
       expect(writes).to be > 2
       expect(JSON.parse(output.string).dig('graph', 'nodes').size).to be >= methods.size
+    end
+
+    it 'streams a YAML graph that diff can read with aliases disabled' do
+      methods = Array.new(60) { |i| "def 金額_#{i} = #{i}" }
+      root = create_project(files: { 'lib/price.rb' => "class Price\n#{methods.join("\n")}\nend" })
+      output = StringIO.new
+      allow($stdout).to receive(:write) { |chunk| output.write(chunk) }
+
+      expect(described_class.run(['analyze', '--format', 'yaml', '--include-graph', '--root', root])).to eq(0)
+      expect($stdout).to have_received(:write).at_least(:twice)
+      ids = YAML.safe_load(output.string).fetch('graph').fetch('nodes').map { |node| node['symbol_id'] }
+      expect(ids).to include('Price#金額_0', 'Price#金額_59')
     end
 
     context 'with NDJSON graph export' do
