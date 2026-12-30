@@ -138,31 +138,58 @@ module Necropsy
           [caller_id, kind, owner, fact, call.test]
         end
 
-        def each_bound_return_call(call, binding)
-          return yield(call) unless binding && binding.first == call.caller_id
+        def each_bound_return_call(graph, call, binding, receivers, &)
+          reflection = call.metadata['receiver_value_fact'] if call.bound_method_invocation?
+          if receivers && (value = produced_receiver(graph, call, binding))
+            return ValueFact.receiver_choices(value).each do |choice|
+              kind, owner, = receiver_from_fact(choice)
+              bind_return_call(call, reflection, kind, owner, choice, call.test, &)
+            end
+          end
+          if reflection && reflection.dig('summary', 'receiver_kind') == 'constant' && reflection.fetch('values').intersect?(%w[new allocate])
+            owners = reflection.dig('summary', 'receiver_values')
+            fact = ValueFact.new(kind: :class_object, values: owners).to_h
+            return bind_return_call(call, reflection, :constant, owners.first, fact, call.test, &)
+          end
+          implicit = %i[implicit self].include?(call.receiver_kind) ||
+                     (reflection && %w[implicit self].include?(reflection.dig('summary', 'receiver_kind')))
+          return yield(call) unless implicit && binding && binding.first == call.caller_id
 
           _, kind, owner, fact, test = binding
+          bind_return_call(call, reflection, kind, owner, fact, test, &)
+        end
+
+        def produced_receiver(graph, call, binding)
+          ids = call.metadata.dig('argument_result_ids', 'receiver:result')
+          choices = call.metadata['receiver_choices']
+          return choices unless ids
+
+          facts = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), binding: binding, receivers: false) }
+          facts << choices if choices
+          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
+        end
+
+        def bind_return_call(call, reflection, kind, owner, fact, test)
           metadata = call.metadata.merge('receiver_candidates' => [owner], 'receiver_value_fact' => fact)
-          if %i[implicit self].include?(call.receiver_kind)
-            metadata['implicit_private_dispatch'] = call.metadata['original_message'] != 'public_send'
-            yield call.with(receiver_kind: kind, receiver_name: owner, metadata: metadata, test: test)
-          elsif call.bound_method_invocation? && %w[implicit self].include?(call.metadata.dig('receiver_value_fact', 'summary', 'receiver_kind'))
-            reflection = call.metadata.fetch('receiver_value_fact')
-            private_dispatch = reflection.dig('summary', 'reflection_kind') == 'method'
-            metadata['implicit_private_dispatch'] = private_dispatch
+          if reflection
+            metadata['original_message'] = reflection.dig('summary', 'reflection_kind')
+            metadata['symbol_reference'] = true
             reflection.fetch('values').each do |message|
               yield call.with(message: message, receiver_kind: kind, receiver_name: owner, metadata: metadata, test: test)
             end
           else
-            yield call
+            if %i[implicit self].include?(call.receiver_kind)
+              metadata['implicit_private_dispatch'] = call.metadata['original_message'] != 'public_send'
+            end
+            yield call.with(receiver_kind: kind, receiver_name: owner, metadata: metadata, test: test)
           end
         end
 
-        def conversion_result(graph, site, constructors: true, elements: true, binding: nil)
+        def conversion_result(graph, site, constructors: true, elements: true, binding: nil, receivers: constructors && elements)
           return unless site
 
           results = returned_values(graph, site, elements: elements, constructors: constructors,
-                                                 binding: binding) do |signature, call, pending, parents, receiver|
+                                                 binding: binding, receivers: receivers) do |signature, call, pending, parents, receiver|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
@@ -835,7 +862,7 @@ module Necropsy
           native
         end
 
-        def returned_values(graph, site, elements: false, constructors: false, binding: nil, incoming: nil)
+        def returned_values(graph, site, elements: false, constructors: false, binding: nil, incoming: nil, receivers: false)
           pending = [binding ? [site, binding] : site]
           visited = Hash.new { |contexts, key| contexts[key] = {}.compare_by_identity }
           results = []
@@ -854,7 +881,7 @@ module Necropsy
             next if seen[source]
 
             seen[source] = true
-            each_bound_return_call(source, receiver) do |call|
+            each_bound_return_call(graph, source, receiver, receivers) do |call|
               if constructors && %w[new allocate].include?(call.message) && (constructor = returned_constructor(graph, call, receiver, elements))
                 calls, value = constructor
                 results << value if value
@@ -956,7 +983,7 @@ module Necropsy
         end
 
         def conversion_targets(graph, site)
-          targets = rta_candidates(graph, site)
+          targets = rta_candidates(graph, site, conversion: true)
           return targets unless targets.size > 1 && graph.nodes.exact(site.caller_id)&.file_root?
           return targets if site.metadata['receiver_value_fact']&.dig('kind') == 'callable_set'
 

@@ -421,7 +421,7 @@ module Necropsy
       end
 
       def flow_instance_method_lookup(site, owners)
-        cache_key = [site.call_site_id, owners]
+        cache_key = [site.call_site_id, site.message, owners]
         return @flow_lookup_cache[cache_key] if @flow_lookup_cache.key?(cache_key)
 
         results = owners.map { |owner| canonical_receiver_lookup(site, owner, :instance, reason: 'flow_instance_lookup') }

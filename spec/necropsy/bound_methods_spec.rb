@@ -53,4 +53,76 @@ RSpec.describe 'bound method results' do
       expect(ids).to eq(['Other#to_s'])
     end
   end
+
+  [
+    'Library.page.render',
+    'Library.page.method(:render).call',
+    'Library.page.new.render',
+    'Library.page.new.public_method(:render)[]',
+    'Library.document.method(:render).call',
+    '[Page].first.render',
+    '[Page].first.new.render',
+    'Library.page.raw'
+  ].each do |expression|
+    it "uses the produced receiver of #{expression}" do
+      ids = conversions(<<~RUBY, expression)
+        class Base
+          def self.label = Other.new
+          def self.render(value = label) = value
+          def label = Other.new
+          def render(value = label) = value
+        end
+        class Page < Base
+          def self.label = Live.new
+          def label = Live.new
+          def self.raw = label
+        end
+        class Draft < Page
+          def label = Other.new
+        end
+        module Library
+          def self.page = Page
+          def self.document = page.new
+          def self.draft = Draft.new
+        end
+      RUBY
+      expect(ids).to eq(['Other#to_s'])
+    end
+  end
+
+  [
+    'Library.page.method(:new).call',
+    'method = Library.page.public_method(:new); method[]',
+    'Library.page.method(:allocate).call',
+    'Live.method(:new).call',
+    'Live.public_method(:allocate).call',
+    'Library.page.raw'
+  ].each do |expression|
+    it "resolves the native constructor behind #{expression}" do
+      ids = conversions(<<~RUBY, "begin; #{expression}; end")
+        class Live
+          class << self
+            alias raw allocate
+          end
+        end
+        module Library
+          def self.page = Live
+        end
+      RUBY
+      expect(ids).to eq(['Other#to_s'])
+    end
+  end
+
+  it 'keeps each method selected on the same instance in a separate lookup' do
+    ids = conversions(<<~RUBY, 'Library.page.method(ARGV.empty? ? :left : :right).call')
+      class Page
+        def left = Live.new
+        def right = Other.new
+      end
+      module Library
+        def self.page = Page.new
+      end
+    RUBY
+    expect(ids).to be_empty
+  end
 end

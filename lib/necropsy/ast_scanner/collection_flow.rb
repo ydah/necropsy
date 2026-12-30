@@ -265,6 +265,8 @@ module Necropsy
             record_argument_source(site.metadata, 'receiver:class', receiver_fact)
             choices = possible_receivers(receiver_fact)
             site.metadata['constructor_choices'] = choices if choices
+          elsif site && site.receiver_kind == :unknown && !site.metadata['element_index']
+            record_receiver_result(site, receiver_fact)
           end
         end
         if result || @parameter_returns&.key?(receiver_fact)
@@ -273,6 +275,7 @@ module Necropsy
           end
           record_collection_edit(receiver_fact, node, site, context)
         elsif receiver_fact&.origin == 'reflection' && site&.bound_method_invocation?
+          (@bound_calls ||= []) << [receiver_fact, site]
           messages = receiver_fact.values
           messages.each do |message|
             next unless FlowInterpreter.mutating_method?(message.to_sym)
@@ -340,6 +343,10 @@ module Necropsy
           modes = producers.is_a?(Array) ? conversions.transform_values { 'possible' } : conversions
           Array(producers).each { |producer| producer.metadata['result_conversions'] = modes }
         end
+        @bound_calls&.each do |method, site|
+          receiver = @bound_collections&.[](method)
+          record_receiver_result(site, receiver) if receiver
+        end
         @argument_results&.each do |arguments|
           arguments.transform_values! { |key| argument_sources(key) }.compact!
         end
@@ -391,6 +398,12 @@ module Necropsy
       end
 
       private
+
+      def record_receiver_result(site, receiver)
+        record_argument_source(site.metadata, 'receiver:result', receiver)
+        choices = possible_receivers(receiver)
+        site.metadata['receiver_choices'] = choices if choices
+      end
 
       def record_collection_edit(receiver, node, site, context)
         name = site&.message&.to_sym || node.name

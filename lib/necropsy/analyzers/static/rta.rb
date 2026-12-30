@@ -609,16 +609,15 @@ module Necropsy
           graph.cha_method_lookup(site).targets.none? { |target| target.name == site.message }
         end
 
-        def rta_candidates(graph, site)
+        def rta_candidates(graph, site, conversion: false)
           lookup = graph.cha_method_lookup(site)
           candidates = lookup.targets
           candidates = candidates.reject(&:test) if site.metadata['collection_argument'] && !site.test
           return candidates if site.direct_lookup? || site.receiver_kind == :super
 
-          if site.metadata['derived_via'] == 'rta_implicit'
-            return candidates if lookup.reason == 'flow_instance_lookup'
-            return candidates if lookup.reason == 'constructor_result_unproven' && site.metadata['possible_conversion']
-          end
+          implicit = site.metadata['derived_via'] == 'rta_implicit'
+          return candidates if (implicit || conversion) && lookup.reason == 'flow_instance_lookup'
+          return candidates if implicit && lookup.reason == 'constructor_result_unproven' && site.metadata['possible_conversion']
 
           candidates = fallback_candidates(graph, site) if candidates.empty? && !lookup.complete?
           graph.retain_rta_candidates(candidates, site)
