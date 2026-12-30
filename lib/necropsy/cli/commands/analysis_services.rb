@@ -44,10 +44,6 @@ module Necropsy
             )
           end
         end
-
-        def with_findings(report, findings)
-          report.with_findings(findings)
-        end
       end
 
       class AnalysisHealth

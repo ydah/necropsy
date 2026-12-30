@@ -22,39 +22,54 @@ module Necropsy
           report = @analysis.call(options: options, ignored_reference_paths: [options[:baseline]])
           return @health.failure(report: report, options: options) unless @health.acceptable?(report: report, options: options, strict: true)
 
+          structured = %i[json yaml yml ndjson sarif].include?(options[:format])
+          diagnostics = structured ? $stderr : $stdout
           report_invalid_quarantine_dates(report)
           config = configuration(options)
-          expiry_failure = apply_quarantine_expiry_policy(report, config)
+          expiry_failures = quarantine_expiry_failures(report, config, diagnostics)
           findings = filtered_findings(report, options, config)
           baseline_path = File.expand_path(options[:baseline], options[:root])
           baseline = @baseline.load(baseline_path)
           comparison = baseline.compare(report.actionable_candidates(min_confidence: :low))
           if comparison.review_required?
-            puts Reporter.render_baseline_review(comparison.review_report)
+            diagnostics.puts Reporter.render_baseline_review(comparison.review_report)
+            emit_findings(report, baseline_review_findings(report, comparison) | expiry_failures, options) if structured
             return 1
           end
+
+          baseline_count = baseline.count_at_least(options[:fail_on]) if options[:ratchet]
+          if baseline_count && findings.length > baseline_count
+            words = findings.one? ? 'finding exceeds' : 'findings exceed'
+            diagnostics.puts "Ratchet failed: #{findings.length} #{words} baseline count #{baseline_count}"
+            emit_findings(report, findings | expiry_failures, options) if structured
+            return 1
+          end
+
           failures = findings - comparison.matched_findings
-
-          baseline_count = baseline.count_at_least(options[:fail_on])
-          if options[:ratchet] && findings.length > baseline_count
-            puts "Ratchet failed: #{findings.length} findings exceed baseline count #{baseline_count}"
-            return 1
+          if structured
+            emit_findings(report, failures | expiry_failures, options)
+          elsif failures.any?
+            emit_findings(report, failures, options)
+          elsif expiry_failures.empty?
+            puts 'Necropsy check passed'
           end
 
-          if failures.any?
-            @report_emitter.emit(
-              report: @report_emitter.with_findings(report, failures), options: options, min_confidence: :low
-            )
-            return 1
-          end
-
-          return 1 if expiry_failure
-
-          puts 'Necropsy check passed'
-          0
+          failures.empty? && expiry_failures.empty? ? 0 : 1
         end
 
         private
+
+        def emit_findings(report, findings, options)
+          @report_emitter.emit(report: report.with_findings(findings), options: options, min_confidence: :low)
+        end
+
+        def baseline_review_findings(report, comparison)
+          comparison.ambiguities.flat_map do |ambiguity|
+            ambiguity.fetch('candidates').map do |candidate|
+              report.finding_for_definition(candidate.fetch('definition_id'))
+            end
+          end
+        end
 
         def configuration(options)
           @configuration.load(root: File.expand_path(options[:root]), path: options[:config])
@@ -86,15 +101,15 @@ module Necropsy
           end
         end
 
-        def apply_quarantine_expiry_policy(report, config)
+        def quarantine_expiry_failures(report, config, failure_output)
           policy = config.quarantine_expiry
-          return false if policy == :ignore
+          return [] if policy == :ignore
 
           findings = findings_with_quarantine_components(
             report,
             %w[quarantine_review_required quarantine_fingerprint_required quarantine_stale_fingerprint]
           )
-          return false if findings.empty?
+          return [] if findings.empty?
 
           noun = findings.length == 1 ? 'annotation requires' : 'annotations require'
           lines = findings.map { |finding| "  #{finding.node.file}:#{finding.node.line} #{finding.node.id}" }
@@ -102,11 +117,11 @@ module Necropsy
                     "#{findings.length} #{noun} review\n#{lines.join("\n")}"
           if policy == :warn
             warn message
-            return false
+            return []
           end
 
-          puts message
-          true
+          failure_output.puts message
+          findings
         end
 
         def report_invalid_quarantine_dates(report)

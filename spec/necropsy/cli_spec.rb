@@ -193,6 +193,52 @@ RSpec.describe Necropsy::CLI do
         expect(check_status).to eq(0)
       end
 
+      %w[json yaml yml ndjson sarif].each do |format|
+        it "prints an empty #{format} report when all findings match the baseline" do
+          expect do
+            expect(described_class.run(['baseline', '--root', project_root])).to eq(0)
+          end.to output(/Wrote/).to_stdout
+
+          empty_report = satisfy do |text|
+            case format
+            when 'json'
+              payload = JSON.parse(text)
+              payload.fetch('findings').empty? && payload.dig('artifact_provenance', 'inputs', 'findings_partial')
+            when 'yaml', 'yml'
+              YAML.safe_load(text, aliases: true).fetch('findings').empty?
+            when 'ndjson'
+              records = text.lines.map { |line| JSON.parse(line) }
+              records.first.fetch('record') == 'report' && records.first.dig('data', 'findings') == [] &&
+                records.last.fetch('record') == 'graph_metadata'
+            when 'sarif'
+              JSON.parse(text).fetch('runs').first.fetch('results').empty?
+            end
+          end
+
+          expect do
+            expect(described_class.run(['check', '--root', project_root, '--format', format, '--fail-on', 'low'])).to eq(0)
+          end.to output(empty_report).to_stdout.and output('').to_stderr
+        end
+      end
+
+      it 'emits the findings counted by a failing ratchet and explains the count on stderr' do
+        expect do
+          expect(described_class.run(['baseline', '--root', project_root])).to eq(0)
+        end.to output(/Wrote/).to_stdout
+        baseline = YAML.safe_load_file(baseline_path)
+        baseline.fetch('findings').first['confidence'] = 'low'
+        File.write(baseline_path, baseline.to_yaml)
+
+        ratchet_report = satisfy do |text|
+          JSON.parse(text).fetch('findings').map { |finding| finding.dig('node', 'symbol_id') } == ['CliSample#dead']
+        end
+        expect do
+          expect(described_class.run([
+                                       'check', '--root', project_root, '--fail-on', 'medium', '--ratchet', '--format', 'json'
+                                     ])).to eq(1)
+        end.to output(ratchet_report).to_stdout.and output(/Ratchet failed: 1 finding exceeds baseline count 0/).to_stderr
+      end
+
       it 'renders check failures in the requested machine-readable format' do
         result = nil
         valid_failure_report = satisfy do |rendered|
@@ -291,6 +337,16 @@ RSpec.describe Necropsy::CLI do
           result = described_class.run(['check', '--root', project_root, '--baseline', baseline_path])
           expect(result).to eq(1)
         end.to output(/legacy_baseline_requires_migration/).to_stdout
+
+        review_report = satisfy do |text|
+          JSON.parse(text).fetch('findings').map { |finding| finding.dig('node', 'definition_id') } ==
+            [target.node.definition_id]
+        end
+        expect do
+          result = described_class.run(['check', '--root', project_root, '--format', 'json', '--fail-on', 'high'])
+          expect(result).to eq(1)
+        end.to output(review_report).to_stdout.and output(/legacy_baseline_requires_migration/).to_stderr
+
         expect do
           result = described_class.run(['baseline', 'migrate', '--root', project_root, '--baseline', baseline_path])
           expect(result).to eq(0)
@@ -548,6 +604,17 @@ RSpec.describe Necropsy::CLI do
             result = described_class.run(['check', '--root', project_root])
           end.to output(/Quarantine expiry failed/).to_stdout.and output('').to_stderr
           expect(result).to eq(1)
+        end
+
+        it 'emits an expiry-only finding in a machine report' do
+          expiry_report = satisfy do |text|
+            JSON.parse(text).fetch('findings').map { |finding| finding.dig('node', 'symbol_id') } ==
+              ['CliQuarantine#dead']
+          end
+
+          expect do
+            expect(described_class.run(['check', '--root', project_root, '--format', 'json'])).to eq(1)
+          end.to output(expiry_report).to_stdout.and output(/Quarantine expiry failed/).to_stderr
         end
       end
 
