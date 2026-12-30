@@ -1142,14 +1142,12 @@ module Necropsy
           if array_path
             member_ids = default_results || {} if default_call
             source = destructured_source(source, array_path) if source
-            fact = destructured_argument(fact, array_path) do |parameter, remaining|
-              source ||= remaining.empty? ? parameter : destructured_source(parameter, remaining)
-            end
-            if fact && (key = fact['argument_result'])
-              direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
-              ids = member_ids || site.metadata['argument_result_ids']
-              fact = result_from_producers(graph, ids&.[](key), direct, pending: pending, binding: binding, default_call: default_call)
-            end
+            ids = member_ids || site.metadata['argument_result_ids']
+            fact, member_source = destructured_input(
+              graph, fact, array_path, ids,
+              collections: collections, pending: pending, binding: binding, default_call: default_call
+            )
+            source ||= member_source
           end
           fact = fact.merge('argument_result_ids' => member_ids) if member_ids && fact&.[]('kind') == 'container'
           if slot['possible']
@@ -1196,6 +1194,33 @@ module Necropsy
           end
           entries = { 'symbol' => symbols, 'string' => metadata.fetch('keyword_string_value_facts', {}) }
           ValueFact.new(kind: :container, summary: { 'type' => 'hash', 'entries' => entries }).to_h
+        end
+
+        def destructured_input(graph, fact, path, ids, collections:, **options)
+          choices = fact&.dig('summary', 'collection_choices')
+          return destructured_operand(graph, fact, path, ids, **options) unless choices
+
+          values, sources = choices.map { |choice| destructured_operand(graph, choice, path, ids, **options) }.transpose
+          sources = sources.compact.flat_map { |source| source['alternatives'] || [source] }.uniq
+          source = { 'alternatives' => sources.map { |input| input.merge('possible' => true) } } if sources.any?
+          value = if collections && values.any? { |input| input&.[]('kind') == 'container' }
+                    fact.merge('summary' => { 'collection_choices' => values })
+                  else
+                    ValueFact.possible_receivers(values)
+                  end
+          [value, source]
+        end
+
+        def destructured_operand(graph, fact, path, ids, **)
+          source = nil
+          fact = destructured_argument(fact, path) do |parameter, remaining|
+            source ||= remaining.empty? ? parameter : destructured_source(parameter, remaining)
+          end
+          if fact && (key = fact['argument_result'])
+            direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
+            fact = result_from_producers(graph, ids&.[](key), direct, **)
+          end
+          [fact, source]
         end
 
         def destructured_argument(fact, path)
