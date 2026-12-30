@@ -113,6 +113,9 @@ module Necropsy
       end
       nested_context = context.dup
       nested_context.static_ancestry = false
+      if context.method_parameters && (node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)) && node.locals.any?
+        nested_context.shadowed_parameters = Array(context.shadowed_parameters) | node.locals
+      end
       visit_children(node, nested_context)
     end
 
@@ -148,34 +151,46 @@ module Necropsy
       emit_syntax_call(operand, context, message, operation, kind, owners, value_fact)
     end
 
-    def record_block_argument(operand, context)
+    def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false)
       return unless operand
 
-      fact = context.flow_result&.fact_for(operand)
-      parameter, position = argument_parameter(operand, context, fact)
-      signature = method_signatures[context.current_caller_id]
-      if parameter && signature
-        slots = (signature['block_conversions'] ||= [])
-        return if slots.any? { |slot| slot['position'] == position }
+      if (choices = @collection_flow.alternatives(fact))
+        return choices.each { |choice| record_block_argument(operand, context, choice, possible: true) }
+      end
 
-        slot = { 'position' => position }
-        if parameter.respond_to?(:value)
-          default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
-          slot['default'] = argument_value_fact(parameter.value, context, default)
-          trailing = context.method_parameters.posts.size
-          slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
-        end
-        slots << slot.compact
+      slot = parameter_slot(operand, context, fact)
+      signature = method_signatures[context.current_caller_id]
+      if slot && signature
+        slots = (signature['block_conversions'] ||= [])
+        slot['possible'] = true if possible
+        slots << slot unless slots.include?(slot)
         return
       end
       record_syntax_call(operand, context, 'to_proc', 'block_argument', fact)
+    end
+
+    def parameter_slot(operand, context, fact)
+      parameter, position = argument_parameter(operand, context, fact)
+      return unless parameter
+
+      slot = { 'position' => position }
+      if parameter.respond_to?(:value)
+        default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
+        value = argument_value_fact(parameter.value, context, default)
+        slot['default'] = value if value
+        trailing = context.method_parameters.posts.size
+        slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
+      end
+      slot
     end
 
     def argument_parameter(operand, context, fact)
       parameters = context.method_parameters
       return unless parameters && operand.is_a?(Prism::LocalVariableReadNode) && (!fact || fact.origin == 'unbound_local')
 
-      name = operand.name
+      return if context.shadowed_parameters&.include?(operand.name)
+
+      name = fact&.summary ? fact.summary.fetch('local').to_sym : operand.name
       parameters.requireds.each_with_index do |parameter, index|
         return [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode) && parameter.name == name
       end
@@ -294,6 +309,7 @@ module Necropsy
       method_context.current_caller_id = definition.graph_id
       method_context.current_method_name = node.name.to_s
       method_context.method_parameters = node.parameters
+      method_context.shadowed_parameters = nil
       method_context.current_kind = kind
       method_context.singleton_scope = false
       method_context.visibility = :public

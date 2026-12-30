@@ -296,7 +296,11 @@ module Necropsy
       block_context.visibility = :public
       block_context.module_function = false
       block_context.static_ancestry = false
-      visit_default_parameters(block.parameters.parameters, block_context) if block.parameters.is_a?(Prism::BlockParametersNode)
+      parameters = block.parameters.parameters if block.parameters.is_a?(Prism::BlockParametersNode)
+      block_context.method_parameters = parameters
+      block_context.shadowed_parameters = nil
+      method_signatures[definition.graph_id] = method_signature(parameters) if parameters
+      visit_default_parameters(parameters, block_context)
       visit(block.body, block_context)
     end
 

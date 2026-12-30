@@ -161,4 +161,53 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
       expect(statuses(Necropsy.analyze(root: root))).to include('Callback#to_proc' => :test_only_reachable)
     end
   end
+
+  it 'keeps the original parameter through local copies and a later reassignment' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(first, value:)
+          copy = value
+          value = first
+          again = copy
+          [1].map(&again)
+        end
+      end
+      Consumer.run(Other.new, value: Callback.new)
+    RUBY
+  end
+
+  it 'distinguishes a captured converter from a shadowing block parameter' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(value, other)
+          1.times { [1].map(&value) }
+          [nil].each { |other| [1].map(&other) }
+        end
+      end
+      Consumer.run(Callback.new, Other.new)
+    RUBY
+    expect_only_callback(report)
+  end
+
+  it 'uses parameters of a defined method' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        define_method(:run) { |value| [1].map(&value) }
+      end
+      Consumer.new.run(Callback.new)
+    RUBY
+  end
+
+  it 'keeps a possible converter after joining a parameter and nil' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(value)
+          converter = ARGV.empty? ? value : nil
+          [1].map(&converter)
+        end
+      end
+      Consumer.run(Callback.new)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
+  end
 end

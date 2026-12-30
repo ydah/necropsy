@@ -99,6 +99,7 @@ module Necropsy
             fact = site.metadata.dig('argument_value_facts', index) if supplied
           end
           fact = slot['default'] unless supplied
+          fact = fact.merge('origin' => 'possible_collection_input') if fact && slot['possible']
           [receiver, fact] if fact
         end
 

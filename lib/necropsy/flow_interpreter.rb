@@ -32,6 +32,7 @@ module Necropsy
 
     def analyze(body)
       @locals = {}
+      @unbound_locals = nil
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
       @fact_dependents = {}.compare_by_identity
@@ -98,7 +99,7 @@ module Necropsy
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
-                @locals.fetch(node.name) { ValueFact.unknown(:unbound_local) }
+                @locals.fetch(node.name) { unbound_local(node.name) }
               when Prism::CallNode
                 evaluate_call(node)
               when Prism::ReturnNode
@@ -247,6 +248,11 @@ module Necropsy
 
       right_branch = evaluate_branch(node.right)
       join_branch_results([[left, @locals.dup, nil], right_branch])
+    end
+
+    def unbound_local(name)
+      @unbound_locals ||= {}
+      @unbound_locals[name] ||= ValueFact.new(kind: :unknown, exact: false, origin: :unbound_local, summary: { 'local' => name.to_s })
     end
 
     def assign_local(node)
