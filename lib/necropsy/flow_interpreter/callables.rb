@@ -4,7 +4,7 @@ module Necropsy
   class FlowInterpreter
     private
 
-    def evaluate_callable(node, locals: nil, updates: nil)
+    def evaluate_callable(node, locals: nil, updates: nil, local_returns: true)
       (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
       previous_reads = @reads_capture
@@ -30,6 +30,7 @@ module Necropsy
       locals ||= names.empty? ? @locals : @locals.except(*names)
       value, after = evaluate_branch(node.body, locals)
       value = return_fact(value)
+      previous_returns.concat(@return_facts) unless local_returns || @return_facts.empty?
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                                summary: { 'return_fact' => value.to_h })
       if slots

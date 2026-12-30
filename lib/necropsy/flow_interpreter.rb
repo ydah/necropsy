@@ -90,6 +90,7 @@ module Necropsy
         @issues << 'step_budget'
         conversion_facts = recover_conversion_facts(body)
       end
+      yield @return_facts if block_given? && @return_facts.any?
       merge_invocation_facts(@value_facts, @invocation_values) if @invocation_values
       merge_invocation_facts(@receiver_facts, @invocation_receivers) if @invocation_receivers
       FlowResult.new(
@@ -505,7 +506,9 @@ module Necropsy
           iterator = :tap if node.name == :tap && receiver_fact
         end
         declaration = {} if generated_method_call?(node, arguments)
-        updated = invalidate_block_effects(node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration)
+        updated = invalidate_block_effects(
+          node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration, local_returns: node.name == :lambda
+        )
         if iterator == :tap
           return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact), block: node.block) if receiver_fact.readable_container?
 
@@ -930,7 +933,7 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil)
+    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, local_returns: false)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
@@ -947,7 +950,7 @@ module Necropsy
         if node.is_a?(Prism::BreakNode) && depth == 1 && iterator == :tap
           (breaks ||= []) << node
           evaluate_body = true
-        elsif node.is_a?(Prism::ForwardingSuperNode)
+        elsif node.is_a?(Prism::ForwardingSuperNode) || node.is_a?(Prism::ReturnNode)
           evaluate_body = true
         elsif LOCAL_WRITE.match?(node.type)
           (writes[node.name] ||= []) << node if node.depth >= depth
@@ -1026,10 +1029,10 @@ module Necropsy
             locals[name] = fact if fact&.readable_container? && !block.locals.include?(name) && !writes.key?(name)
           end
           updates = {}.compare_by_identity
-          evaluate_callable(block, locals: locals, updates: updates)
+          evaluate_callable(block, locals: locals, updates: updates, local_returns: local_returns)
           include_unmodified_containers(updates)
         elsif evaluate_body || !writes.empty?
-          evaluate_callable(block, locals: locals)
+          evaluate_callable(block, locals: locals, local_returns: local_returns)
         end
       end
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }

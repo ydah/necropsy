@@ -394,9 +394,8 @@ module Necropsy
       if %i[to_ary to_str new].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
         if node.name == :new
-          if (expression.is_a?(Prism::SuperNode) || expression.is_a?(Prism::ForwardingSuperNode)) && !expression.block
-            signature['returns_super'] = true
-          end
+          delegate = expression.is_a?(Prism::SuperNode) || expression.is_a?(Prism::ForwardingSuperNode)
+          signature['returns_super'] = true if delegate && !expression.block && !node.breadth_first_search { |child| child.is_a?(Prism::ReturnNode) }
         elsif expression.is_a?(Prism::NilNode)
           signature['conversion_result'] = 'nil'
         elsif node.name == :to_ary && expression.is_a?(Prism::ArrayNode)
@@ -432,8 +431,13 @@ module Necropsy
         body, method_context.lexical_nesting, parameters: parameters, captures: captures, parameter_owner: parameters && definition.graph_id
       )
       signature = method_signatures.fetch(definition.graph_id)
-      visit_default_parameters(parameters, method_context)
+      exits = visit_default_parameters(parameters, method_context)
       result = method_context.flow_result.return_fact
+      if exits
+        joined = ValueFact.unknown(:default_return)
+        @collection_flow.record_join(joined, exits << result)
+        result = joined
+      end
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
       elsif (slot = parameter_slot(nil, method_context, result))
@@ -466,16 +470,20 @@ module Necropsy
       defaults = [*Array(parameters.optionals), *Array(parameters.keywords)].filter_map do |parameter|
         parameter.value if parameter.respond_to?(:value)
       end
+      exits = nil
       defaults.each do |default|
         parameter_context = context.dup
-        parameter_context.flow_result = flow_result_for(default, context.lexical_nesting, captures: context.method_captures)
+        parameter_context.flow_result = flow_result_for(default, context.lexical_nesting, captures: context.method_captures) do |returns|
+          (exits ||= []).concat(returns)
+        end
         visit(default, parameter_context)
         fact = parameter_context.flow_result.return_fact
-        # Each binding owns the mutable summary it emits as metadata.
-        next if fact.summary && (fact.exact || fact.readable_container?)
+        mutable_summary = fact.summary && (fact.exact || fact.readable_container?)
+        next if mutable_summary
 
         (@parameter_default_facts ||= {})[[context.current_caller_id, default.location.start_offset]] = fact
       end
+      exits
     end
 
     def lifecycle_macro?(owner, name)

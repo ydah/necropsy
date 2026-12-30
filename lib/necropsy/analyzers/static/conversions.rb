@@ -543,17 +543,17 @@ module Necropsy
 
           typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
           native = []
-          targets = fact.fetch('values').flat_map do |name|
-            matches = graph.constructor_result_targets(typed, name)
+          calls = fact.fetch('values').map do |name|
+            effective, matches = graph.constructor_result_call(typed, name)
             native << name if matches.empty? || matches.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
-            matches
+            [effective, matches]
           end
-          targets.concat(conversion_targets(graph, call)) if choices.size > 1
+          calls << [call, conversion_targets(graph, call)] if choices.size > 1
           value = ValueFact.instance_types(native).to_h if native.any?
-          [typed, targets.uniq(&:graph_id), value]
+          [calls, value]
         end
 
-        def returned_values(graph, site, elements: false, constructors: false)
+        def returned_values(graph, site, elements: false, constructors: false, &)
           pending = [site]
           visited = {}.compare_by_identity
           results = []
@@ -562,35 +562,40 @@ module Necropsy
 
             visited[call] = true
             if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call))
-              call, targets, value = constructor
+              calls, value = constructor
               results << value if value
-            else
-              element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
-              if element
-                owner, value = element
-                metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
-                call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
-              end
-              targets = conversion_targets(graph, call)
-              if targets.empty?
-                results << (element ? value : nil) if element || !call.equal?(site)
-              elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
-                results << value
-              end
+              calls.each { |effective, matches| collect_returns(graph, effective, matches, pending, results, &) }
+              next
             end
-            targets = resolve_return_aliases(graph, targets)
-            targets.each do |target|
-              direct = false
-              graph.call_sites_for_caller(target.graph_id).each do |inner|
-                next unless (mode = inner.metadata['returned_value'])
 
-                pending << inner
-                direct = true if mode == 'direct'
-              end
-              results << yield(graph.method_signatures[target.graph_id], call, pending) unless direct
+            element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
+            if element
+              owner, value = element
+              metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
+              call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
             end
+            targets = conversion_targets(graph, call)
+            if targets.empty?
+              results << (element ? value : nil) if element || !call.equal?(site)
+            elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+              results << value
+            end
+            collect_returns(graph, call, targets, pending, results, &)
           end
           results
+        end
+
+        def collect_returns(graph, call, targets, pending, results)
+          resolve_return_aliases(graph, targets).each do |target|
+            direct = false
+            graph.call_sites_for_caller(target.graph_id).each do |inner|
+              next unless (mode = inner.metadata['returned_value'])
+
+              pending << inner
+              direct = true if mode == 'direct'
+            end
+            results << yield(graph.method_signatures[target.graph_id], call, pending) unless direct
+          end
         end
 
         def resolve_return_aliases(graph, targets)

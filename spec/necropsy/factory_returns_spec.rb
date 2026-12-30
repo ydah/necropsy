@@ -508,4 +508,68 @@ RSpec.describe 'conversions of factory return values' do
       expect(ids & %w[Callback#to_s Callback#to_proc Callback#to_ary Callback#to_hash]).to be_empty
     end
   end
+
+  [
+    ['def self.new(item) = Callback.new', 'def self.new = super(:fixed)', ''],
+    ['def self.new(item) = item', 'def self.new = super(Callback.new)', ''],
+    ['def self.new(item) = item', 'def self.new(_arg) = super(Callback.new)', 'Other.new'],
+    ['def self.new(item:) = item', 'def self.new = super(item: Callback.new)', ''],
+    ['def self.new(item) = item', 'def self.new(item) = super', 'Callback.new']
+  ].each do |parent, child, args|
+    it "uses the actual super arguments in #{child} calling #{parent}" do
+      ids = analyze(<<~RUBY, "Factory.owner.new(#{args})")
+        class Parent
+          #{parent}
+        end
+        class Child < Parent
+          #{child}
+        end
+        def self.owner = Child
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  it 'retains a return that exits before calling the parent constructor' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Child
+        def self.new
+          super((return Callback.new if ARGV.empty?))
+        end
+      end
+      def self.owner = Child
+    RUBY
+    expect(ids & %w[Callback#to_proc Callback#to_ary Callback#to_hash Callback#to_s]).to be_empty
+  end
+
+  [
+    'def self.new; super(1.times { return Callback.new }); end',
+    'def self.new; super(Other.new.tap { return Callback.new }); end',
+    'def self.new(_item = (return Callback.new if ARGV.empty?)) = super'
+  ].each do |definition|
+    it "can return before the parent constructor is reached in #{definition}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new')
+        class Parent
+          def self.new(_item) = Other.new
+        end
+        class Child < Parent
+          #{definition}
+        end
+        def self.owner = Child
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc Callback#to_ary Callback#to_hash]).to be_empty
+    end
+  end
+
+  [
+    'later = -> { return Other.new }',
+    'later = lambda { return Other.new }',
+    'define_method(:later) { return Other.new }'
+  ].each do |definition|
+    it "keeps local returns inside #{definition}" do
+      ids = analyze("def self.build; #{definition}; Callback.new; end", 'Factory.build')
+      expect_conversions(ids)
+    end
+  end
 end
