@@ -91,6 +91,7 @@ module Necropsy
       @constant_facts = @initial_constant_facts.dup
       @external_mutable_facts = {}.compare_by_identity
       @steps = 0
+      @evaluated_nodes = 0
       @local_visits = 0
       begin
         result = return_fact(evaluate(body))
@@ -246,6 +247,7 @@ module Necropsy
                 evaluate_unsupported(node)
               end
       value = current_fact(value)
+      @evaluated_nodes += 1 unless @value_facts.key?(node)
       @value_facts[node] = transfer?(value) ? value.fact : value
       (@invocation_values[node] ||= []) << @value_facts[node] if @replaying
       value
@@ -1430,7 +1432,6 @@ module Necropsy
       end
     end
 
-    # A single pass over the syntax tree can still copy a growing scope at every branch.
     def count_local_visits(locals = @locals)
       @local_visits += locals.size
       raise StepBudgetExceeded if !@fixed_budget && @local_visits > MAX_LOCAL_VISITS
@@ -1439,8 +1440,7 @@ module Necropsy
     def consume_step!
       @steps += 1
       return if @steps <= @max_steps
-      # Allow one visit per distinct node, keeping a fixed budget for replay and auxiliary work.
-      return if !@fixed_budget && @steps - @value_facts.size <= @max_steps
+      return if !@fixed_budget && @steps - @evaluated_nodes <= @max_steps
 
       raise StepBudgetExceeded
     end

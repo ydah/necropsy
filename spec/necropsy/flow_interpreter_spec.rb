@@ -138,6 +138,13 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.steps).to be <= limit + result.value_facts.size + 1
   end
 
+  it 'charges work spent updating aliases even when each write synthesizes new reads' do
+    source = "x = [0]; #{'a = [x, x]; ' * 64}#{'x[0] = 1; ' * 64}Last.new"
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(Prism.parse(source).value)
+
+    expect(result.issues).to include('step_budget')
+  end
+
   it 'bounds repeated copies of wide local scopes' do
     size = described_class::DEFAULT_MAX_STEPS
     declarations = Array.new(size) { |i| "x#{i} = First.new;" }.join
