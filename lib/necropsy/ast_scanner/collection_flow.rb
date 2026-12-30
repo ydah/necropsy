@@ -248,7 +248,8 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
-        if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
+        result = receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
+        if result
           (@used_results ||= {}.compare_by_identity)[receiver_fact] = true if node.receiver.is_a?(Prism::LocalVariableReadNode)
           if site && (index = element_index(node, context)) &&
              (receiver_fact.origin == 'call_result' || receiver_fact.origin == 'invocation_result' ||
@@ -262,11 +263,11 @@ module Necropsy
             choices = possible_receivers(receiver_fact)
             site.metadata['constructor_choices'] = choices if choices
           end
+        end
+        if result || @parameter_returns&.key?(receiver_fact)
           if %i[method public_method].include?(node.name) && (bound = context.flow_result&.fact_for(node))&.kind == :callable_set
             (@bound_collections ||= {}.compare_by_identity)[bound] = receiver_fact
           end
-          record_collection_edit(receiver_fact, node, site, context)
-        elsif @parameter_returns&.key?(receiver_fact)
           record_collection_edit(receiver_fact, node, site, context)
         elsif receiver_fact&.origin == 'reflection' && site&.bound_method_invocation?
           messages = receiver_fact.values
@@ -420,9 +421,10 @@ module Necropsy
           slot['opaque_element_write'] = true if @opaque_element_writes&.key?(fact) || writes.to_a.size > FlowInterpreter::MAX_ATOMS
           next unless writes&.any?
 
-          key = "return:element:writes:#{slot.fetch('position')}"
+          ids = signature['argument_result_ids'] ||= {}
+          key = "return:element:writes:#{ids.size}"
           slot['element_writes'] = key
-          (signature['argument_result_ids'] ||= {})[key] = element_write_ids(writes, possible: possible)
+          ids[key] = element_write_ids(writes, possible: possible)
         end
       end
 

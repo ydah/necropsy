@@ -6,6 +6,9 @@ RSpec.describe 'element conversions through a returned parameter' do
     ['items[:a] = Data.replacement; items', 'Data.wrap(Data.hash)[:a]', %w[C]],
     ['items[:a] = Data.replacement; items', 'Data.wrap({a: A.new, b: B.new})[:a]', %w[C]],
     ['items', 'Data.wrap(Data.array).first', %w[A]],
+    ['items.method(:store).call(:a, Data.replacement); items', 'Data.wrap(Data.hash)[:a]', %w[A C]],
+    ['put = items.public_method(:[]=); put[0, Data.replacement]; items', 'Data.wrap(Data.array).first', %w[A C]],
+    ['items', 'Data.select([Data.array, Data.array]).first', %w[B C]],
     ['items[0] = Data.replacement; items', 'Data.wrap(Data.array).first', %w[C]],
     ['items[0] = Data.replacement; items', 'Data.wrap([A.new, B.new]).first', %w[C]],
     ['items', 'Data.wrap({"a" => Data.replacement})["a"]', %w[C]],
@@ -34,6 +37,11 @@ RSpec.describe 'element conversions through a returned parameter' do
             def self.replacement = C.new
             def self.wrap(items)
               #{body}
+            end
+            def self.select((left, right))
+              left[0] = B.new
+              right[0] = C.new
+              ARGV.empty? ? left : right
             end
             def self.rotate(count)
               count.zero? ? [A.new, B.new, C.new] : wrap(rotate(count - 1))
