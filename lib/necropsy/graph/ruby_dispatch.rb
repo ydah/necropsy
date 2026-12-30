@@ -984,25 +984,47 @@ module Necropsy
         incomplete_method_lookup(targets, chain.map { |owner| [owner, '#'] }, 'module_super_open_hosts')
       end
 
+      def lookup_implementations(entries)
+        conditional = nil
+        entries.each_with_index do |(owner, separator), index|
+          targets = yield(owner, separator)
+          return [index, targets, conditional] if targets == :core
+          next if targets.empty?
+          return [index, targets, conditional] unless targets.all? { |target| method_signatures.dig(target.graph_id, 'conditional_definition') }
+
+          (conditional ||= []).concat(targets)
+        end
+        [nil, [], conditional]
+      end
+
       def ordered_method_lookup(site, entries, reason:, completeness_entries: [], force_partial: false)
         entries = Array(entries)
-        targets = nil
         unavailable = graph.possibly_unavailable?(site, entries) { private_dispatch_restricted?(site) }
         protocol = RubyProtocols.owner(site.message)
-        target_index = entries.index do |owner, separator|
-          targets = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
-          if protocol && owner == protocol && separator == '#' && targets.empty? && !dynamic_ancestry_uncertain?(site) && !unavailable
-            return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
-          end
+        target_index, targets, conditional = lookup_implementations(entries) do |owner, separator|
+          definitions = block_given? ? yield(owner, separator) : definitions_for("#{owner}#{separator}#{site.message}")
+          next :core if protocol && owner == protocol && separator == '#' && definitions.empty? && !dynamic_ancestry_uncertain?(site) && !unavailable
 
-          targets.any?
+          definitions
         end
-        if unavailable || (target_index && targets.any? { |target| possibly_inaccessible?(site, target) })
+        if targets == :core
+          return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol') unless conditional
+
+          targets = []
+        end
+        if conditional
+          unless target_index
+            missing = method_missing_lookup(site, entries, reason, completeness_entries, true)
+            targets = missing.targets if missing
+          end
+          targets = conditional | targets
+        end
+        if unavailable || targets.any? { |target| possibly_inaccessible?(site, target) }
           missing = method_missing_lookup(site, entries, reason, completeness_entries, true, unavailable: true)
           return incomplete_method_lookup(Array(targets) | missing.targets, entries, 'possible_method_missing') if missing
         end
 
-        unless target_index
+        unless target_index || conditional
           if site.metadata['enumerator_methods'] && !unavailable && !dynamic_ancestry_uncertain?(site) &&
              entries.any? { |owner, separator| separator == '.' || owner == 'Object' || owner == 'Kernel' }
             return MethodLookup.new(targets: [], status: :complete, lookup_chain: entries.map(&:first), reason: 'core_protocol')
@@ -1020,9 +1042,8 @@ module Necropsy
           return incomplete_method_lookup(eligible_targets(site, targets), entries, "#{reason}_missing")
         end
 
-        prefix = completeness_entries + entries.first(target_index + 1)
-        complete = !force_partial && complete_lookup_prefix?(prefix) && !dynamic_lookup_chain?(entries) &&
-                   !dynamic_ancestry_uncertain?(site)
+        complete = !force_partial && !conditional && complete_lookup_prefix?(completeness_entries + entries.first(target_index + 1)) &&
+                   !dynamic_lookup_chain?(entries) && !dynamic_ancestry_uncertain?(site)
         targets = dynamic_ancestry_candidates(site, targets) if dynamic_ancestry_uncertain?(site)
         return incomplete_method_lookup(eligible_targets(site, targets), entries, "#{reason}_incomplete") unless complete
 
@@ -1044,14 +1065,14 @@ module Necropsy
       def method_missing_lookup(site, entries, reason, completeness_entries, force_partial, unavailable: false)
         return if site.unbound_reference? || (site.synthetic_initialize? && !unavailable)
 
-        missing_index = entries.index do |owner, separator|
-          definitions_for("#{owner}#{separator}method_missing").any?
+        missing_index, targets, conditional = lookup_implementations(entries) do |owner, separator|
+          definitions_for("#{owner}#{separator}method_missing")
         end
-        return unless missing_index
+        return unless missing_index || conditional
         return if !unavailable && site.message == 'new' && entries.any? { |name, sep| sep == '.' && class_info(name)&.kind == :class }
 
-        entry = entries.fetch(missing_index)
-        targets = definitions_for("#{entry.first}#{entry.last}method_missing")
+        return incomplete_method_lookup(conditional | targets, entries, "#{reason}_method_missing_incomplete") if conditional
+
         prefix = completeness_entries + entries.first(missing_index + 1)
         complete = !force_partial && complete_lookup_prefix?(prefix) && !dynamic_lookup_chain?(entries) &&
                    !dynamic_ancestry_uncertain?(site)

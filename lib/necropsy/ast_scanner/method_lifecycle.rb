@@ -13,7 +13,7 @@ module Necropsy
     private
 
     def record_method_lifecycle_event(context, source, operation, owner, kind, name, definition = nil)
-      if definition && context.static_ancestry && context.current_caller_id == context.root_id
+      if definition && context.static_declaration?
         @method_lifecycle_events << definition
         return
       end

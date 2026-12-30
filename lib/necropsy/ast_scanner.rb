@@ -159,6 +159,10 @@ module Necropsy
     ) do
       attr_writer :argument_overrides
 
+      def static_declaration?
+        static_ancestry && current_caller_id == root_id
+      end
+
       def argument_fact(node)
         @argument_overrides&.[](node) || flow_result&.fact_for(node)
       end

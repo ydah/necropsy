@@ -80,7 +80,7 @@ module Necropsy
 
     def visit_definition_loop(node, context)
       return unless node.receiver.is_a?(Prism::ArrayNode) && arguments(node).empty? && node.block.is_a?(Prism::BlockNode)
-      return unless context.owner && context.static_ancestry && context.current_caller_id == context.root_id
+      return unless context.owner && context.static_declaration?
 
       elements = node.receiver.elements
       return unless elements.size.between?(1, FlowInterpreter::MAX_ATOMS)
@@ -309,6 +309,7 @@ module Necropsy
       parameters = parameters.parameters if parameters.is_a?(Prism::BlockParametersNode)
       signature = method_signature(parameters)
       signature['complete'] = false if block.parameters && !parameters
+      signature['conditional_definition'] = true unless context.static_declaration?
       method_signatures[definition.graph_id] = signature
       visit_method_body(block.body, context, definition, parameters, captures: context.flow_result)
     end
@@ -696,6 +697,7 @@ module Necropsy
         name: new_name,
         visibility: physical_source&.visibility || context.visibility
       )
+      method_signatures[definition.graph_id] = { 'complete' => false, 'conditional_definition' => true } unless context.static_declaration?
       metadata = { 'original_message' => old_name, 'alias_method' => true }
       metadata['physical_target_definition_id'] = physical_source.graph_id if physical_source
       metadata['constructor_alias'] = true if constructor && !physical_source

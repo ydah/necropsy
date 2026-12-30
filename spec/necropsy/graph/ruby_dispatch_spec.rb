@@ -126,4 +126,16 @@ RSpec.describe Necropsy::Graph::RubyDispatch do
     expect(graph.instance_variable_get(:@dispatch)).to be_a(described_class)
     expect(graph.instance_variable_get(:@dispatch)).not_to equal(dispatch)
   end
+
+  it 'stops at the first unconditional method after conditional overrides' do
+    nodes = %w[Child Parent Base].map { |owner| node("#{owner}#run", owner: owner) }
+    classes = [class_info('Child', superclass: 'Parent'), class_info('Parent', superclass: 'Base'), class_info('Base')]
+    site = call_site(caller_id: 'Main#call', message: 'run', receiver_kind: :instance, receiver_name: 'Child')
+    signatures = { 'Child#run' => { 'conditional_definition' => true } }
+    graph = graph_with(nodes: nodes, class_infos: classes, method_signatures: signatures)
+
+    lookup = graph.method_lookup(site)
+    expect(lookup.status).to eq(:partial)
+    expect(lookup.targets.map(&:symbol_id)).to contain_exactly('Child#run', 'Parent#run')
+  end
 end

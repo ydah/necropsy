@@ -380,7 +380,7 @@ module Necropsy
         name: node.name.to_s,
         visibility: node.receiver ? :public : context.visibility
       )
-      if kind == :singleton_method && context.static_ancestry && context.current_caller_id == context.root_id &&
+      if kind == :singleton_method && context.static_declaration? &&
          (DEFINITION_MACROS.include?(node.name) || lifecycle_macro?(owner, node.name))
         statements = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
         direct = statements.filter_map do |statement|
@@ -389,7 +389,7 @@ module Necropsy
         @definition_macro_overrides[[context.relative_file, owner, node.name]] = { groups: [], direct: direct }
       end
       signature = method_signature(node.parameters)
-      signature['conditional_definition'] = true unless context.static_ancestry && context.current_caller_id == context.root_id
+      signature['conditional_definition'] = true unless context.static_declaration?
       if %i[to_ary to_str].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
         if expression.is_a?(Prism::NilNode)
