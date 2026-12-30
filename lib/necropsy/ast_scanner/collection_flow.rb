@@ -245,7 +245,19 @@ module Necropsy
             choices = possible_receivers(receiver_fact)
             site.metadata['constructor_choices'] = choices if choices
           end
+          if %i[method public_method].include?(node.name) && (bound = context.flow_result&.fact_for(node))&.kind == :callable_set
+            (@bound_collections ||= {}.compare_by_identity)[bound] = receiver_fact
+          end
           record_collection_edit(receiver_fact, node, site, context)
+        elsif receiver_fact&.origin == 'reflection' && site&.bound_method_invocation?
+          messages = receiver_fact.values
+          messages.each do |message|
+            next unless FlowInterpreter.mutating_method?(message.to_sym)
+
+            edit = collection_edit(node, site, context, message) { |arg| element_value(arg, context, site.metadata) }
+            (@bound_writes ||= []) << [receiver_fact, node, edit && [site, edit, true]]
+            break if edit
+          end
         end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && !node.attribute_write? && (key = source_key(node, context.flow_result&.fact_for(node)))
@@ -304,6 +316,10 @@ module Necropsy
         @argument_results&.each do |arguments|
           arguments.transform_values! { |key| argument_sources(key) }.compact!
         end
+        @bound_writes&.each do |method, node, edit|
+          receiver = @bound_collections&.[](method)
+          record_element_write(receiver, node, edit) if receiver
+        end
         link_element_reads if @element_reads && (@element_writes || @opaque_element_writes)
         return if @sources.empty?
 
@@ -349,11 +365,9 @@ module Necropsy
         name = site&.message&.to_sym || node.name
         return unless FlowInterpreter.mutating_method?(name) || FlowInterpreter::SEND_CALLS.include?(name)
 
-        if site && !site.metadata['finite_dynamic_dispatch']
-          edit = collection_edit(node, site, context) { |arg| element_value(arg, context, site.metadata) }
-        end
+        edit = site && collection_edit(node, site, context, site.message) { |arg| element_value(arg, context, site.metadata) }
         if edit
-          possible = @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
+          possible = site.metadata['finite_dynamic_dispatch'] || @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
           record_element_write(receiver, node, [site, edit, possible])
           return unless node.block || @repeating_flow.equal?(context.flow_result)
         end
@@ -413,14 +427,14 @@ module Necropsy
         end
       end
 
-      def collection_edit(node, site, context, &)
-        return if node.block && !%w[merge! update].include?(site.message)
+      def collection_edit(node, site, context, message, &)
+        return if node.block && !%w[merge! update].include?(message)
 
         args = Array(node.arguments&.arguments)
         args = args.drop(1) if site.metadata['dynamic_dispatch']
         return if args.size > FlowInterpreter::MAX_ATOMS || args.any?(Prism::SplatNode)
 
-        hash_edit(args, site.message, context, &) || array_edit(args, site.message, &)
+        hash_edit(args, message, context, &) || array_edit(args, message, &)
       end
 
       def hash_edit(args, message, context)

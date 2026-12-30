@@ -222,6 +222,34 @@ RSpec.describe 'conversions of factory return values' do
     expect_conversions(ids)
   end
 
+  [
+    'writer = :store; items.send(writer, :key, Factory.make)',
+    'writer = ARGV.empty? ? :store : :fetch; items.public_send(writer, :key, Factory.make)',
+    'items.method(:store).call(:key, Factory.make)',
+    'items.public_method(:[]=)[:key, Factory.make]',
+    'writer = items.method(:store); writer.call(:key, Factory.make)'
+  ].each do |operation|
+    it "keeps possible values through #{operation}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{operation}; items.fetch(:key)")
+        def self.items = { key: Other.new }
+        def self.make = Callback.new
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+    end
+  end
+
+  it 'attaches a reflected writer to the collection it was bound to' do
+    ids = analyze(<<~RUBY, 'a = Factory.items; b = Factory.items; writer = a.method(:[]=); writer.call(0, Other.new); b.first')
+      def self.items = [Callback.new]
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'retains an element written through a bound array writer' do
+    ids = analyze('def self.items = [nil]', 'a = Factory.items; a.method(:[]=).call(0, Callback.new); a.first')
+    expect_conversions(ids)
+  end
+
   it 'preserves possible converters when a write value may alias the selected element' do
     expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
     ids = analyze('def self.items = [Callback.new]', expression)
