@@ -127,7 +127,7 @@ module Necropsy
         super_argument_fact(metadata, context, locals, parameter, index)
       end
       forwarding = parameters.keyword_rest.is_a?(Prism::ForwardingParameterNode)
-      if parameters.rest || forwarding
+      if parameters.rest.is_a?(Prism::RestParameterNode) || forwarding
         rest = reassigned_super_rest(locals, parameters.rest&.name, context)
         if rest&.exact && rest.summary&.fetch('type', nil) == 'array' && rest.summary.key?('entries')
           positionals.concat(rest.summary.fetch('entries').values)
@@ -140,8 +140,8 @@ module Necropsy
           positionals << nil
         end
       end
-      parameters.posts.each do |parameter|
-        positionals << super_argument_fact(metadata, context, locals, parameter, positionals.size)
+      parameters.posts.each_with_index do |parameter, index|
+        positionals << super_argument_fact(metadata, context, locals, parameter, positionals.size, index - parameters.posts.size)
       end
       metadata['argument_value_facts'] = positionals if positionals.any?
       keywords = implicit_super_keywords(metadata, context, locals, parameters, forwarding)
@@ -177,14 +177,24 @@ module Necropsy
       keywords.keys.sort
     end
 
-    def super_argument_fact(metadata, context, locals, parameter, index)
-      return unless parameter.respond_to?(:name)
-
-      fact = super_local(locals, parameter.name, context)
+    def super_argument_fact(metadata, context, locals, parameter, index, position = index)
+      name = parameter.name if parameter.respond_to?(:name)
+      fact = super_local(locals, name, context)
+      fact = nil if fact && name.start_with?('_') && parameter_binding(context.method_parameters, name)&.first != parameter
       if !fact || fact.origin == 'unbound_local'
-        name = fact ? fact.summary.fetch('local').to_sym : parameter.name
-        binding = parameter_binding(context.method_parameters, name)
-        (metadata['forwarded_parameters'] ||= {})[index.to_s] = bound_parameter_slot(*binding, context) if binding
+        binding = fact ? parameter_binding(context.method_parameters, fact.summary.fetch('local').to_sym) : [parameter, position]
+        return unless binding
+
+        parameters = (metadata['forwarded_parameters'] ||= {})
+        slot = bound_parameter_slot(*binding, context)
+        if parameter.is_a?(Prism::OptionalParameterNode) && name.start_with?('_')
+          _, first = parameter_binding(context.method_parameters, name)
+          if first != position && parameters.key?(first.to_s)
+            parameters[first.to_s] = slot.merge('position' => first, 'presence_index' => position)
+            slot = slot.slice('position', 'trailing')
+          end
+        end
+        parameters[index.to_s] = slot
         return
       end
       value = argument_value_fact(nil, context, fact)

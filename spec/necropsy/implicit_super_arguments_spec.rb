@@ -142,4 +142,55 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions through bare su
       %w[Callback Other].each { |name| expect(findings["#{name}#to_proc"]).not_to eq(:unreachable) }
     end
   end
+
+  [
+    ['define_method', 'Child.new.run'],
+    ['define_singleton_method', 'Child.run']
+  ].each do |macro, call|
+    it "handles an implicit block rest in #{macro}" do
+      findings = analyze(<<~RUBY)
+        class Child
+          #{macro}(:run) do |cb,|
+            super unless cb
+            [1].map(&cb)
+          end
+        end
+        #{call}(Callback.new)
+      RUBY
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
+
+  ['_, _', '_a, _a', '_, *args, _', '_, _ = Other.new'].each do |parameters|
+    it "forwards duplicate placeholder arguments by position for #{parameters}" do
+      findings = analyze(<<~RUBY)
+        class Parent
+          def run(head, value) = [1].map(&value)
+        end
+        class Child < Parent
+          def run(#{parameters}) = super
+        end
+        Child.new.run(Other.new, Callback.new)
+      RUBY
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
+
+  ['Child.new.run(Other.new)', 'Child.new.run(Callback.new, Other.new)'].each do |invocation|
+    it "assigns a repeated optional name to its first local for #{invocation}" do
+      findings = analyze(<<~RUBY)
+        class Parent
+          def run(value, ignored) = [1].map(&value)
+        end
+        class Child < Parent
+          def run(_, _ = Callback.new) = super
+        end
+        #{invocation}
+      RUBY
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
 end

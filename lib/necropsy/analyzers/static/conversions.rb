@@ -303,7 +303,9 @@ module Necropsy
             return if known && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(count)
           end
           position += count if position.negative?
-          return :default unless position >= slot.fetch('leading', 0) && position < count - slot.fetch('trailing', 0)
+          last = count - slot.fetch('trailing', 0)
+          return :default unless position >= slot.fetch('leading', 0) && position < last
+          return :default if slot['presence_index'] && position == slot['position'] && slot['presence_index'] >= last
 
           index = position + offset
           return index unless rest_size
