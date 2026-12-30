@@ -76,13 +76,19 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
   end
 
   it 'counts both the encoded hash pairs and their copies in the output toward the byte budget' do
-    pair = '[["nil"],["boolean",true]]'
-    expected = %(["hash",[#{pair}]])
-    work_bytes = expected.bytesize + pair.bytesize
+    payload = { 'a' => nil, nil => true }
+    first_pair = '[["nil"],["boolean",true]]'
+    second_pair = '[["string",["UTF-8","61"]],["nil"]]'
+    expected = %(["hash",[#{first_pair},#{second_pair}]])
+    work_bytes = expected.bytesize + first_pair.bytesize + second_pair.bytesize
 
-    expect(described_class.dump({ nil => true }, max_total_bytes: work_bytes)).to eq(expected)
+    expect(described_class.dump(payload, max_total_bytes: work_bytes)).to eq(expected)
+    expect(described_class.validate!(payload, max_total_bytes: work_bytes)).to be_nil
     expect do
-      described_class.dump({ nil => true }, max_total_bytes: work_bytes - 1)
+      described_class.dump(payload, max_total_bytes: work_bytes - 1)
+    end.to raise_error(described_class::LimitError, /maximum size/)
+    expect do
+      described_class.validate!(payload, max_total_bytes: work_bytes - 1)
     end.to raise_error(described_class::LimitError, /maximum size/)
   end
 

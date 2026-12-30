@@ -161,9 +161,13 @@ module Necropsy
     end
 
     def append_pairs(output, pairs)
-      pairs.sort!.each_with_index do |pair, index|
-        append(output, ',') if index.positive?
-        append(output, pair)
+      separator = ''
+      pairs.sort!.each do |pair|
+        @written_bytes += separator.bytesize + pair.bytesize
+        raise_byte_limit! if @written_bytes > @max_total_bytes
+
+        output << separator << pair
+        separator = ','
       end
     end
 
