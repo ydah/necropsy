@@ -8,6 +8,7 @@ All notable changes to Necropsy are documented in this file.
   `verify`. Stream YAML without aliases so saved graphs can be read back.
 - Reuse graph indexes across candidate comparisons in `diff`. Explain
   incompatible report filters and partial findings in `validation.reasons`.
+  Extract one Git revision at a time and preserve long names in Git archives.
 - Keep structured `check` output readable on success, baseline review,
   ratchet failures and quarantine expiry. Handle nested project roots and
   non-ASCII filenames in `check --diff-base`.

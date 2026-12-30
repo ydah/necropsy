@@ -25,30 +25,34 @@ module Necropsy
       end
 
       def compare
-        Dir.mktmpdir('necropsy-revision-diff') do |directory|
-          base_root = materialize_revision(directory, 'base', @base_revision)
-          base_report = analyze_revision(base_root)
-          head_report = if @head_revision
-                          analyze_revision(materialize_revision(directory, 'head', @head_revision))
-                        else
-                          analyze_current_worktree
-                        end
-
-          Diff.new(base: normalize_root(base_report), head: normalize_root(head_report)).compare
-        end
+        base = archived_report(@base_revision)
+        head = @head_revision ? archived_report(@head_revision) : analyze_revision(@root, @config_path)
+        Diff.new(base: base, head: head).compare
       end
 
       private
 
-      def analyze_revision(root)
-        Necropsy.analyze(root: root, config_path: revision_config_path(root)).to_h(include_graph: true)
+      def archived_report(revision)
+        Dir.mktmpdir('necropsy-revision-diff') do |directory|
+          analyze_revision(materialize_revision(directory, revision), revision_config_path)
+        end
       end
 
-      def analyze_current_worktree
-        Necropsy.analyze(root: @root, config_path: @config_path).to_h(include_graph: true)
+      def analyze_revision(root, config_path)
+        report = Necropsy.analyze(root: root, config_path: config_path)
+        graph = report.graph
+        comparison = {
+          'nodes' => graph.nodes.each_value.map(&:to_h),
+          'edges' => graph.each_edge.map(&:to_h),
+          'entry_points' => graph.entry_points.map(&:to_h),
+          'resolutions' => graph.resolution_records.map do |record|
+            { 'call_site_id' => record.resolution.call_site_id, 'status' => record.resolution.status.to_s }
+          end
+        }
+        report.to_h.merge('root' => @root, 'graph' => comparison)
       end
 
-      def revision_config_path(_root)
+      def revision_config_path
         return unless @config_path
         return @config_path unless Pathname.new(@config_path).absolute?
 
@@ -60,14 +64,10 @@ module Necropsy
         raise Error, "Could not resolve revision config path: #{e.message}"
       end
 
-      def normalize_root(report)
-        report.merge('root' => @root)
-      end
-
-      def materialize_revision(directory, label, revision)
-        destination = File.join(directory, label)
+      def materialize_revision(directory, revision)
+        destination = File.join(directory, 'project')
         FileUtils.mkdir_p(destination)
-        archive = File.join(directory, "#{label}.tar")
+        archive = File.join(directory, 'revision.tar')
         _, stderr, status = Open3.capture3(
           'git', '-C', @root, 'archive', '--format=tar', "--output=#{archive}", resolve_revision(revision)
         )

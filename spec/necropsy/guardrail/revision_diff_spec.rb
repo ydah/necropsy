@@ -8,18 +8,17 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     Dir.mktmpdir do |root|
       write_project_file(root, '.necropsy.yml', { cache: { enabled: false } }.to_yaml)
       write_project_file(root, 'app/sample.rb', "class Sample\n  def live\n    :live\n  end\nend\n")
-      git_run(root, 'init', '-q')
-      git_run(root, 'config', 'user.email', 'necropsy@example.test')
-      git_run(root, 'config', 'user.name', 'Necropsy Test')
-      git_run(root, 'add', '.')
-      git_run(root, 'commit', '-qm', 'initial')
-      base_revision = git_run(root, 'rev-parse', 'HEAD').strip
+      base_revision = commit_project(root, 'initial')
 
       write_project_file(root, 'app/removed.rb', "class Removed\n  def dead\n    :dead\n  end\nend\n")
-      git_run(root, 'add', '.')
-      git_run(root, 'commit', '-qm', 'add removed')
-      head_revision = git_run(root, 'rev-parse', 'HEAD').strip
+      head_revision = commit_project(root, 'add removed')
       before = Dir.children(root).sort
+      analyzed = []
+      allow(Necropsy).to receive(:analyze).and_wrap_original do |analyze, **options|
+        expect(analyzed.select { |directory| File.exist?(directory) }).to be_empty
+        analyzed << options.fetch(:root)
+        analyze.call(**options)
+      end
 
       result = described_class.compare(root: root, base_revision: base_revision, head_revision: head_revision)
 
@@ -27,6 +26,8 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
       expect(result.dig('base', 'name')).to eq('necropsy')
       expect(result.dig('head', 'name')).to eq('necropsy')
       expect(Dir.children(root).sort).to eq(before)
+      expect(analyzed.size).to eq(2)
+      expect(analyzed.select { |directory| File.exist?(directory) }).to be_empty
     end
   end
 
@@ -35,9 +36,7 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     bytes = "\x00\xFF".b * 65_536
     File.binwrite(File.join(root, 'data.bin'), bytes)
     File.binwrite(File.join(root, 'empty.dat'), '')
-    git_run(root, 'init', '-q')
-    git_run(root, 'add', '.')
-    git_run(root, '-c', 'user.name=Necropsy Test', '-c', 'user.email=necropsy@example.test', 'commit', '-qm', 'binary')
+    commit_project(root, 'binary')
     allow(Gem::Package::TarReader).to receive(:new).and_wrap_original do |reader, input|
       expect(input).to be_a(File)
       reader.call(input)
@@ -57,9 +56,7 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
                             "#{'lib/deep/' * 30}other.rb" => "class Offer\n  def price = 1\nend\n",
                             'lib/ordinary.rb' => "class Normal\n  def live = 3\nend\n"
                           })
-    git_run(root, 'init', '-q')
-    git_run(root, 'add', '.')
-    git_run(root, '-c', 'user.name=Necropsy Test', '-c', 'user.email=necropsy@example.test', 'commit', '-qm', 'long names')
+    commit_project(root, 'long names')
 
     result = described_class.compare(root: root, base_revision: 'HEAD')
 
@@ -71,12 +68,7 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     Dir.mktmpdir do |root|
       write_project_file(root, '.necropsy.yml', { cache: { enabled: false } }.to_yaml)
       write_project_file(root, 'app/sample.rb', "class Sample\n  def live\n    :live\n  end\nend\n")
-      git_run(root, 'init', '-q')
-      git_run(root, 'config', 'user.email', 'necropsy@example.test')
-      git_run(root, 'config', 'user.name', 'Necropsy Test')
-      git_run(root, 'add', '.')
-      git_run(root, 'commit', '-qm', 'initial')
-      base_revision = git_run(root, 'rev-parse', 'HEAD').strip
+      base_revision = commit_project(root, 'initial')
       write_project_file(root, 'app/current.rb', "class Current\n  def run\n    :run\n  end\nend\n")
 
       result = described_class.compare(root: root, base_revision: base_revision)
@@ -92,18 +84,34 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     end
   end
 
+  it 'matches a full report diff without exporting either complete graph' do
+    root = create_project(files: {
+                            'lib/task.rb' => "class Task\n  def perform = 1\nend\n",
+                            'bin/app.rb' => "require_relative '../lib/task'\nTask.new.perform\n"
+                          })
+    commit_project(root, 'active task')
+    base = Necropsy.analyze(root: root).to_h(include_graph: true)
+    File.write(File.join(root, 'bin/app.rb'), "require_relative '../lib/task'\nTask.new\n")
+    head = Necropsy.analyze(root: root).to_h(include_graph: true)
+    expected = Necropsy::Guardrail::Diff.new(base: base, head: head).compare
+    expect(expected.fetch('newly_unreachable')).to contain_exactly(include('symbol_id' => 'Task#perform'))
+
+    allow(Necropsy).to receive(:analyze).and_wrap_original do |analyze, **options|
+      report = analyze.call(**options)
+      expect(report.graph).not_to receive(:to_h)
+      report
+    end
+
+    expect(described_class.compare(root: root, base_revision: 'HEAD')).to eq(expected)
+  end
+
   it 'rejects symlinks in a Git revision before analysis' do
     Dir.mktmpdir do |root|
       Dir.mktmpdir do |outside|
         write_project_file(root, '.necropsy.yml', { cache: { enabled: false } }.to_yaml)
         write_project_file(outside, 'outside.rb', "class Outside; end\n")
         File.symlink(File.join(outside, 'outside.rb'), File.join(root, 'linked.rb'))
-        git_run(root, 'init', '-q')
-        git_run(root, 'config', 'user.email', 'necropsy@example.test')
-        git_run(root, 'config', 'user.name', 'Necropsy Test')
-        git_run(root, 'add', '.')
-        git_run(root, 'commit', '-qm', 'symlink')
-        revision = git_run(root, 'rev-parse', 'HEAD').strip
+        revision = commit_project(root, 'symlink')
 
         expect do
           described_class.compare(root: root, base_revision: revision)
@@ -122,10 +130,11 @@ RSpec.describe Necropsy::Guardrail::RevisionDiff do
     end
   end
 
-  def write_project_file(root, path, contents)
-    full_path = File.join(root, path)
-    FileUtils.mkdir_p(File.dirname(full_path))
-    File.write(full_path, contents)
+  def commit_project(root, message)
+    git_run(root, 'init', '-q') unless File.directory?(File.join(root, '.git'))
+    git_run(root, 'add', '.')
+    git_run(root, '-c', 'user.name=Necropsy Test', '-c', 'user.email=necropsy@example.test', 'commit', '-qm', message)
+    git_run(root, 'rev-parse', 'HEAD').strip
   end
 
   def git_run(root, *arguments)

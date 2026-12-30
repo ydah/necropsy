@@ -205,7 +205,9 @@ name or a separately supplied Proc can require a broader review.
 ## Safe Removal Workflow
 
 Compare two saved graph reports, or compare a Git revision with the current
-working tree. Use `--head REV` to compare two commits.
+working tree. Use `--head REV` to compare two commits. For revision
+comparisons, allow temporary disk space for the Git archive and extracted
+files of one revision at a time.
 
 ```bash
 bundle exec necropsy diff --base tmp/base.ndjson --head tmp/head.json
