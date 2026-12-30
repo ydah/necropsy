@@ -140,4 +140,60 @@ RSpec.describe 'conversions of destructured method parameters' do
     expect(findings).not_to include('Callback#to_proc' => :unreachable)
     expect(findings).to include('Other#to_proc' => :unreachable)
   end
+
+  [
+    'items = [Other.new]; items[0] = Callback.new; value = items.first',
+    'value = Other.new; 1.times { value = Callback.new }',
+    'value = ARGV.empty? ? Callback.new : nil',
+    'value = ARGV.empty? ? Callback.new : Other',
+    'value = Consumer.build',
+    'value = Consumer.method(:build).call'
+  ].each do |assignment|
+    it "retains the selected converter through an array after #{assignment}" do
+      report = analyze(<<~RUBY)
+        class Consumer
+          def self.build = Callback.new
+          def self.run((callback, _)) = take(value: callback)
+          def self.take(value:) = [1].map(&value)
+        end
+        #{assignment}
+        Consumer.run([value, Other.new])
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc') unless assignment.include?('1.times')
+    end
+  end
+
+  [
+    'run([callback, Other.new])',
+    'run([build, Other.new])',
+    'items = [Other.new, nil]; items[0] = callback; run(items)'
+  ].each do |operation|
+    it "follows #{operation} to a destructured position" do
+      report = analyze(<<~RUBY)
+        class Consumer
+          def build = Callback.new
+          def run((target, _)) = [1].map(&target)
+          def forward(callback)
+            #{operation}
+          end
+        end
+        Consumer.new.forward(Callback.new)
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).to include('Other#to_proc')
+    end
+  end
+
+  it 'projects the rest of a nested pattern onto a forwarded array' do
+    expect_only_callback(<<~RUBY)
+      class Consumer
+        def run(((target, _), _)) = [1].map(&target)
+        def forward(pair) = run([pair, Other.new])
+      end
+      Consumer.new.forward([Callback.new, Other.new])
+    RUBY
+  end
 end

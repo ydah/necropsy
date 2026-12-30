@@ -508,8 +508,14 @@ module Necropsy
             fact = nil
           end
           if array_path
-            fact = destructured_argument(fact, array_path)
             source = destructured_source(source, array_path) if source
+            fact = destructured_argument(fact, array_path) do |parameter, remaining|
+              source ||= remaining.empty? ? parameter : destructured_source(parameter, remaining)
+            end
+            if fact && (key = fact['argument_result'])
+              direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
+              fact = argument_result(graph, site, key, direct, pending: pending)
+            end
           end
           if slot['possible']
             fact = fact.merge('origin' => 'possible_collection_input') if fact
@@ -521,8 +527,8 @@ module Necropsy
         def destructured_argument(fact, path)
           return nested_receivers(fact) if path == :any
 
-          path.each do |index|
-            return nil unless fact&.fetch('exact') && fact.dig('summary', 'type') == 'array'
+          path.each_with_index do |index, depth|
+            return nil unless fact && (fact['exact'] || fact['origin'] == 'container_write') && fact.dig('summary', 'type') == 'array'
 
             entries = fact.dig('summary', 'entries')
             return nil unless entries
@@ -532,6 +538,7 @@ module Necropsy
               index = [entries.size + from_end, minimum].max
             end
             fact = entries[index.to_s]
+            yield fact['parameter'], path.drop(depth + 1) if fact && fact['parameter']
           end
           fact
         end

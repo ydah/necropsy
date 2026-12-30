@@ -425,8 +425,41 @@ module Necropsy
       if (sources = parameter_alternatives(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = sources
       end
+      return array_argument_fact(fact, context, metadata) if fact&.readable_container? && fact.summary['type'] == 'array'
+
       @collection_flow.record_argument_result(metadata, position, argument, fact) unless fact&.exact
       argument_value_fact(argument, context, fact)
+    end
+
+    def array_argument_fact(fact, context, metadata, seen = nil)
+      return seen[fact] if seen&.key?(fact)
+
+      array = context.flow_result&.literal_containers&.[](fact)
+      value = fact.to_h
+      return value unless array.is_a?(Prism::ArrayNode)
+
+      entries = fact.summary['entries']
+      return value if entries&.each_value&.all? { |entry| entry['exact'] && entry['kind'] != 'container' }
+
+      seen ||= {}.compare_by_identity
+      seen[fact] = value
+      projected = array.elements.each_with_index.to_h do |node, index|
+        item = context.argument_fact(node)
+        return value unless item
+
+        element = if item.readable_container? && item.summary['type'] == 'array'
+                    array_argument_fact(item, context, metadata, seen)
+                  elsif item.exact
+                    item.to_h
+                  else
+                    key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, item)
+                    source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)
+                    input = @collection_flow.possible_receivers(item) || item.to_h
+                    input.merge({ 'argument_result' => key, 'parameter' => source }.compact)
+                  end
+        [index.to_s, element]
+      end
+      seen[fact] = value.merge('summary' => fact.summary.merge('entries' => projected))
     end
 
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))
