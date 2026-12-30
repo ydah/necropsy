@@ -108,13 +108,14 @@ checks. The total excludes report rendering.
 
 ### Export the call graph
 
-For a single JSON document, use `--include-graph`. For a large graph, use
-NDJSON to process one record at a time. Both commands validate the graph
-before producing output.
+Use `--include-graph` for JSON or YAML. NDJSON always includes the graph
+and lets you process one record at a time. The following commands validate
+the graph before writing the report.
 
 ```bash
 mkdir -p tmp
 bundle exec necropsy analyze --self-check --format json --include-graph > tmp/report.json
+bundle exec necropsy analyze --self-check --format yaml --include-graph > tmp/report.yml
 bundle exec necropsy analyze --self-check --format ndjson > tmp/graph.ndjson
 ```
 
@@ -122,7 +123,9 @@ Each NDJSON line has a `record` type and a `data` object. The stream starts
 with `report`, includes graph records such as `node`, `call_site`, `edge`
 and `evidence`, and ends with `graph_metadata`. When present, the last
 record lists all `evidence_collisions` and `resolution_conflicts`. Check the
-exit status before using a saved report.
+exit status before using a saved report. You can pass the stream directly to
+`diff`, `feedback`, `plan`, `patch` or `verify`. Keep the header and the
+final record so Necropsy can detect an interrupted export.
 
 ### Check for new actionable candidates in CI
 
@@ -131,8 +134,17 @@ bundle exec necropsy check --root .
 ```
 
 The check uses `.necropsy_baseline.yml` by default. A new candidate requires
-review and causes a non-zero exit status; incomplete analysis health fails closed
-instead of silently approving the result.
+review and causes a non-zero exit status. Incomplete analysis also fails
+the check by default.
+
+Use `check --format json` to collect a report in CI. A passing check writes
+an empty `findings` array. Baseline review and ratchet messages go to
+stderr. Check the exit status even when the array is empty. For example, a
+baseline entry may require review when it has no matching definition.
+
+`check --diff-base origin/main` limits new candidates to files changed
+between the merge base and `HEAD`, relative to `--root`. The analysis still
+covers the project, including callers in unchanged files.
 
 ## Investigate a Finding
 
@@ -192,12 +204,20 @@ name or a separately supplied Proc can require a broader review.
 
 ## Safe Removal Workflow
 
-Compare reports or analyze only files changed since a Git revision:
+Compare two saved graph reports, or compare a Git revision with the current
+working tree. Use `--head REV` to compare two commits.
 
 ```bash
-bundle exec necropsy diff --base tmp/base.json --head tmp/head.json
+bundle exec necropsy diff --base tmp/base.ndjson --head tmp/head.json
 bundle exec necropsy diff --root . --base origin/main
 ```
+
+Use `analyze` for both reports and keep the project root, configuration
+and report path filters the same. Check `validation.comparable` before
+interpreting an empty diff. If it is false, `validation.reasons` explains
+why Necropsy skipped reachability changes. Regenerate older filtered
+reports that lack scope information. A `check` report only covers the
+findings selected by the check.
 
 To inspect the proposed edit, replace `def:v1:...` with the complete
 `definition_id` from the report. Neither command changes the source file.
@@ -373,7 +393,8 @@ its `to_proc` method even if the receiving method never yields.
 `Array(items)` tries `to_ary` first. If that method is missing or returns
 `nil`, Ruby can call `to_a`. `Hash(options)` can call `to_hash`. Necropsy
 checks these conversions for known inputs, including simple factory
-results.
+results. `String(item)` can reach `to_str` and then `to_s`, while string
+interpolation such as `"#{item}"` can call `to_s` directly.
 
 For example, the call to `Report.rows` reaches `Formatter#to_proc` through
 a forwarded keyword argument.
@@ -395,7 +416,9 @@ Report.rows(formatter: Formatter.build)
 Necropsy tracks positional and keyword arguments through `...`, `*args`
 and `**options`. Omitting an argument can activate a default that passing
 `nil` would skip. It also follows simple lambda calls and arguments
-expanded from arrays and hashes returned by a method.
+expanded from arrays and hashes returned by a method. When a wrapper
+returns an argument, Necropsy can follow the caller's values through
+lookups such as `wrap(options)[:formatter]` and `wrap(items).first`.
 
 The same call can pass the formatter through a local hash.
 

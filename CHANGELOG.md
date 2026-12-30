@@ -4,15 +4,23 @@ All notable changes to Necropsy are documented in this file.
 
 ## Unreleased
 
+- Read NDJSON graph reports in `diff`, `feedback`, `plan`, `patch` and
+  `verify`. Stream YAML without aliases so saved graphs can be read back.
+- Reuse graph indexes across candidate comparisons in `diff`. Explain
+  incompatible report filters and partial findings in `validation.reasons`.
+- Keep structured `check` output readable on success, baseline review,
+  ratchet failures and quarantine expiry. Handle nested project roots and
+  non-ASCII filenames in `check --diff-base`.
 - Reuse the scan cache after timestamp-only changes. Expose the cache
   status with `analyze --profile` and rescan after incomplete cache writes
   or transient source read failures.
 - Track named `Class.new` and `Module.new` declarations. Follow the
   instance and singleton hooks for defining, removing and undefining methods.
   Resolve `define_method` on known classes, modules and singleton classes.
-- Track `Array()`, `Hash()` and `&callback` conversions on known factory
-  results. Follow callback arguments through defaults, aliases, `super`,
-  method objects and wrappers that forward positional or keyword arguments.
+- Track `String()`, interpolation, `Array()`, `Hash()` and `&callback`
+  conversions on known factory results. Follow callback arguments through
+  defaults, aliases, `super`, method objects and wrappers that forward
+  positional or keyword arguments.
   Trace simple lambda calls, local array and hash updates, and splats of
   returned collections. Account for keyword hashes passed as positional
   arguments across forwarding methods.
