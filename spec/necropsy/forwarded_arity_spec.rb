@@ -1,0 +1,142 @@
+# frozen_string_literal: true
+
+RSpec.describe 'arity-dependent conversion calls' do
+  def analyze(body, main, test: nil, extra: nil)
+    files = {
+      'lib/consumer.rb' => <<~RUBY,
+        class Callback
+          def to_proc = ->(value) { value }
+        end
+        class Other
+          def to_proc = ->(value) { value }
+        end
+        class Consumer
+          #{body}
+        end
+      RUBY
+      'bin/run.rb' => "require_relative '../lib/consumer'\n#{main}\n"
+    }
+    files['spec/run_spec.rb'] = test if test
+    files['.necropsy.yml'] = "entry_points:\n  extra: ['#{extra}']\n" if extra
+    with_project(files: files) do |root|
+      Necropsy.analyze(root: root).tap do |report|
+        expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      end
+    end
+  end
+
+  def callback(report)
+    report.findings.find { |finding| finding.node.symbol_id == 'Callback#to_proc' }
+  end
+
+  [
+    ['def run(cb, *) = [1].map(&cb)', 'def start(*) = run(Callback.new, *)'],
+    ['def run(cb, *) = [1].map(&cb)', 'def start(...) = run(Callback.new, ...)'],
+    ['def run(cb = Callback.new) = [1].map(&cb)', 'def start(*args) = run(*args)'],
+    ['def run(*args, cb) = [1].map(&cb)', 'def start(*args) = run(*args, Callback.new)'],
+    ['def run(cb, *) = [1].map(&cb)', 'def start(cb = Callback.new, *args) = run(cb, *args)']
+  ].each do |sink, wrapper|
+    it "keeps the converter reached from the configured entry point #{wrapper}" do
+      report = analyze("#{sink}; #{wrapper}", '', extra: 'Consumer#start')
+      expect(callback(report)&.actionable?).not_to be(true)
+    end
+  end
+
+  it 'counts a hash when a rest-only method receives keywords' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(flag: true)')
+      def run(cb, options) = [1].map(&cb)
+      def start(*args) = run(Callback.new, *args)
+    RUBY
+    expect(callback(report)).to be_nil
+  end
+
+  it 'does not reject a call because a splat has unknown length' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(*Consumer.values)')
+      def self.values = [1, 2]
+      def run(cb, x, y) = [1].map(&cb)
+      def start(*args) = run(Callback.new, *args)
+    RUBY
+    expect(callback(report)&.actionable?).not_to be(true)
+  end
+
+  ['def run(cb = Callback.new) = [1].map(&cb); def start(*args) = run(*args)',
+   'def run(*args, cb) = [1].map(&cb); def start(*args) = run(Callback.new, *args)'].each do |body|
+    it "keeps the test-only arity separate for #{body}" do
+      report = analyze(body, 'Consumer.new.start(Other.new)', test: 'Consumer.new.start')
+      expect(callback(report).classification).to eq(:test_only_reachable)
+    end
+
+    it "keeps a dormant arity out of production for #{body}" do
+      report = analyze(body, 'Consumer.new.start(Other.new); class Dormant; def self.cold = Consumer.new.start; end')
+      expect(callback(report).classification).to eq(:unreachable)
+    end
+  end
+
+  it 'adds a possible default for a configured method without a known caller' do
+    report = analyze('def start(cb = Callback.new) = [1].map(&cb)', '', extra: 'Consumer#start')
+    expect(callback(report)&.actionable?).not_to be(true)
+  end
+
+  it 'keeps the configured call when a recursive forwarding edge is present' do
+    report = analyze(<<~RUBY, '', extra: 'Consumer#start')
+      def run(cb, *) = [1].map(&cb)
+      def start(flag = true, *args)
+        return start(false, *args) if flag
+
+        run(Callback.new, *args)
+      end
+    RUBY
+    expect(callback(report)&.actionable?).not_to be(true)
+  end
+
+  it 'keeps the configured default when an ordinary caller supplies a value' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Other.new)', extra: 'Consumer#start')
+      def run(cb = Callback.new) = [1].map(&cb)
+      def start(...) = run(...)
+    RUBY
+    expect(callback(report)&.actionable?).not_to be(true)
+  end
+
+  it 'does not count keywords twice when keyword rest is separate' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(flag: true)')
+      def run(cb, **) = [1].map(&cb)
+      def start(*args, **opts) = run(Callback.new, *args, **opts)
+    RUBY
+    expect(callback(report)).to be_nil
+  end
+
+  it 'accounts for dynamic keywords passed to a rest-only method' do
+    report = analyze(<<~RUBY, 'values = {flag: true}; Consumer.new.start(**values)')
+      def run(cb, options) = [1].map(&cb)
+      def start(*args) = run(Callback.new, *args)
+    RUBY
+    expect(callback(report)&.actionable?).not_to be(true)
+  end
+
+  it 'distinguishes calls through multiple relays and an alias' do
+    report = analyze(<<~RUBY, 'Consumer.new.start(Other.new)', test: 'Consumer.new.start')
+      def run(cb = Callback.new, *) = [1].map(&cb)
+      def relay(*args) = run(*args)
+      alias pass relay
+      def start(*args) = pass(*args)
+    RUBY
+    expect(callback(report).classification).to eq(:test_only_reachable)
+  end
+
+  it 'preserves the first and last inputs when rest widths grow across a branching chain' do
+    chain = Array.new(14) do |i|
+      "def f#{i}(*args); flag ? f#{i + 1}(*args, *args) : f#{i + 1}(*args, *args, 1); end"
+    end
+    report = analyze(<<~RUBY, 'Consumer.new.f0(Callback.new, Other.new)')
+      def flag = true
+      #{chain.join("\n")}
+      def f14(*args) = run(*args)
+      def run(first, *, last)
+        [1].map(&first)
+        [1].map(&last)
+      end
+    RUBY
+    expect(callback(report)).to be_nil
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Other#to_proc')
+  end
+end

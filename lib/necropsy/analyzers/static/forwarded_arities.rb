@@ -4,20 +4,53 @@ module Necropsy
   module Analyzers
     module Static
       class ForwardedArities
+        def self.positional_count(site, signature)
+          arguments = site.metadata.fetch('arguments')
+          count = arguments.fetch('positional_count')
+          count -= 1 if site.metadata['unbound_receiver'] && site.message == 'bind_call'
+          count += 1 if arguments.fetch('keywords').any? && signature && !signature['accepts_keywords'] && !signature['no_keywords']
+          count
+        end
+
         def initialize(graph, callers)
           @graph = graph
           @callers = callers
           @counts = {}
+          @limits = {}
         end
 
-        def each_size(site, required)
+        def entry?(id)
+          @entries ||= @graph.entry_points.to_set(&:definition_id)
+          @entries.include?(id)
+        end
+
+        def each_size(site, required, target)
           rest = site.metadata.fetch('forwarded_rest')
           collect(site.caller_id) unless @counts.key?(site.caller_id)
-          @counts.fetch(site.caller_id).each do |count|
-            size = rest_size(rest, count)
-            next if required && expanded_count(site, rest, size) != required
+          signature = @graph.method_signatures[target]
+          counts = @counts.fetch(site.caller_id)
+          copies = rest.fetch('indices').size
+          fixed = self.class.positional_count(site, signature) - copies
+          if (unknown = counts[nil])
+            minimum = required || signature&.fetch('minimum_positionals', 0) || 0
+            size = ([minimum - fixed, 0].max + copies - 1) / copies
+            yield size, nil, unknown
+          end
+          if required && required > fixed && required != @limits[target]
+            size, remainder = (required - fixed).divmod(copies)
+            count = size + rest.fetch('leading') + rest.fetch('trailing')
+            yield size, count, counts[count] if remainder.zero? && counts.key?(count)
+            return
+          end
 
-            yield size, count
+          counts.each do |count, origins|
+            next unless count
+
+            size = rest_size(rest, count)
+            expanded = fixed + (size * copies)
+            next if required && expanded != required && !(required == @limits[target] && expanded > required)
+
+            yield size, count, origins
           end
         end
 
@@ -31,25 +64,22 @@ module Necropsy
           pending.each do |id|
             next if @counts.key?(id)
 
-            @counts[id] = Set.new
+            @counts[id] = {}
             target = @graph.nodes.exact(id)
             next unless target
 
             incoming = @callers[target.name].fetch(id, [])
+            seeds << [id, nil, nil] if incoming.empty? || entry?(id)
             incoming.each do |site|
-              next if site.metadata['unknown_zsuper_rest']
-
               rest = site.metadata['forwarded_rest']
               if rest || site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
                 (edges[site.caller_id] ||= []) << [id, site, rest]
-                width += rest.fetch('leading') + rest.fetch('trailing') + positional_count(site) if rest
-                if @counts.key?(site.caller_id)
-                  @counts[site.caller_id].each { |count| seeds << [site.caller_id, count, 0] }
-                else
-                  pending << site.caller_id
-                end
+                width += rest.fetch('leading') + rest.fetch('trailing') + self.class.positional_count(site, @graph.method_signatures[id]) if rest
+                pending << site.caller_id
               else
-                seeds << [id, positional_count(site), 0]
+                count = self.class.positional_count(site, @graph.method_signatures[id])
+                seeds << [id, count, site]
+                seeds << [id, nil, site] unless site.metadata.dig('arguments', 'complete')
               end
             end
           end
@@ -57,20 +87,33 @@ module Necropsy
         end
 
         def propagate(edges, seeds, width)
-          limit = width + (seeds.map { |_, count, _| count }.max || 0)
-          required = nil
-          seen = Set.new
-          seeds.each do |id, count, depth|
-            if depth > edges.size && count > limit
-              required ||= limit + forwarded_width(edges)
-              next if count > required
+          edges.each_key do |id|
+            @counts.fetch(id).each do |count, origins|
+              origins.each_value { |origin| seeds << [id, count, origin] }
             end
-            next unless seen.add?([id, count])
+          end
+          # Beyond every observable parameter, repeated splats can only add more middle arguments.
+          limit = 1 + width + (seeds.filter_map { |_, count, _| count }.max || 0)
+          ceiling = nil
+          seen = Set.new
+          seeds.each do |id, count, origin|
+            if count && count > limit
+              ceiling ||= limit + forwarded_width(edges)
+              if count >= ceiling
+                count = ceiling
+                @limits[id] = ceiling
+              end
+            end
+            next unless seen.add?([id, count, origin&.call_site_id])
 
-            @counts.fetch(id) << count
+            (@counts.fetch(id)[count] ||= {})[origin&.call_site_id] = origin
             edges[id]&.each do |destination, site, rest|
-              expanded = rest ? expanded_count(site, rest, rest_size(rest, count)) : count
-              seeds << [destination, expanded, depth + 1]
+              expanded = count
+              if rest && count
+                fixed = self.class.positional_count(site, @graph.method_signatures[destination])
+                expanded = fixed + ((rest_size(rest, count) - 1) * rest.fetch('indices').size)
+              end
+              seeds << [destination, expanded, origin]
             end
           end
         end
@@ -88,17 +131,8 @@ module Necropsy
           end
         end
 
-        def positional_count(site)
-          offset = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
-          site.metadata.dig('arguments', 'positional_count') - offset
-        end
-
         def rest_size(rest, count)
           [count - rest.fetch('leading') - rest.fetch('trailing'), 0].max
-        end
-
-        def expanded_count(site, rest, size)
-          positional_count(site) + ((size - 1) * rest.fetch('indices').size)
         end
       end
     end

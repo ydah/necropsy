@@ -121,16 +121,24 @@ module Necropsy
             target = graph.nodes.exact(id)
             next unless target
 
+            if slot['default'] && arities.entry?(id) && (entry = graph.call_sites_for_caller(id).first)
+              receiver = slot['position'].is_a?(String) ? "keyword_#{slot['position']}" : [:argument, slot['position']]
+              (inputs[entry.call_site_id] ||= [entry, []]).last << [receiver, slot['default'].merge('origin' => 'possible_collection_input')]
+            end
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['zsuper_arguments'])
                 pending << [site.caller_id, slot, count]
                 next
               end
 
-              signature = graph.method_signatures[id]
-              each_block_operand(graph, arities, site, slot, signature, count) do |receiver, fact, source, required|
+              each_block_operand(graph, arities, site, slot, id, count) do |receiver, fact, source, required, origins|
                 pending << [site.caller_id, source, required] if source
-                (inputs[site.call_site_id] ||= [site, []]).last << [receiver, fact] if fact
+                next unless fact
+
+                (origins ? origins.values : [site]).each do |origin|
+                  anchor = origin || site
+                  (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, fact]
+                end
               end
             end
           end
@@ -187,20 +195,20 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, arities, site, slot, signature, count)
+        def each_block_operand(graph, arities, site, slot, id, count)
+          signature = graph.method_signatures[id]
           if site.metadata['forwarded_rest'] && slot.fetch('position').is_a?(Integer)
-            arities.each_size(site, count) do |size, required|
-              operand = block_operand(graph, site, slot, signature, size)
-              yield(*operand, required) if operand
+            arities.each_size(site, count, id) do |size, required, origins|
+              input = required ? slot : slot.merge('possible' => true)
+              operand = block_operand(graph, site, input, signature, size)
+              yield(*operand, required, origins) if operand
             end
             return
           end
 
           arguments = site.metadata.fetch('arguments')
-          if count && arguments['complete']
-            offset = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
-            return unless arguments['positional_count'] == count + offset
-          end
+          return if count && arguments['complete'] && ForwardedArities.positional_count(site, signature) != count
+
           operand = block_operand(graph, site, slot, signature)
           yield(*operand) if operand
 
@@ -257,7 +265,7 @@ module Necropsy
           bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
           arguments = site.metadata.fetch('arguments')
-          count = arguments.fetch('positional_count') - bound_receiver
+          count = ForwardedArities.positional_count(site, signature)
           rest = site.metadata['forwarded_rest']
           if rest_size
             count += rest.fetch('indices').length * (rest_size - 1)
@@ -273,7 +281,11 @@ module Necropsy
 
           rest.fetch('indices').each do |start|
             break if index < start
-            return { 'position' => rest.fetch('leading') + index - start } if index < start + rest_size
+
+            if index < start + rest_size
+              offset = slot.fetch('position').negative? ? -rest_size - rest.fetch('trailing') : rest.fetch('leading')
+              return { 'position' => offset + index - start }
+            end
 
             index -= rest_size - 1
           end
