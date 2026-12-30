@@ -207,6 +207,9 @@ module Necropsy
           if (sources = metadata['keyword_sources'])
             metadata = merge_returned_keywords(graph, site, metadata, sources) { unknown_keywords = true }
           end
+          if !metadata.equal?(site.metadata) && (site.metadata['possible_arguments'] || unknown_keywords)
+            yield site.with(metadata: site.metadata.merge('possible_arguments' => true))
+          end
           unless unknown_rest || unknown_keywords
             yield metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
             return

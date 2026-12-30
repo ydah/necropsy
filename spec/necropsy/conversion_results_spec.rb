@@ -411,4 +411,49 @@ RSpec.describe 'implicit conversions on method results' do
       expect(ids).not_to include('Other#to_proc')
     end
   end
+
+  [
+    'a = empty; a << Other.new; run(*a, cb)',
+    'a = items; a.pop; run(*a, cb, **opts)',
+    'a = empty; copy = a; copy.push(Other.new); run(*a, cb)',
+    'a = items; discard(a); a << Other.new; run(*a, cb)',
+    'a = items; a.to_a.pop; run(*a, cb)',
+    'h = options; h.clear; named(**h)',
+    'h = options; h[:cb] = cb; named(**h)',
+    'h = options; discard(h); named(cb: cb, **h)',
+    'h = options; h.to_h.clear; named(**h)',
+    'named(**options, **map)',
+    'named(**options, **opts.merge(cb: cb))'
+  ].each do |operation|
+    it "retains earlier bindings when a returned splat can change in #{operation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Callback.new, {cb: Callback.new})')
+        class Factory
+          def self.empty = []
+          def self.items = [Other.new, Other.new]
+          def self.options = { cb: Other.new }
+          def self.discard(object) = object.clear
+          def self.run(first, cb, **tail) = [1].map(&cb)
+          def self.named(cb: Callback.new, **) = [1].map(&cb)
+          def self.start(cb, map, **opts); #{operation}; end
+        end
+      RUBY
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
+    end
+  end
+
+  it 'does not infer the default when a returned keyword hash reaches its call unchanged' do
+    report = analyze(<<~RUBY, 'Factory.start')
+      class Factory
+        def self.options = { cb: Other.new }
+        def self.named(cb: Callback.new) = [1].map(&cb)
+        def self.start
+          h = options
+          named(**h)
+        end
+      end
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).to include('Callback#to_proc')
+    expect(ids).not_to include('Other#to_proc')
+  end
 end

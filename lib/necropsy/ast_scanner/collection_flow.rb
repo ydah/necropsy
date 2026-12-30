@@ -115,6 +115,7 @@ module Necropsy
         return unless node && fact
 
         if fact.origin == 'call_result'
+          metadata['possible_arguments'] = true if @escaped[fact] || @used_results&.key?(fact) || captured_read?(node)
           record_argument_result(metadata, position, node, fact)
         elsif fact.exact_instance_types? || fact.exact_class_object? || (fact.kind == :nil && @custom_nil_splat)
           record_argument_source(metadata, position, [node, fact])
@@ -214,6 +215,9 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
+        if receiver_fact&.origin == 'call_result' && node.receiver.is_a?(Prism::LocalVariableReadNode)
+          (@used_results ||= {}.compare_by_identity)[receiver_fact] = true
+        end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && (key = source_key(node, context.flow_result&.fact_for(node)))
           @results ||= {}.compare_by_identity

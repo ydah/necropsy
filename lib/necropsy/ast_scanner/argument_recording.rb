@@ -391,6 +391,8 @@ module Necropsy
             metadata['possible_arguments'] = true
           elsif (key = @collection_flow.record_splat_result(metadata, "keys:#{pair.location.start_offset}", pair.value, fact))
             (metadata['keyword_sources'] ||= []) << { 'from_result' => key }
+          elsif metadata['keyword_sources']
+            metadata['possible_arguments'] = true
           end
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
