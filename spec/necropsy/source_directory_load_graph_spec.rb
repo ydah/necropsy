@@ -218,4 +218,40 @@ RSpec.describe Necropsy::LoadGraph do
       expect(graph.observation.fetch('load_graph')).to include('resolved_count' => 0, 'dynamic_count' => 1)
     end
   end
+
+  [
+    <<~'RUBY',
+      def self.singleton_method_added(name)
+        singleton_class.alias_method(:__dir__, name) if name == :get_dir
+      end
+      name = :dir
+      define_singleton_method(:"get_#{name}") { ENV.fetch('DIR') }
+    RUBY
+    <<~'RUBY',
+      def self.send(macro, name, &block)
+        __send__(macro, :__dir__, &block)
+      end
+      name = :dir
+      send(:define_singleton_method, :"get_#{name}") { ENV.fetch('DIR') }
+    RUBY
+    <<~RUBY
+      public_send(:define_singleton_method, :__dir__) { ENV.fetch('DIR') }
+    RUBY
+  ].each do |definition|
+    it "keeps source-directory loads dynamic after #{definition.lines.first.strip}" do
+      source = <<~RUBY
+        class Loader
+          #{definition}
+          require "\#{__dir__}/target"
+        end
+      RUBY
+      files = { 'lib/loader.rb' => source, 'lib/target.rb' => "TARGET = true\n" }
+      with_project(files: files, config: { cache: { enabled: false } }) do |root|
+        project = project_for(root)
+        graph = Necropsy::CallGraph.new(project.scan_result)
+        described_class.new(graph: graph, project: project).apply
+        expect(graph.observation.fetch('load_graph')).to include('resolved_count' => 0, 'dynamic_count' => 1)
+      end
+    end
+  end
 end

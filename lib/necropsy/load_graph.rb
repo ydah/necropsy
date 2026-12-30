@@ -115,7 +115,10 @@ module Necropsy
 
       operation = blocker.metadata['semantic_operation']
       return true if graph.nodes_by_name.key?(operation)
-      return true if operation != 'define_singleton_method' && graph.nodes_by_name.key?('define_method')
+
+      macro = blocker.kind == :dynamic_singleton_definition ? 'define_singleton_method' : 'define_method'
+      return true if graph.nodes_by_name.key?(macro)
+      return true if graph.nodes_by_name.key?('method_added') || graph.nodes_by_name.key?('singleton_method_added')
 
       '__dir__'.start_with?(affixes.first) && '__dir__'.end_with?(affixes.last)
     end

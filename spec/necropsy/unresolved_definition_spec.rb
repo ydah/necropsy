@@ -129,4 +129,19 @@ RSpec.describe 'method definitions on unresolved receivers' do
       'Job#prepare' => :test_only_reachable, 'Job.load_default' => :test_only_reachable
     )
   end
+
+  %w[send __send__ public_send].each do |dispatch|
+    it "binds a singleton definition installed through #{dispatch}" do
+      report = analyze(<<~RUBY, file: 'bin/run.rb')
+        Job.#{dispatch}(:define_singleton_method, :perform) { fetch }
+        Job.perform
+      RUBY
+      graph = report.graph
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      %w[Job.perform Job.fetch Job.load_default].each do |id|
+        expect(report.reachability.runtime_paths).to have_key(graph.nodes.fetch(id).graph_id)
+      end
+      expect(graph.matching_blockers('Job#spare')).to be_empty
+    end
+  end
 end

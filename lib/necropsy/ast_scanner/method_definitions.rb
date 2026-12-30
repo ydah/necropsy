@@ -146,7 +146,7 @@ module Necropsy
     end
 
     def handle_define_method(node, context, method_name: nil)
-      offset = define_method_name_offset(node, context)
+      offset = definition_name_offset(node, context, :define_method)
       return false unless offset
 
       args = arguments(node).drop(offset)
@@ -192,11 +192,11 @@ module Necropsy
       handled_call
     end
 
-    def define_method_name_offset(node, context)
-      return 0 if node.name == :define_method
+    def definition_name_offset(node, context, macro)
+      return 0 if node.name == macro
       return unless DYNAMIC_SENDS.include?(node.name)
 
-      1 if declaration_names(arguments(node).first, context) == ['define_method']
+      1 if declaration_names(arguments(node).first, context) == [macro.to_s]
     end
 
     def define_method_table(table, node, context)
@@ -234,15 +234,20 @@ module Necropsy
     end
 
     def handle_define_singleton_method(node, context, method_name: nil)
-      return false unless node.name == :define_singleton_method
+      offset = definition_name_offset(node, context, :define_singleton_method)
+      return false unless offset
 
+      if offset.positive?
+        call_sites << build_call_site(node, context, reflective: false) if @overridden_sends.include?(node.name)
+        call_sites.concat(build_call_sites(node, context).compact)
+      end
       block = node.block
       owner, receiver_kind = singleton_definition_receiver(node, context)
-      method_name ||= literal_argument(node, index: 0)
+      method_name ||= literal_argument(node, index: offset)
       unless owner && method_name && receiver_kind == :constant
         record_object_singleton_callback(node, context, owner, receiver_kind)
         body_owner = owner if receiver_kind == :constant
-        details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner, arguments(node).first)
+        details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner, arguments(node)[offset])
         record_semantic_blocker(
           :dynamic_singleton_definition,
           node,
