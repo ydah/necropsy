@@ -431,39 +431,45 @@ module Necropsy
       argument_value_fact(argument, context, fact)
     end
 
-    def array_argument_fact(fact, context, metadata, seen = nil)
-      return seen[fact] if seen&.key?(fact)
-
-      array = context.flow_result&.literal_containers&.[](fact)
-      value = fact.to_h
-      return value unless array.is_a?(Prism::ArrayNode)
-
+    def array_argument_fact(fact, context, metadata)
       entries = fact.summary['entries']
-      return value if entries&.each_value&.all? { |entry| entry['exact'] && entry['kind'] != 'container' }
+      return fact.to_h if entries&.each_value&.all? { |entry| entry['exact'] && !%w[container callable_set].include?(entry['kind']) }
 
-      seen ||= {}.compare_by_identity
-      seen[fact] = value
-      projected = array.elements.each_with_index.to_h do |node, index|
-        item = context.argument_fact(node)
-        return value unless item
+      literals = context.flow_result&.literal_containers
+      return fact.to_h unless literals&.key?(fact)
 
-        element = if item.readable_container? && item.summary['type'] == 'array'
-                    array_argument_fact(item, context, metadata, seen)
-                  elsif item.exact
-                    item.to_h
-                  else
-                    key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, item)
-                    source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)
-                    input = @collection_flow.possible_receivers(item) || item.to_h
-                    input.merge({ 'argument_result' => key, 'parameter' => source }.compact)
-                  end
-        [index.to_s, element]
+      # Store shared arrays once. JSON would otherwise expand every path to a shared member.
+      indices = {}.compare_by_identity
+      indices[fact] = 0
+      pending = [fact]
+      arrays = []
+      while (array = pending.pop)
+        arrays[indices.fetch(array)] = literals.fetch(array).elements.map do |node|
+          item = context.argument_fact(node)
+          next unless item
+
+          if item.readable_container? && item.summary['type'] == 'array' && literals.key?(item)
+            indices[item] ||= begin
+              pending << item
+              indices.size
+            end
+          elsif %i[container callable_set].include?(item.kind)
+            compact_receiver_fact(item)
+          elsif item.exact
+            item.to_h
+          else
+            key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, item)
+            source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)
+            input = @collection_flow.possible_receivers(item) || item.to_h
+            input.merge({ 'argument_result' => key, 'parameter' => source }.compact)
+          end
+        end
       end
-      seen[fact] = value.merge('summary' => fact.summary.merge('entries' => projected))
+      fact.to_h.merge('summary' => { 'type' => 'array', 'arrays' => arrays })
     end
 
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))
-      return fact.to_h if fact&.exact_class_object?
+      return fact.to_h if fact&.exact_class_object? || (fact&.readable_container? && fact.summary['type'] == 'array')
       return compact_receiver_fact(fact) if fact&.exact
       return @collection_flow.possible_receivers(fact) if fact
       return unless argument.is_a?(Prism::CallNode) && argument.name == :new

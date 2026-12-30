@@ -374,4 +374,51 @@ RSpec.describe Necropsy::Cache::ScanCache do
       )
     end
   end
+
+  it 'stores shared subarrays once per argument and preserves nested callbacks on a cache hit' do
+    sizes = [3, 6].map do |depth|
+      pattern = (depth + 1).times.reduce('callback') { |item, _| "(#{item}, _)" }
+      source = <<~RUBY
+        class Callback
+          def to_proc = ->(item) { item }
+        end
+        class Consumer
+          def self.take(#{pattern}) = [1].map(&callback)
+        end
+        root = []
+        root << Callback.new
+        #{depth.times.map { 'row = []; row.push(root, root, root, root); root = row' }.join("\n")}
+        Consumer.take(root)
+      RUBY
+      with_project(files: { 'bin/run.rb' => source }) do |root|
+        cold = project_for(root)
+        cold.scan_result
+        warm = project_for(root)
+        call = warm.scan_result.call_sites.find { |site| site.message == 'take' }
+        expect(warm.scan_cache_status).to eq(:hit)
+        report = Necropsy.analyze(root: root)
+        expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
+        JSON.generate(call.to_h).bytesize
+      end
+    end
+
+    expect(sizes.last).to be < 3 * sizes.first
+  end
+
+  [
+    ['[row, row, row, row]', 'row.first'],
+    ['{ a: row, b: row, c: row, d: row }', 'consume(row)'],
+    ['[row, row, row, row]', 'consume([-> { row }])']
+  ].each do |container, call|
+    it "keeps #{call} compact for shared #{container} literals" do
+      sizes = [2, 4].map do |depth|
+        source = "row = [Item.new]\n#{"row = #{container}\n" * depth}#{call}"
+        with_project(files: { 'bin/run.rb' => source }) do |root|
+          scan = project_for(root).scan_result
+          JSON.generate(scan.call_sites.map(&:to_h)).bytesize
+        end
+      end
+      expect(sizes.last).to be < 3 * sizes.first
+    end
+  end
 end

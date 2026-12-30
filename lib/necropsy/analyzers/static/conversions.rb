@@ -531,22 +531,30 @@ module Necropsy
         end
 
         def destructured_argument(fact, path)
-          return nested_receivers(fact) if path == :any
+          arrays = fact&.dig('summary', 'arrays')
+          if path == :any
+            return ValueFact.possible_receivers(arrays.flatten(1).grep(Hash)) if arrays
 
+            return nested_receivers(fact)
+          end
+
+          fact = 0 if arrays
           path.each_with_index do |index, depth|
-            return nil unless fact && (fact['exact'] || fact['origin'] == 'container_write') && fact.dig('summary', 'type') == 'array'
-
-            entries = fact.dig('summary', 'entries')
+            entries = if fact.is_a?(Integer)
+                        arrays[fact]
+                      elsif fact && (fact['exact'] || fact['origin'] == 'container_write') && fact.dig('summary', 'type') == 'array'
+                        fact.dig('summary', 'entries')&.values
+                      end
             return nil unless entries
 
             if index.is_a?(Array)
               from_end, minimum = index
               index = [entries.size + from_end, minimum].max
             end
-            fact = entries[index.to_s]
-            yield fact['parameter'], path.drop(depth + 1) if fact && fact['parameter']
+            fact = entries[index]
+            yield fact['parameter'], path.drop(depth + 1) if fact.is_a?(Hash) && fact['parameter']
           end
-          fact
+          fact if fact.is_a?(Hash)
         end
 
         def nested_receivers(fact)

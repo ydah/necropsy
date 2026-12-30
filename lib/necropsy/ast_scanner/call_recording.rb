@@ -165,7 +165,16 @@ module Necropsy
       return unless fact&.exact
       return unless %i[instance_types callable_set container].include?(fact.kind)
 
-      fact.to_h
+      value = fact.to_h
+      if fact.kind == :container && fact.summary
+        summary = fact.summary.slice('type', 'size')
+        element = fact.summary['element_fact']
+        summary['element_fact'] = element.except('summary') if element
+        value['summary'] = summary
+      elsif fact.origin == 'literal_callable'
+        value['summary'] = nil
+      end
+      value
     end
 
     def call_block_kind(node, context)
