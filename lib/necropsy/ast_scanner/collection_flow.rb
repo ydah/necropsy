@@ -353,17 +353,20 @@ module Necropsy
         end
         return unless fact.origin == 'call_result'
 
-        offset = node.location.end_offset
         if edit
           writes = ((@element_writes ||= {}.compare_by_identity)[fact] ||= [])
-          return writes << [offset, *edit] if writes.size < FlowInterpreter::MAX_ATOMS
+          return writes << [node.location, *edit] if writes.size < FlowInterpreter::MAX_ATOMS
         end
+        offset = node.location.end_offset
         @opaque_element_writes ||= {}.compare_by_identity
         previous = @opaque_element_writes[fact]
         @opaque_element_writes[fact] = offset if !previous || previous > offset
       end
 
       def link_element_reads
+        @element_writes&.each_value do |writes|
+          writes.sort_by! { |location,| [location.end_offset, -location.start_offset] } if writes.size > 1
+        end
         @element_reads.each do |fact, node, site|
           writes = @element_writes&.[](fact)
           opaque = @opaque_element_writes&.[](fact)
@@ -375,7 +378,7 @@ module Necropsy
           site.metadata['opaque_element_write'] = true if captured || (opaque && opaque < offset)
           next unless writes
 
-          prior = writes.select { |ending,| captured || ending < offset }.sort_by(&:first)
+          prior = writes.select { |location,| captured || location.end_offset < offset }
           next if prior.empty?
 
           site.metadata.fetch('argument_result_ids')['receiver:element:writes'] = prior.map do |_, mutation, edit, possible|

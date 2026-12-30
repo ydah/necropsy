@@ -164,6 +164,13 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  ['items[0] = items.shift', 'items[0] = items.delete_at 0', 'items[0] = items[1] = items.shift'].each do |edit|
+    it "applies the nested edit first in #{edit}" do
+      ids = analyze('def self.items = [Callback.new, Other.new]', "items = Factory.items; #{edit}; items.first")
+      expect(ids & %w[Callback#to_proc Callback#to_ary Callback#to_hash Callback#to_s]).to be_empty
+    end
+  end
+
   it 'preserves the value selected before mutating the returned array' do
     ids = analyze('def self.items = [Callback.new, Other.new]', 'items = Factory.items; value = items.first; items.reverse!; value')
     expect_conversions(ids)
