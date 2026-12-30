@@ -166,6 +166,14 @@ module Necropsy
       emit_syntax_call(operand, context, message, operation, kind, owners, value_fact)
     end
 
+    def returned_arguments(result)
+      return unless result.kind == :container && result.exact && (entries = result.summary&.[]('entries'))
+
+      values = result.summary['type'] == 'array' ? entries.values : entries.fetch('symbol')
+      compact = ->(fact) { fact if %w[instance_types class_object].include?(fact['kind']) && fact['exact'] }
+      values.is_a?(Array) ? values.map(&compact) : values.transform_values(&compact)
+    end
+
     def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false)
       return unless operand
 
@@ -301,6 +309,8 @@ module Necropsy
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
+      elsif (returned = returned_arguments(result))
+        signature['returned_arguments'] = returned
       elsif kind == :singleton_method && result.origin == 'call_result' && node.body.is_a?(Prism::StatementsNode)
         last = node.body.body.last
         last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)

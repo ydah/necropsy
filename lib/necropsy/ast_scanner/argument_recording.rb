@@ -242,54 +242,81 @@ module Necropsy
 
           { 'insert' => write.key, 'values' => args.drop(1).map { |arg| rest_value(metadata, arg, context) } }
         when :concat, :replace
-          next unless args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat?
+          next unless args.one?
 
           operation = write.name == :concat ? 'append' : 'replace'
-          { operation => args.first.elements.map { |element| rest_value(metadata, element, context) } }
+          if args.first.is_a?(Prism::ArrayNode)
+            rest_values(metadata, args.first.elements, context, operation)
+          elsif (key = returned_argument_key(metadata, args.first, context))
+            { 'from_result' => key, 'operation' => operation }
+          end
         when :<<, :append, :push, :prepend, :unshift
-          next if args.any?(Prism::SplatNode)
-
           operation = %i[prepend unshift].include?(write.name) ? 'prepend' : 'append'
-          { operation => args.map { |arg| rest_value(metadata, arg, context) } }
+          rest_values(metadata, args, context, operation)
         end
       end
       (rest['writes'] ||= {})[rest.fetch('indices').last.to_s] = changes unless changes.empty?
     end
 
+    def rest_values(metadata, args, context, operation)
+      return { operation => args.map { |arg| rest_value(metadata, arg, context) } } unless args.any?(Prism::SplatNode)
+      return unless args.one? && (key = returned_argument_key(metadata, args.first.expression, context))
+
+      { 'from_result' => key, 'operation' => operation }
+    end
+
+    def returned_argument_key(metadata, node, context)
+      fact = context.argument_fact(node)
+      return unless fact&.origin == 'call_result'
+
+      key = "rest:#{node.location.start_offset}"
+      @collection_flow.record_argument_result(metadata, key, node, fact)
+      key
+    end
+
     def rest_value(metadata, node, context)
       fact = context.argument_fact(node)
-      if fact&.origin == 'call_result'
-        key = "rest:#{node.location.start_offset}"
-        @collection_flow.record_argument_result(metadata, key, node, fact)
-        return { 'argument_result' => key }
-      end
+      return { 'argument_result' => returned_argument_key(metadata, node, context) } if fact&.origin == 'call_result'
+
       parameter_slot(node, context, fact) || argument_value_fact(node, context, fact)
     end
 
     def record_forwarded_keywords(metadata, context, fact, keywords, excluded)
       entries = {}
+      sources = []
       context.flow_result&.writes_for(fact)&.each do |write|
         args = write.arguments
         case write.name
         when :[]=, :store
-          entries[write.key] = args.last if args.size == 2 && write.key.is_a?(String)
+          next unless args.size == 2 && write.key.is_a?(String)
+
+          entries[write.key] = args.last
+          sources << write.key if sources.any?
         when :delete
           next unless write.key.is_a?(String)
 
           entries.delete(write.key)
+          sources << write.key if sources.any?
           excluded&.push(write.key)
-        when :clear
-          excluded = nil
-          entries.clear
-        when :update, :merge!, :replace
-          next unless args.one? && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
-
-          if write.name == :replace
+        when :clear, :update, :merge!, :replace
+          if %i[clear replace].include?(write.name)
             excluded = nil
             entries.clear
+            sources.clear
           end
-          args.first.elements.each do |pair|
-            entries[pair.key.unescaped] = pair.value if pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+          args.each do |arg|
+            if arg.is_a?(Prism::HashNode) || arg.is_a?(Prism::KeywordHashNode)
+              arg.elements.each do |pair|
+                if pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
+                  entries[pair.key.unescaped] = pair.value
+                  sources << pair.key.unescaped if sources.any?
+                elsif pair.is_a?(Prism::AssocSplatNode) && (key = returned_argument_key(metadata, pair.value, context))
+                  sources << { 'from_result' => key }
+                end
+              end
+            elsif (key = returned_argument_key(metadata, arg, context))
+              sources << { 'from_result' => key }
+            end
           end
         end
       end
@@ -297,15 +324,17 @@ module Necropsy
         earlier = metadata['forwarded_keywords_except']
         metadata['forwarded_keywords_except'] = earlier ? earlier & excluded : excluded
       end
+      entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
+      (metadata['keyword_sources'] ||= []).concat(sources) if sources.any?
       return if entries.empty?
 
-      entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
       if (arguments = metadata['arguments'])
         metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | entries.keys).sort)
       end
     end
 
     def record_keyword_value(metadata, context, keywords, name, argument)
+      metadata['keyword_sources']&.push(name)
       metadata['forwarded_keywords_except']&.push(name)
       metadata['forwarded_parameters']&.delete(name)
       metadata['argument_result_ids']&.delete(name)

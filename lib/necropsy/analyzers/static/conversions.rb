@@ -147,6 +147,51 @@ module Necropsy
           end
         end
 
+        def returned_arguments(graph, site, key)
+          source = graph.unique_call_site(site.metadata.dig('argument_result_ids', key))
+          return unless source
+
+          results = conversion_targets(graph, source).map { |target| graph.method_signatures.dig(target.graph_id, 'returned_arguments') }.uniq
+          results.first if results.one?
+        end
+
+        def resolve_returned_arguments(graph, site)
+          metadata = site.metadata
+          if (writes = metadata.dig('forwarded_rest', 'writes')) && writes.any? { |_, edits| edits.any? { |edit| edit['from_result'] } }
+            resolved = writes.transform_values do |edits|
+              edits.filter_map do |edit|
+                next edit unless (key = edit['from_result'])
+
+                values = returned_arguments(graph, site, key)
+                { edit.fetch('operation') => values } if values.is_a?(Array)
+              end
+            end
+            metadata = metadata.merge('forwarded_rest' => metadata.fetch('forwarded_rest').merge('writes' => resolved))
+          end
+          if (sources = metadata['keyword_sources'])
+            values = {}
+            sources.each do |source|
+              if source.is_a?(String)
+                values.delete(source)
+              else
+                result = returned_arguments(graph, site, source.fetch('from_result'))
+                values.merge!(result) if result.is_a?(Hash)
+              end
+            end
+            if values.any?
+              metadata = metadata.dup
+              names = values.keys
+              metadata['keyword_value_facts'] = metadata.fetch('keyword_value_facts', {}).merge(values)
+              metadata['forwarded_parameters'] = metadata['forwarded_parameters']&.except(*names)
+              metadata['forwarded_keywords_except'] |= names if metadata['forwarded_keywords_except']
+              metadata['argument_result_ids'] = metadata['argument_result_ids']&.except(*names)
+              arguments = metadata.fetch('arguments')
+              metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | names).sort)
+            end
+          end
+          metadata.equal?(site.metadata) ? site : site.with(metadata: metadata)
+        end
+
         def conversion_callers(graph, sites)
           by_name = sites.group_by(&:message)
           reflected = {}
@@ -167,14 +212,15 @@ module Necropsy
 
               if (variants = site.metadata['conversion_arguments'])
                 variants.each do |arguments|
-                  context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except',
+                  context = site.metadata.except('forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'keyword_sources',
                                                  'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
                                                  'unexpanded_positional_arguments')
-                  call = site.with(metadata: context.merge(arguments))
+                  call = resolve_returned_arguments(graph, site.with(metadata: context.merge(arguments)))
                   conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
                 end
               else
-                conversion_targets(graph, site).each { |target| (callers[target.graph_id] ||= []) << site }
+                call = resolve_returned_arguments(graph, site)
+                conversion_targets(graph, call).each { |target| (callers[target.graph_id] ||= []) << call }
               end
             end
             cache[name] = callers

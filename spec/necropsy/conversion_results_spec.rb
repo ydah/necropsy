@@ -143,4 +143,45 @@ RSpec.describe 'implicit conversions on method results' do
       end
     end
   end
+
+  [
+    ['*args', 'args[0] = Other.new; args.replace(list)', 'Other.new', 'cb'],
+    ['*args', 'args.clear; args.push(*list)', 'Other.new', 'cb'],
+    ['*args', 'args.concat(list)', 'Other.new', 'first, cb'],
+    ['*args', 'args.unshift(*list)', 'Other.new', 'cb, last'],
+    ['*args', 'args.replace([*list]); args.unshift(Other.new)', 'Other.new', 'first, cb'],
+    ['*args', 'args.replace(other_list); args[0] = Callback.new', 'Other.new', 'cb'],
+    ['*args', 'data = list; args.replace(data)', 'Other.new', 'cb'],
+    ['**opts', 'opts[:cb] = Other.new; opts.update(options)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts.delete(:cb); opts.update(options)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts.merge!(options)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Other.new; opts.replace({**options})', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts[:cb] = Other.new; opts.replace(options)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts.merge!(other_options); opts[:cb] = Callback.new', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts.merge!(other_options); opts.delete(:cb)', 'cb: Other.new', 'cb: Callback.new'],
+    ['**opts', 'opts.merge!(other_options); opts.clear', 'cb: Other.new', 'cb: Callback.new'],
+    ['**opts', 'opts.merge!(other_options); opts.merge!(options)', 'cb: Other.new', 'cb:'],
+    ['**opts', 'opts.merge!({**other_options, cb: Callback.new})', 'cb: Other.new', 'cb:']
+  ].each do |parameters, edit, call, sink|
+    ['super', "super(#{parameters})"].each do |forwarding|
+      it "binds #{edit} before #{forwarding} to the returned collection" do
+        report = analyze(<<~RUBY, "Consumer.new.run(#{call})")
+          class Receiver
+            def run(#{sink}) = [1].map(&cb)
+          end
+          class Consumer < Receiver
+            def list = [Callback.new]
+            def other_list = [Other.new]
+            def options = {cb: Callback.new}
+            def other_options = {cb: Other.new}
+            def run(#{parameters})
+              #{edit}
+              #{forwarding}
+            end
+          end
+        RUBY
+        expect_conversion(report)
+      end
+    end
+  end
 end
