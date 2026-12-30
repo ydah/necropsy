@@ -511,9 +511,12 @@ module Necropsy
           iterator = :tap if node.name == :tap && receiver_fact
         end
         declaration = {} if generated_method_call?(node, arguments)
+        lambda_kind = native_lambda?(node) ? :native : :overridden if node.name == :lambda
         updated = invalidate_block_effects(
-          node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration, local_returns: node.name == :lambda
+          node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration, lambda_kind: lambda_kind
         )
+        return updated if lambda_kind == :native
+
         if iterator == :tap
           return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact), block: node.block) if receiver_fact.readable_container?
 
@@ -1005,8 +1008,9 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, local_returns: false)
+    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, lambda_kind: nil)
       invoked = !updates.nil?
+      stored = lambda_kind == :native
       captures = {}
       captured_results = []
       writes = {}
@@ -1093,10 +1097,10 @@ module Necropsy
             locals[name] = fact if fact&.readable_container? && !block.locals.include?(name) && !writes.key?(name)
           end
           updates = {}.compare_by_identity
-          evaluate_callable(block, locals: locals, updates: updates, local_returns: local_returns)
-          include_unmodified_containers(updates)
-        elsif evaluate_body || !writes.empty?
-          evaluate_callable(block, locals: locals, local_returns: local_returns)
+        end
+        if updates || stored || evaluate_body || !writes.empty?
+          callable = evaluate_callable(block, locals: locals, updates: updates, local_returns: !lambda_kind.nil?, stored: stored)
+          include_unmodified_containers(updates) if updates
         end
       end
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
@@ -1116,6 +1120,8 @@ module Necropsy
       return writes if invoked
 
       apply_block_writes(writes, captures: locals)
+      return callable if stored
+
       result = updates&.[](call_receiver)
       return result unless breaks
 

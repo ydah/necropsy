@@ -4,6 +4,9 @@ RSpec.describe 'Conversions through wrapped super results' do
   {
     'invoked arrow lambda' => ['-> { super(value) }.call', 'A'],
     'invoked Kernel lambda' => ['lambda { super(value) }.call', 'A'],
+    'stored Kernel lambda' => ['fn = lambda { super(value) }; fn.call', 'A'],
+    'parameter of a stored Kernel lambda' => ['fn = lambda { |arg| super(arg) }; fn.call(value)', 'A'],
+    'reassigned capture' => ['fn = lambda { super(value) }; value = B.new; fn.call', 'B'],
     'argument to an identity method' => ['result = super(value); Wrapper.identity(result)', 'A'],
     'discarded identity result' => ['Wrapper.identity(super(value)); B.new', 'B'],
     'uncalled Kernel lambda' => ['lambda { super(value) }; B.new', 'B'],
