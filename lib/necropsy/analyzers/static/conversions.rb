@@ -56,18 +56,22 @@ module Necropsy
           targets = site.test ? lookup.targets : lookup.targets.reject(&:test)
           string = message == 'to_str'
           calls = conversion_hooks(graph, conversion)
-          uncertain = calls.any?
-          if string
-            uncertain ||= targets.any? { |target| !lookup.complete? || graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+          uncertain = calls.any? || targets.any? do |target|
+            !lookup.complete? || graph.method_signatures.dig(target.graph_id, 'conditional_definition')
+          end
+          unless uncertain || message == 'to_hash'
+            entries = lookup.lookup_chain.map { |owner| [owner, '#'] }
+            entries.concat(lookup.lookup_chain.map { |owner| [owner, '.'] }) if conversion.receiver_kind == :constant
+            uncertain = graph.possibly_unavailable?(conversion, entries)
           end
           conversion.metadata['possible_conversion'] = true if uncertain
-          calls << conversion if targets.any?
+          calls << conversion if targets.any? || calls.any?
           return calls if message == 'to_hash'
 
           arity_mismatch = lookup.rejected_targets.any? do |target|
-            target.reason == 'arity_mismatch' && (!string || !graph.method_signatures.dig(target.definition_id, 'conditional_definition'))
+            target.reason == 'arity_mismatch' && !graph.method_signatures.dig(target.definition_id, 'conditional_definition')
           end
-          return calls if arity_mismatch && (!string || !uncertain)
+          return calls if arity_mismatch && !uncertain
 
           results = targets.map { |target| graph.method_signatures.dig(target.graph_id, 'conversion_result') }.uniq
           return calls if !uncertain && results == [string ? 'non_nil' : 'array']
@@ -78,6 +82,7 @@ module Necropsy
             result = graph.method_lookup(callback)
             result.reason == 'core_protocol' || result.targets.any? { |target| callback.test || !target.test }
           end
+          callbacks.unshift(fallback) if callbacks.any? && !callbacks.first.equal?(fallback)
           callbacks.each { |call| call.metadata['possible_conversion'] = true } if uncertain || (!results.empty? && results != ['nil'])
           calls.concat(callbacks)
         end

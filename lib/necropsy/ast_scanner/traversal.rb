@@ -331,10 +331,15 @@ module Necropsy
       end
       signature = method_signature(node.parameters)
       signature['conditional_definition'] = true unless context.static_ancestry && context.current_caller_id == context.root_id
-      if node.name == :to_ary && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
+      if %i[to_ary to_str].include?(node.name) && node.body.is_a?(Prism::StatementsNode) && node.body.body.one?
         expression = node.body.body.first
-        signature['conversion_result'] = 'array' if expression.is_a?(Prism::ArrayNode)
-        signature['conversion_result'] = 'nil' if expression.is_a?(Prism::NilNode)
+        if expression.is_a?(Prism::NilNode)
+          signature['conversion_result'] = 'nil'
+        elsif node.name == :to_ary && expression.is_a?(Prism::ArrayNode)
+          signature['conversion_result'] = 'array' unless expression.breadth_first_search { |child| child.is_a?(Prism::ReturnNode) }
+        elsif node.name == :to_str && %i[string_node symbol_node integer_node true_node false_node].include?(expression.type)
+          signature['conversion_result'] = 'non_nil'
+        end
       end
       method_signatures[definition.graph_id] = signature
       record_module_function_copy(node, context, definition) if kind == :instance_method && context.module_function
@@ -364,10 +369,6 @@ module Necropsy
       )
       signature = method_signatures.fetch(definition.graph_id)
       result = method_context.flow_result.return_fact
-      if definition.name == 'to_str' && result.exact
-        signature['conversion_result'] = 'nil' if result.kind == :nil
-        signature['conversion_result'] = 'non_nil' if %w[literal literal_array literal_hash interpolation].include?(result.origin) && !result.nilable
-      end
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
       elsif (possible = @collection_flow.possible_receivers(result))

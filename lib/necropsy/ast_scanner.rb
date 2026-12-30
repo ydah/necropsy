@@ -126,7 +126,7 @@ module Necropsy
     SYMBOL_REFERENCE_CALLS = %i[method public_method instance_method public_instance_method respond_to? try try!].freeze
     ANCESTRY_CONTROL_FLOW_TYPES = %i[
       and_node block_node case_match_node case_node else_node for_node if_node in_node lambda_node
-      or_node rescue_modifier_node rescue_node until_node when_node while_node
+      or_node rescue_modifier_node rescue_node unless_node until_node when_node while_node
     ].freeze
     RAILS_BUILTIN_VALIDATORS = %w[
       absence acceptance allow_blank allow_nil comparison confirmation exclusion format if inclusion length message numericality

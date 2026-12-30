@@ -111,4 +111,23 @@ RSpec.describe 'Kernel String conversion' do
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Value#to_str', 'Value#to_s')
     end
   end
+
+  [
+    "def to_str = 'converted' unless ARGV.empty?",
+    "def to_str = 'converted'; remove_method :to_str",
+    "def to_str = 'converted'; undef_method :to_str",
+    "def to_str; [1].map { return nil }; 'converted'; end",
+    "define_method(:to_str) { 'converted' } if ARGV.any?"
+  ].each do |definition|
+    it "retains the to_s fallback for #{definition}" do
+      report = analyze(<<~RUBY, 'String(Value.new)')
+        class Value
+          #{definition}
+          def to_s = 'fallback'
+        end
+      RUBY
+
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Value#to_s')
+    end
+  end
 end

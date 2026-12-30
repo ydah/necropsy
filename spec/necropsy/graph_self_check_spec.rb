@@ -90,4 +90,18 @@ RSpec.describe Necropsy::GraphSelfCheck do
       expect(check.call).to contain_exactly('code' => 'edge_endpoint_missing', 'subject' => 'A#run->missing')
     end
   end
+
+  it 'rejects a derived call with a resolution but no parent call site' do
+    caller = node('Caller#run', owner: 'Caller', name: 'run')
+    site = call_site(caller_id: caller.graph_id, message: 'respond_to?', metadata: { 'derived_from_call_site_id' => 'missing' })
+    graph = graph_with(nodes: [caller], call_sites: [site])
+    resolution = Necropsy::Resolution.new(call_site_id: site.call_site_id, target_definition_ids: [], status: :complete)
+    record = Necropsy::ResolutionRecord.new(resolution: resolution, producer: 'spec')
+    graph.apply_result(analyzer_result(resolutions: [record]))
+    check = described_class.new(report_with_findings([], graph: graph))
+
+    expect(check.call).to contain_exactly(
+      { 'code' => 'derived_call_site_parent_missing', 'subject' => site.call_site_id }
+    )
+  end
 end

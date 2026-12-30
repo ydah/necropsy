@@ -9,9 +9,10 @@ module Necropsy
     end
 
     def call
+      call_site_ids = graph.call_sites.to_set(&:call_site_id)
       [
-        *resolution_issues,
-        *derived_site_issues,
+        *resolution_issues(call_site_ids),
+        *derived_site_issues(call_site_ids),
         *edge_issues,
         *finding_issues
       ].sort_by { |issue| BoundedCanonicalizer.dump(issue) }
@@ -31,8 +32,7 @@ module Necropsy
 
     attr_reader :report
 
-    def resolution_issues
-      call_site_ids = graph.call_sites.to_set(&:call_site_id)
+    def resolution_issues(call_site_ids)
       graph.resolution_records.filter_map do |record|
         resolution = record.resolution
         if resolution.status == :complete && resolution.unknown_scope
@@ -45,12 +45,16 @@ module Necropsy
       end
     end
 
-    def derived_site_issues
+    def derived_site_issues(call_site_ids)
       graph.call_sites.filter_map do |site|
-        next unless site.metadata['derived_from_call_site_id']
-        next unless graph.resolution_records(site.call_site_id).empty?
+        parent = site.metadata['derived_from_call_site_id']
+        next unless parent
 
-        issue('derived_call_site_has_no_resolution', site.call_site_id)
+        if graph.resolution_records(site.call_site_id).empty?
+          issue('derived_call_site_has_no_resolution', site.call_site_id)
+        elsif !call_site_ids.include?(parent)
+          issue('derived_call_site_parent_missing', site.call_site_id)
+        end
       end
     end
 
