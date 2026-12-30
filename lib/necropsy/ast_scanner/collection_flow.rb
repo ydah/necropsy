@@ -114,15 +114,15 @@ module Necropsy
         conversions[message] = possible ? 'possible' : 'direct' unless conversions[message] == 'direct'
       end
 
-      def record_returned_calls(caller_id, result)
+      def record_returned_calls(caller_id, result, fallback: nil)
         return unless @results
 
         choices = alternatives(result)
-        [result, *choices].each do |fact|
+        [result, *choices, fallback].each do |fact|
           producers = @results[fact]
           next unless producers
 
-          mode = choices || producers.is_a?(Array) ? 'possible' : 'direct'
+          mode = choices || fact.equal?(fallback) || producers.is_a?(Array) ? 'possible' : 'direct'
           Array(producers).each { |site| site.metadata['returned_value'] = mode if site.caller_id == caller_id }
         end
       end

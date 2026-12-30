@@ -13,7 +13,7 @@ module Necropsy
       previous_scope = @rescue_scope
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
-      @return_facts = []
+      @return_facts = [] if local_returns
       names = block_local_names(node)
       if (invocation = @lambda_arguments&.delete(node))
         arguments, updates = invocation
@@ -29,19 +29,21 @@ module Necropsy
       end
       locals ||= names.empty? ? @locals : @locals.except(*names)
       value, after = evaluate_branch(node.body, locals)
-      value = return_fact(value)
-      previous_returns.concat(@return_facts) unless local_returns || @return_facts.empty?
-      callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
-                               summary: { 'return_fact' => value.to_h })
-      if slots
-        dynamic = @reads_capture || locals.any? { |name, before| !slots.key?(name) && !before.equal?(after[name]) }
-        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, dynamic] if node.parameters || dynamic
-      elsif updates
+      if updates && !slots
         locals.each do |name, before|
           next if before.equal?(after[name]) || !before&.readable_container?
 
           updates[before] = after[name] if after[name]&.origin == 'container_write'
         end
+      end
+      return unless local_returns
+
+      value = return_fact(value)
+      callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
+                               summary: { 'return_fact' => value.to_h })
+      if slots
+        dynamic = @reads_capture || locals.any? { |name, before| !slots.key?(name) && !before.equal?(after[name]) }
+        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, dynamic] if node.parameters || dynamic
       end
       (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
       callable

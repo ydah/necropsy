@@ -446,9 +446,19 @@ module Necropsy
       visit(body, method_context)
       return if signature['relative_constructor_return'] || signature['returned_arguments']
 
-      @collection_flow.record_returned_calls(definition.graph_id, result)
+      @collection_flow.record_returned_calls(definition.graph_id, result, fallback: budget_return_call(body, method_context.flow_result))
     ensure
       @parameter_contexts&.delete(definition.graph_id) if parameters
+    end
+
+    def budget_return_call(body, flow)
+      return unless flow.issues.include?('step_budget') && body.is_a?(Prism::StatementsNode)
+
+      last = body.body.last
+      last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
+      return unless last.is_a?(Prism::CallNode) && last.name == :new
+
+      last if last.receiver.is_a?(Prism::ConstantReadNode) || last.receiver.is_a?(Prism::ConstantPathNode)
     end
 
     def record_method_return(signature, method_context, body, result)

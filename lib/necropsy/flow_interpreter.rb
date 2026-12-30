@@ -74,6 +74,7 @@ module Necropsy
       @joined_facts = {}.compare_by_identity
       @container_entries = {}.compare_by_identity
       @literal_containers = @literal_overrides = @literal_tables = nil
+      @block_effects = nil
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @super_locals = nil
@@ -87,6 +88,7 @@ module Necropsy
         readers = returned_reader_values(result) if @literal_overrides
       rescue StepBudgetExceeded
         result = ValueFact.unknown(:step_budget)
+        result = uncertain_join(:step_budget, @return_facts.map { |fact| current_fact(fact) } << result) if @return_facts.any?
         @issues << 'step_budget'
         conversion_facts = recover_conversion_facts(body)
       end
@@ -933,41 +935,100 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, local_returns: false)
+    def each_block_effect(block)
+      @block_effects ||= {}.compare_by_identity
+      if (scan = @block_effects[block])
+        effects, first, last, offset = scan
+        first.upto(last - 1) do |index|
+          consume_step!
+          node, depth, effect = effects[index]
+          yield node, depth - offset, effect
+        end
+        return
+      end
+
+      effects = []
       pending = [[block, 0, true]]
+      until pending.empty?
+        node, depth, invoked, first = pending.pop
+        if first
+          @block_effects[node] = [effects, first, effects.length, depth]
+          next
+        end
+
+        consume_step!
+        next if node.is_a?(Prism::LambdaNode) && !invoked
+
+        if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
+          # A nested block reuses its range of effects, with depth relative to its own scope.
+          pending << [node, depth, nil, effects.length]
+          depth += 1
+        end
+        lambda = invoked_lambda(node)
+        effect = block_effect(node, lambda)
+        if effect
+          effects << [node, depth, effect]
+          yield node, depth, effect
+        end
+        pending << [lambda, depth, true] if lambda
+        enclosing_scope_children(node).each do |child|
+          pending << [child, depth] unless lambda && child.equal?(node.receiver)
+        end
+      end
+    end
+
+    def block_effect(node, lambda)
+      case node
+      when Prism::BreakNode then :break
+      when Prism::ForwardingSuperNode, Prism::ReturnNode then :evaluate
+      when Prism::DefNode, Prism::SingletonClassNode then :declaration
+      when Prism::LocalVariableReadNode then :capture
+      else
+        if LOCAL_WRITE.match?(node.type)
+          :write
+        elsif lambda
+          :evaluate
+        elsif mutating_node?(node) && node.receiver
+          :mutation
+        elsif node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && node.receiver.is_a?(Prism::LocalVariableReadNode)
+          :invocation
+        end
+      end
+    end
+
+    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, local_returns: false)
       captures = {}
       captured_results = []
       writes = {}
       mutation_receivers = []
+      breaks = invocations = nil
       ambiguous_mutation = false
       evaluate_body = false
-      until pending.empty?
-        node, depth, invoked = pending.pop
-        consume_step!
-        next if node.is_a?(Prism::LambdaNode) && !invoked
-
-        depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
-        if node.is_a?(Prism::BreakNode) && depth == 1 && iterator == :tap
-          (breaks ||= []) << node
+      each_block_effect(block) do |node, depth, effect|
+        case effect
+        when :break
+          if depth == 1 && iterator == :tap
+            (breaks ||= []) << node
+            evaluate_body = true
+          end
+        when :evaluate
           evaluate_body = true
-        elsif node.is_a?(Prism::ForwardingSuperNode) || node.is_a?(Prism::ReturnNode)
-          evaluate_body = true
-        elsif LOCAL_WRITE.match?(node.type)
+        when :write
           (writes[node.name] ||= []) << node if node.depth >= depth
           evaluate_body = true if node.depth.zero?
-        elsif node.is_a?(Prism::DefNode) || node.is_a?(Prism::SingletonClassNode)
+        when :declaration
           target = enclosing_scope_children(node).first
           if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
             name = node.is_a?(Prism::DefNode) ? node.name : nil
             record_literal_override(@locals[target.name], name, node.body)
           end
-        elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
-          fact = captures[node.name] = @locals[node.name]
-          record_definition_capture(node, depth, current_fact(fact), declaration) if declaration
-          captured_results << node if fact && %i[unknown instance_types class_object container].include?(fact.kind)
-        end
-
-        if mutating_node?(node) && node.receiver
+        when :capture
+          if node.depth >= depth
+            fact = captures[node.name] = @locals[node.name]
+            record_definition_capture(node, depth, current_fact(fact), declaration) if declaration
+            captured_results << node if fact && %i[unknown instance_types class_object container].include?(fact.kind)
+          end
+        when :mutation
           receiver = node.receiver
           while receiver.is_a?(Prism::CallNode) && (CONTAINER_READERS.include?(receiver.name) || ARRAY_READERS.include?(receiver.name))
             receiver = receiver.receiver
@@ -977,15 +1038,8 @@ module Necropsy
           else
             ambiguous_mutation = true
           end
-        end
-        (invocations ||= []) << node if block.is_a?(Prism::BlockNode) && invokes_stored_lambda?(node, depth)
-        lambda = invoked_lambda(node)
-        if lambda
-          evaluate_body = true
-          pending << [lambda, depth, true]
-        end
-        enclosing_scope_children(node).each do |child|
-          pending << [child, depth] unless lambda && child.equal?(node.receiver)
+        when :invocation
+          (invocations ||= []) << node if block.is_a?(Prism::BlockNode) && invokes_stored_lambda?(node, depth)
         end
       end
 

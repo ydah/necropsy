@@ -635,6 +635,13 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  it 'keeps the possible normal and early returns when wide blocks exhaust the flow budget' do
+    blocks = '1.times { return Other.new if Process.pid < 0 }; ' * 35
+    ids = analyze("def self.build; #{blocks} Callback.new; end", 'Factory.build')
+
+    expect(ids & %w[Callback#to_proc Callback#to_s Other#to_proc Other#to_s]).to be_empty
+  end
+
   it 'keeps the supplied parameter and the alternative return of a short circuit' do
     ids = analyze('def self.build(item = nil) = item || Callback.new', 'Factory.build(Other.new)')
     expect(ids & %w[Other#to_proc Other#to_s]).to be_empty

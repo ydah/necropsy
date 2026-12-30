@@ -88,6 +88,30 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.issues).to eq(['step_budget'])
   end
 
+  it 'keeps both method returns through deeply nested blocks' do
+    depth = 30
+    source = Prism.parse("#{'1.times {' * depth} return Early.new if flag #{'}' * depth}; Normal.new").value
+    result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)
+
+    expect(result.issues).to be_empty
+    expect(result.return_fact).to have_attributes(kind: :instance_types, values: %w[Early Normal], exact: true)
+  end
+
+  it 'keeps a possible method return observed before exhausting a block budget' do
+    source = Prism.parse("1.times { return Early.new if flag; #{'work; ' * 40} }; Normal.new").value
+    alternatives = {}.compare_by_identity
+    result = described_class.new(
+      constant_resolver: ->(name) { name }, max_steps: 64,
+      on_uncertain_join: ->(fact, inputs) { alternatives[fact] = inputs }
+    ).analyze(source.statements)
+
+    expect(result.issues).to eq(['step_budget'])
+    expect(result.return_fact).to have_attributes(kind: :unknown, origin: 'step_budget')
+    expect(alternatives[result.return_fact]).to contain_exactly(
+      have_attributes(kind: :instance_types, values: ['Early']), have_attributes(kind: :unknown)
+    )
+  end
+
   it 'joins finite constructor facts across branches' do
     source = Prism.parse(<<~RUBY).value
       if flag
