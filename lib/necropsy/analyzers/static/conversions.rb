@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'forwarded_arities'
+
 module Necropsy
   module Analyzers
     module Static
@@ -101,38 +103,34 @@ module Necropsy
           block_conversion(graph, site, :return_value, fact, 0)
         end
 
-        def forwarded_block_conversions(graph)
+        def forwarded_block_conversions(graph, sites)
           pending = []
           graph.method_signatures.each do |id, signature|
             signature['block_conversions']&.each { |slot| pending << [id, slot] }
           end
           return [] if pending.empty?
 
-          callers = conversion_callers(graph)
-          position_limit = nil
+          callers = conversion_callers(graph, sites)
+          arities = ForwardedArities.new(graph, callers)
           seen = Set.new
           inputs = {}
           pending.each do |request|
             next unless seen.add?(request)
 
-            id, slot = request
+            id, slot, count = request
             target = graph.nodes.exact(id)
             next unless target
 
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || site.metadata['zsuper']
-                pending << [site.caller_id, slot]
+                pending << [site.caller_id, slot, count]
                 next
               end
 
-              each_block_operand(graph, callers, site, slot, graph.method_signatures[id]) do |origin, receiver, fact, source|
-                if source && origin.metadata['forwarded_rest'] && source['position'].is_a?(Integer)
-                  # Recursive forwarding can shift a slot beyond every concrete call in the project.
-                  position_limit ||= graph.call_sites.lazy.map { |call| call.metadata.dig('arguments', 'positional_count').to_i }.max + 1
-                  next if source['position'].abs > position_limit || source.fetch('trailing', 0) > position_limit
-                end
-                pending << [origin.caller_id, source] if source
-                (inputs[origin.call_site_id] ||= [origin, []]).last << [receiver, fact] if fact
+              signature = graph.method_signatures[id]
+              each_block_operand(graph, arities, site, slot, signature, count) do |receiver, fact, source, required|
+                pending << [site.caller_id, source, required] if source
+                (inputs[site.call_site_id] ||= [site, []]).last << [receiver, fact] if fact
               end
             end
           end
@@ -141,10 +139,11 @@ module Necropsy
           end
         end
 
-        def conversion_callers(graph)
+        def conversion_callers(graph, sites)
+          by_name = sites.group_by(&:message)
           reflected = {}
           %w[call [] === bind_call].each do |message|
-            graph.call_sites_for_message(message).each do |site|
+            by_name[message]&.each do |site|
               fact = site.metadata['receiver_value_fact']
               next unless fact&.dig('summary', 'reflection_kind')
 
@@ -154,7 +153,7 @@ module Necropsy
 
           Hash.new do |cache, name|
             callers = {}
-            (graph.call_sites_for_message(name) + reflected.fetch(name, [])).each do |site|
+            (by_name.fetch(name, []) + reflected.fetch(name, [])).each do |site|
               next if site.metadata['symbol_reference']
               next unless site.metadata['arguments'] || site.metadata['alias_method']
 
@@ -181,38 +180,22 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, callers, site, slot, signature, &block)
-          rest = site.metadata['forwarded_rest']
-          origins = rest_origins(graph, callers, site) if rest && slot['position'].is_a?(Integer)
-          return each_block_binding(graph, site, slot, signature, &block) unless origins
-
-          origins.each do |origin|
-            size = origin.metadata.dig('arguments', 'positional_count') - rest.fetch('leading') - rest.fetch('trailing')
-            receiver, fact, source = block_operand(graph, site, slot, signature, [size, 0].max)
-            if source
-              each_block_binding(graph, origin, source, &block)
-            elsif fact
-              yield origin, receiver, fact
+        def each_block_operand(graph, arities, site, slot, signature, count)
+          if site.metadata['forwarded_rest'] && slot.fetch('position').is_a?(Integer)
+            arities.each_size(site, count) do |size, required|
+              operand = block_operand(graph, site, slot, signature, size)
+              yield(*operand, required) if operand
             end
+            return
           end
-        end
 
-        def rest_origins(graph, callers, site)
-          wrapper = graph.nodes.exact(site.caller_id)
-          incoming = callers[wrapper.name][site.caller_id] if wrapper
-          return unless incoming
-          return unless incoming.all? do |call|
-            arguments = call.metadata['arguments']
-            arguments&.fetch('complete', false) && arguments.fetch('keywords').empty? && !call.metadata['unbound_receiver']
+          arguments = site.metadata.fetch('arguments')
+          if count && arguments['complete']
+            offset = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
+            return unless arguments['positional_count'] == count + offset
           end
-          return if graph.entry_points.any? { |entry| entry.definition_id == wrapper.graph_id || entry.node_id == wrapper.symbol_id }
-
-          incoming
-        end
-
-        def each_block_binding(graph, site, slot, signature = nil)
           operand = block_operand(graph, site, slot, signature)
-          yield site, *operand if operand
+          yield(*operand) if operand
 
           original = site.metadata['unexpanded_positional_arguments']
           return unless original && slot.fetch('position').is_a?(Integer)
@@ -222,7 +205,7 @@ module Necropsy
           return unless fallback && fallback != operand
 
           receiver, fact, source = fallback
-          yield site, receiver, fact&.merge('origin' => 'possible_collection_input'), source&.merge('possible' => true)
+          yield receiver, fact&.merge('origin' => 'possible_collection_input'), source&.merge('possible' => true)
         end
 
         def block_operand(graph, site, slot, signature = nil, rest_size = nil)
@@ -269,12 +252,6 @@ module Necropsy
             count += rest.fetch('indices').length * (rest_size - 1)
             known = signature&.fetch('complete', false) && arguments.fetch('keywords').empty? && bound_receiver.zero?
             return if known && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(count)
-          elsif rest
-            leading = rest.fetch('indices').first - offset
-            trailing = count - leading - 1
-            maximum = signature['maximum_positionals'] if signature&.fetch('complete', false)
-            position -= maximum if position >= 0 && maximum && position >= maximum - trailing
-            return rest_slot(site, slot, position, leading, trailing) if position >= leading || (position.negative? && -position > trailing)
           end
           position += count if position.negative?
           return :default unless position >= slot.fetch('leading', 0) && position < count - slot.fetch('trailing', 0)
@@ -289,20 +266,6 @@ module Necropsy
             index -= rest_size - 1
           end
           index
-        end
-
-        def rest_slot(site, slot, position, leading, trailing)
-          rest = site.metadata.fetch('forwarded_rest')
-          if position.negative?
-            source = slot.merge('position' => position + trailing - rest.fetch('trailing'), 'leading' => rest.fetch('leading'))
-            if -position <= leading + trailing
-              source['default'] = site.metadata.dig('argument_value_facts', rest.fetch('indices').first + position + trailing)
-            end
-            source
-          else
-            reserved = [slot.fetch('trailing', 0) - trailing, 0].max + rest.fetch('trailing')
-            slot.merge('position' => position - leading + rest.fetch('leading'), 'trailing' => reserved)
-          end
         end
 
         def block_conversion(graph, site, receiver, fact, index)

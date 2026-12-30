@@ -615,4 +615,103 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
       Consumer.start(Other.new, Callback.new)
     RUBY
   end
+
+  it 'binds a position created by two callers that prepend arguments' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(value) = [1].map(&value)
+        def self.trim(a, b, c, d, e, *tail) = run(*tail)
+        def self.add(*args) = trim(1, 2, *args)
+        def self.start(*args) = add(3, 4, *args)
+      end
+      Consumer.start(Other.new, Callback.new)
+    RUBY
+  end
+
+  [
+    ['a, value', '*args', '*args, *args'],
+    ['*others, value', 'head, *args', 'head, *args'],
+    ['value, *others', 'head, *args', '*args, head']
+  ].each do |parameters, wrapper, forwarded|
+    it "propagates the actual width of #{forwarded} through an additional relay" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def self.run(#{parameters}) = [1].map(&value)
+          def self.relay(#{wrapper}) = run(#{forwarded})
+          def self.start(*args) = relay(*args)
+        end
+        Consumer.start(Callback.new)
+      RUBY
+    end
+  end
+
+  it 'keeps a possible input when a local array supplies all arguments of a rest wrapper' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(value, *) = [1].map(&value)
+        def self.start(head, *args) = run(*args, head)
+      end
+      values = [Callback.new]
+      Consumer.start(*values)
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
+  end
+
+  it 'stops a recursive relay that keeps appending arguments' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(value, *others) = [1].map(&value)
+        def self.start(*args)
+          return start(*args, Other.new) if args.size < 4
+
+          run(*args)
+        end
+      end
+      Consumer.start(Callback.new)
+    RUBY
+  end
+
+  it 'reaches a late required parameter when a recursive call grows its argument list' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(a, b, c, d, e, value) = [1].map(&value)
+        def self.start(*args)
+          return start(*args, Callback.new) if args.size < 6
+
+          run(*args)
+        end
+      end
+      Consumer.start
+    RUBY
+  end
+
+  it 'does not lose inputs when a second call site has a larger required arity' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.simple(value) = [1].map(&value)
+        def self.run(a, b, c, d, e, f, g, value) = [1].map(&value)
+        def self.start(*args)
+          simple(nil, *args) if args.empty?
+          return start(*args, Callback.new) if args.size < 8
+
+          run(*args)
+        end
+      end
+      Consumer.start
+    RUBY
+  end
+
+  it 'binds a rest wrapper invoked by an implicit collection conversion' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Items
+        def run(value, *) = [1].map(&value)
+
+        def to_ary(*args)
+          run(Callback.new, *args)
+          []
+        end
+      end
+      Array(Items.new)
+    RUBY
+  end
 end

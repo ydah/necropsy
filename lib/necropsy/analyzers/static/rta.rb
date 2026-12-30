@@ -133,7 +133,7 @@ module Necropsy
               end
             end
           end
-          sites.concat(forwarded_block_conversions(graph))
+          sites.concat(forwarded_block_conversions(graph, sites))
           sites.concat(graph.test_mixin_sites(sites) { |site| rta_candidates(graph, site) })
         end
 
