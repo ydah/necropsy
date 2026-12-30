@@ -87,6 +87,25 @@ module Necropsy
         possible_read(block.body.body.last, context) if block.body.is_a?(Prism::StatementsNode)
       end
 
+      def convert_block_result(node, fact, possible)
+        key = source_key(node, fact)
+        return unless key
+
+        @converted_blocks ||= {}.compare_by_identity
+        @converted_blocks[key] = possible ? 'possible' : 'direct' unless @converted_blocks[key] == 'direct'
+      end
+
+      def record_argument_result(metadata, position, node, fact)
+        key = source_key(node, fact)
+        return unless key
+
+        unless metadata.key?('argument_result_ids')
+          metadata['argument_result_ids'] = {}
+          (@argument_results ||= []) << metadata['argument_result_ids']
+        end
+        metadata['argument_result_ids'][position.to_s] = key
+      end
+
       def record_container(node, context)
         flow = context.flow_result
         container = flow&.fact_for(node) || node
@@ -135,6 +154,9 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
+        if site && (key = source_key(node, context.flow_result&.fact_for(node)))
+          (@results ||= {}.compare_by_identity)[key] = site
+        end
         if (receiver_fact&.kind == :container || node.receiver.is_a?(Prism::ArrayNode) || node.receiver.is_a?(Prism::HashNode)) &&
            !RubyProtocols::PASSIVE_ENUMERATOR_READS.include?(site&.message)
           (@possible_reads ||= []) << (receiver_fact || node.receiver)
@@ -158,6 +180,13 @@ module Necropsy
       end
 
       def link_reads
+        @converted_blocks&.each do |key, mode|
+          producer = @results&.[](key)
+          producer.metadata['convert_block_result'] = mode if producer
+        end
+        @argument_results&.each do |arguments|
+          arguments.transform_values! { |key| @results&.[](key)&.call_site_id }.compact!
+        end
         return if @sources.empty?
 
         link_lazy_transforms if @lazy.any?

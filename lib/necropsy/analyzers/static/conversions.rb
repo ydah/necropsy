@@ -11,7 +11,7 @@ module Necropsy
           return [] unless arguments && arguments['positional_count'] == 1 && arguments['keywords'].empty?
 
           index = site.metadata['dynamic_dispatch'] ? 1 : 0
-          fact = site.metadata.dig('argument_value_facts', index)
+          fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index)
           kind, _, metadata = receiver_from_fact(fact)
           return [] if kind == :unknown || !native_kernel_collection?(graph, site)
 
@@ -66,6 +66,39 @@ module Necropsy
           end
           callbacks.each { |call| call.metadata['possible_conversion'] = true } if custom || (!results.empty? && results != ['nil'])
           calls.concat(callbacks)
+        end
+
+        def argument_result(graph, site, index)
+          id = site.metadata['argument_result_ids']&.[](index.to_s)
+          conversion_result(graph, graph.unique_call_site(id)) if id
+        end
+
+        def conversion_result(graph, site)
+          return unless site
+
+          targets = conversion_targets(graph, site)
+          results = targets.map do |target|
+            signature = graph.method_signatures[target.graph_id]
+            if signature&.fetch('relative_constructor_return', false) && site.receiver_kind == :constant
+              ValueFact.instance_types([site.receiver_name]).to_h
+            else
+              signature&.fetch('conversion_return', nil)
+            end
+          end.uniq
+          return results.first if results.one?
+
+          values = results.compact
+          return unless values.any? && values.map { |fact| fact.fetch('kind') }.uniq.one?
+
+          values.first.merge('values' => values.flat_map { |fact| fact.fetch('values') }.uniq.sort, 'origin' => 'possible_collection_input')
+        end
+
+        def result_block_conversions(graph, site)
+          fact = conversion_result(graph, site)
+          return [] unless fact
+
+          fact = fact.merge('origin' => 'possible_collection_input') if site.metadata['convert_block_result'] == 'possible'
+          block_conversion(graph, site, :return_value, fact, 0)
         end
 
         def forwarded_block_conversions(graph)
@@ -151,13 +184,13 @@ module Necropsy
         def each_block_operand(graph, callers, site, slot, signature)
           rest = site.metadata['forwarded_rest']
           origins = rest_origins(graph, callers, site) if rest && slot['position'].is_a?(Integer)
-          return yield site, *block_operand(site, slot, signature) unless origins
+          return yield site, *block_operand(graph, site, slot, signature) unless origins
 
           origins.each do |origin|
             size = origin.metadata.dig('arguments', 'positional_count') - rest.fetch('leading') - rest.fetch('trailing')
-            receiver, fact, source = block_operand(site, slot, signature, [size, 0].max)
+            receiver, fact, source = block_operand(graph, site, slot, signature, [size, 0].max)
             if source
-              yield origin, *block_operand(origin, source)
+              yield origin, *block_operand(graph, origin, source)
             elsif fact
               yield origin, receiver, fact
             end
@@ -177,13 +210,13 @@ module Necropsy
           incoming
         end
 
-        def block_operand(site, slot, signature = nil, rest_size = nil)
+        def block_operand(graph, site, slot, signature = nil, rest_size = nil)
           position = slot.fetch('position')
           if position.is_a?(String)
             index = position
             receiver = "keyword_#{position}"
             supplied = site.metadata.dig('arguments', 'keywords').include?(position)
-            fact = site.metadata.dig('keyword_value_facts', position)
+            fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position)
             excluded = site.metadata['forwarded_keywords_except']
             return [nil, nil, supplied ? slot.merge('default' => fact) : slot] if excluded && !excluded.include?(position)
           else
@@ -196,7 +229,7 @@ module Necropsy
 
             supplied = index != :default
             receiver = [:argument, supplied ? index : position]
-            fact = site.metadata.dig('argument_value_facts', index) if supplied
+            fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index) if supplied
           end
           if supplied
             source = site.metadata['forwarded_parameters']&.[](index.to_s)

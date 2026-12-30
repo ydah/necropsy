@@ -120,6 +120,7 @@ module Necropsy
             expanded << site
             next if site.metadata['derived_via'] == 'test_mixin'
 
+            expanded.concat(result_block_conversions(graph, site)) if site.metadata['convert_block_result']
             if site.metadata.key?('collection_argument_sizes')
               expanded.concat(collection_sites[site.call_site_id]) if collection_sites.key?(site.call_site_id)
             else

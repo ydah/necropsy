@@ -139,6 +139,7 @@ module Necropsy
         name = pair.key.unescaped
         metadata['forwarded_keywords_except']&.push(name)
         metadata['forwarded_parameters']&.delete(name)
+        metadata['argument_result_ids']&.delete(name)
         keywords[name] = call_argument_fact(pair.value, context, metadata, name)
       end
       keywords.compact!
@@ -151,7 +152,9 @@ module Necropsy
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
         return
       end
-      argument_value_fact(argument, context, fact)
+      value = argument_value_fact(argument, context, fact)
+      @collection_flow.record_argument_result(metadata, position, argument, fact) if !value && (fact.nil? || fact.origin == 'call_result')
+      value
     end
 
     def argument_value_fact(argument, context, fact = context.flow_result&.fact_for(argument))
@@ -306,7 +309,8 @@ module Necropsy
       return unless node.name == :new
 
       metadata = site.metadata.slice(
-        'arguments', 'argument_value_facts', 'keyword_value_facts', 'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except'
+        'arguments', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
+        'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except'
       ).merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true

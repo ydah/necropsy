@@ -38,8 +38,10 @@ module Necropsy
           copies.each do |site|
             receiver_id = site.metadata['receiver_call_site_id']
             site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id, receiver_id) if receiver_id
-            argument_sources = site.metadata['collection_argument_source_ids']
-            site.metadata['collection_argument_source_ids'] = argument_sources.transform_values { |id| ids.fetch(id, id) } if argument_sources
+            %w[collection_argument_source_ids argument_result_ids].each do |key|
+              sources = site.metadata[key]
+              site.metadata[key] = sources.transform_values { |id| ids.fetch(id, id) } if sources
+            end
           end
         end
       end
@@ -166,6 +168,7 @@ module Necropsy
         slots << slot unless slots.include?(slot)
         return
       end
+      @collection_flow.convert_block_result(operand, fact, possible)
       record_syntax_call(operand, context, 'to_proc', 'block_argument', fact)
     end
 
@@ -321,6 +324,16 @@ module Necropsy
       method_context.module_function = false
       method_context.static_ancestry = false
       method_context.flow_result = flow_result_for(node.body, method_context.lexical_nesting)
+      result = method_context.flow_result.return_fact
+      if result.exact_instance_types? || result.exact_class_object?
+        signature['conversion_return'] = result.to_h
+      elsif kind == :singleton_method && result.origin == 'call_result' && node.body.is_a?(Prism::StatementsNode)
+        last = node.body.body.last
+        last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
+        if last.is_a?(Prism::CallNode) && last.name == :new && (!last.receiver || last.receiver.is_a?(Prism::SelfNode))
+          signature['relative_constructor_return'] = true
+        end
+      end
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
       end
