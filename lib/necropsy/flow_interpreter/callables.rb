@@ -14,7 +14,7 @@ module Necropsy
       names = block_local_names(node)
       if (arguments = @lambda_arguments&.delete(node))
         locals = lambda_locals(node, arguments)
-      elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode) && node.parameters
+      elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode)
         slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
         locals = @locals.merge(slots)
       end
@@ -72,7 +72,6 @@ module Necropsy
       @return_facts = []
       @block_scopes << [node, @locals]
       writes = invalidate_block_effects(node, nil, arguments)
-      writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
       locals = lambda_locals(node, arguments)
       slots.each do |name, slot|
         value = locals[name]
@@ -81,6 +80,8 @@ module Necropsy
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
+      apply_block_writes(writes)
+      return result unless node.parameters
       return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
 
       result

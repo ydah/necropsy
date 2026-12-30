@@ -30,7 +30,9 @@ RSpec.describe 'conversions after lexical block writes' do
     '1.times { [Replacement.new].each { value = _1 } }',
     '1.times { if ARGV.empty?; value = Replacement.new; break; end }',
     'other = Original.new; 2.times { value = other; other = Replacement.new }',
-    '(->(item) { value = item }).call(Replacement.new)'
+    '(->(item) { value = item }).call(Replacement.new)',
+    'write = -> { value = Replacement.new }; write.call',
+    'write = ->(item) { value = item }; write[Replacement.new]'
   ].each do |operation|
     it "retains String converters after #{operation}" do
       findings = analyze(operation, 'String(value)').actionable_candidates.map { |finding| finding.node.symbol_id }
@@ -51,6 +53,7 @@ RSpec.describe 'conversions after lexical block writes' do
   [
     '1.times { |value| value = Replacement.new }',
     '1.times { -> { value = Replacement.new } }',
+    'write = -> { value = Replacement.new }',
     '(->(value) { value = Replacement.new }).call(nil)'
   ].each do |operation|
     it "keeps the original receiver through #{operation}" do
