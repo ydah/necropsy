@@ -531,8 +531,11 @@ module Necropsy
       end
       return callable_result(receiver_fact) if lambda
 
-      if receiver_fact&.origin == 'literal_callable' &&
+      if literal_callable?(receiver_fact) &&
          (LAMBDA_CALLS.include?(node.name) || (arguments.empty? && COPY_OR_IDENTITY.include?(node.name)))
+        choices = @joined_facts[receiver_fact]
+        return invoke_joined_callable(node, choices, arguments) if choices
+
         return invoke_callable(node, receiver_fact, arguments)
       end
 
@@ -1277,7 +1280,10 @@ module Necropsy
         origin: :branch_join,
         summary: summary
       )
-      mutable_kind?(fact.kind) ? track_joined_fact(fact, facts) : fact
+      return track_joined_fact(fact, facts) if mutable_kind?(fact.kind)
+      return track_joined_fact(fact, facts) if fact.kind == :callable_set && facts.all? { |input| literal_callable?(input) }
+
+      fact
     end
 
     def uncertain_join(reason, facts)

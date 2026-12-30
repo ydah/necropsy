@@ -49,7 +49,7 @@ module Necropsy
         dynamic = @reads_capture || locals.any? { |name, before| !slots.key?(name) && !before.equal?(after[name]) }
         (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, dynamic] if node.parameters || dynamic
       end
-      (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
+      (@callable_returns ||= {}.compare_by_identity)[callable] = value if !value.exact || value.kind == :callable_set
       callable
     ensure
       @block_scopes.pop
@@ -77,6 +77,38 @@ module Necropsy
       override = [expression, declaration, @block_scopes&.last&.first] if expression
       overrides[name] = values | [override]
       true
+    end
+
+    def literal_callable?(fact)
+      fact&.kind == :callable_set && (fact.origin == 'literal_callable' || @joined_facts.key?(fact))
+    end
+
+    def invoke_joined_callable(node, choices, arguments)
+      locals = @locals
+      invalidations = @invalidated_facts
+      combined_invalidations = invalidations.dup
+      possible_override = @possible_override
+      @possible_override = true
+      branches = choices.map do |receiver|
+        consume_step!
+        @locals = locals.dup
+        @invalidated_facts = invalidations.dup
+        value = invoke_callable(node, receiver, arguments)
+        combined_invalidations.merge!(@invalidated_facts)
+        [value, @locals, transfer?(value) ? value.kind : nil]
+      end
+      @locals = locals
+      @invalidated_facts = combined_invalidations
+      result = join_branch_results(branches)
+      return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
+
+      result
+    ensure
+      unless branches
+        @locals = locals
+        @invalidated_facts = invalidations
+      end
+      @possible_override = possible_override
     end
 
     def invoke_callable(node, receiver, arguments)
@@ -171,7 +203,12 @@ module Necropsy
       return false unless @stored_lambdas && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.block
 
       receiver = node.receiver
-      receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth && @stored_lambdas.key?(@locals[receiver.name])
+      return false unless receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth
+
+      fact = @locals[receiver.name]
+      return false unless literal_callable?(fact)
+
+      @joined_facts.fetch(fact) { [fact] }.any? { |choice| @stored_lambdas.key?(choice) }
     end
 
     def invoked_lambda(node)
