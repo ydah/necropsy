@@ -217,7 +217,7 @@ module Necropsy
 
     def class_object_receiver(fact, message)
       return unless fact&.exact_class_object?
-      return unless message == :new || fact.values.all? { |name| class_data.key?(name) }
+      return unless message == :new || fact.values == ['Kernel'] || fact.values.all? { |name| class_data.key?(name) }
 
       receiver = { kind: :constant, name: fact.values.first, candidates: fact.values }
       receiver[:value_fact] = fact.to_h if fact.values.size > 1

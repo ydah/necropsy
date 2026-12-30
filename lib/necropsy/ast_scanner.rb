@@ -74,7 +74,7 @@ module Necropsy
     DEFINITION_MACROS = (LITERAL_DEFINITION_MACROS + NODE_PATTERN_MACROS).freeze
     DYNAMIC_SENDS = %i[send public_send __send__].freeze
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
-    CORE_CONSTANTS = %w[Object Class Module Struct Data Enumerable Comparable].freeze
+    CORE_CONSTANTS = %w[Object Class Module Kernel Struct Data Enumerable Comparable].freeze
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
       new: %w[inherited],

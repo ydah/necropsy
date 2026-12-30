@@ -137,6 +137,7 @@ module Necropsy
         def implicit_sites(site, graph: nil)
           return [] if site.metadata['symbol_reference'] && site.metadata['original_message'] == 'respond_to?'
           return enumerator_calls(graph, site) if site.metadata['enumerator_methods']
+          return kernel_collection_calls(graph, site) if graph && %w[Array Hash].include?(site.message)
 
           if graph && site.metadata['implicit_from'] && RubyProtocols::CONVERSION_TYPES.key?(site.message)
             hooks = conversion_hooks(graph, site)
@@ -182,6 +183,69 @@ module Necropsy
         end
 
         private
+
+        def kernel_collection_calls(graph, site)
+          arguments = site.metadata['arguments']
+          return [] unless arguments && arguments['positional_count'] == 1 && arguments['keywords'].empty?
+
+          index = site.metadata['dynamic_dispatch'] ? 1 : 0
+          fact = site.metadata.dig('argument_value_facts', index)
+          kind, _, metadata = receiver_from_fact(fact)
+          return [] if kind == :unknown || !native_kernel_collection?(graph, site)
+
+          metadata.fetch('receiver_candidates').flat_map.with_index do |owner, position|
+            next [] if kind == :instance && native_type?(graph, owner, site.message)
+
+            # Each branch may have a different to_ary result and therefore a different fallback.
+            input = site.with(metadata: site.metadata.merge('argument_value_facts' => [fact.merge('values' => [owner])]))
+            kernel_collection_argument(graph, input, position)
+          end
+        end
+
+        def native_kernel_collection?(graph, site)
+          case site.receiver_kind
+          when :constant
+            return false unless site.receiver_name == 'Kernel'
+
+            return graph.definitions_for("Kernel.#{site.message}").none? { |target| site.test || !target.test }
+          when :instance, :unknown
+            return %w[send __send__].include?(site.metadata['original_message']) && graph.core_protocol_sites(site, 'Kernel').any?
+          when :implicit, :self
+            return false if site.metadata['original_message'] == 'public_send'
+            return graph.core_protocol_sites(site.with(receiver_kind: :instance, receiver_name: 'Object'), 'Kernel').any? unless site.receiver_name
+            return graph.core_protocol_sites(site, 'Kernel').any? if graph.nodes.exact(site.caller_id)&.kind == :instance_method
+          else
+            return false
+          end
+
+          lookup = graph.method_lookup(site)
+          lookup.targets.none? { |target| target.name == site.message } && lookup.rejected_targets.empty?
+        end
+
+        def kernel_collection_argument(graph, site, index)
+          message = site.message == 'Array' ? 'to_ary' : 'to_hash'
+          conversion = derived_protocol_site(site, message, [:argument, 0], index: index)
+          lookup = graph.method_lookup(conversion)
+          return [] if lookup.reason == 'constructor_result_unproven'
+
+          targets = site.test ? lookup.targets : lookup.targets.reject(&:test)
+          calls = conversion_hooks(graph, conversion)
+          custom = calls.any?
+          conversion.metadata['possible_iteration'] = true if custom
+          calls << conversion if targets.any?
+          return calls if message == 'to_hash' || lookup.rejected_targets.any? { |target| target.reason == 'arity_mismatch' }
+
+          results = targets.map { |target| graph.method_signatures.dig(target.graph_id, 'conversion_result') }.uniq
+          return calls if !custom && results == ['array']
+
+          fallback = derived_protocol_site(site, 'to_a', [:argument, 0], index: index)
+          callbacks = [fallback, *implicit_sites(fallback, graph: graph)].select do |callback|
+            result = graph.method_lookup(callback)
+            result.reason == 'core_protocol' || result.targets.any? { |target| callback.test || !target.test }
+          end
+          callbacks.each { |call| call.metadata['possible_iteration'] = true } if custom || (!results.empty? && results != ['nil'])
+          calls.concat(callbacks)
+        end
 
         def forwarded_block_conversions(graph)
           names = graph.method_signatures.filter_map do |id, signature|
