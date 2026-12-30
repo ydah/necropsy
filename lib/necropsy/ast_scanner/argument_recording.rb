@@ -491,9 +491,11 @@ module Necropsy
             compact_receiver_fact(item)
           elsif item.exact
             item.to_h if !returned || item.exact_instance_types? || item.exact_class_object?
+          elsif context.default_expression && item.origin == 'unbound_local'
+            default_member_input(item, context, metadata)
           else
             key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, item)
-            source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item)
+            source = parameter_slot(node, context, item) || parameter_alternatives(node, context, item) unless context.default_expression
             input = @collection_flow.possible_receivers(item) || item.to_h
             input.merge({ 'argument_result' => key, 'parameter' => source }.compact)
           end
@@ -516,9 +518,24 @@ module Necropsy
       literal.each do |(kind, name), node|
         next if fact.summary.dig('entries', kind, name, 'exact')
 
-        entries.fetch(kind)[name] = @collection_flow.element_value(node, context, metadata)
+        item = context.argument_fact(node) if context.default_expression
+        entries.fetch(kind)[name] = if item&.origin == 'unbound_local'
+                                      default_member_input(item, context, metadata)
+                                    else
+                                      @collection_flow.element_value(node, context, metadata)
+                                    end
       end
       value
+    end
+
+    def default_member_input(item, context, signature)
+      name = item.summary.fetch('local')
+      parameter, position = parameter_binding(context.method_parameters, name.to_sym, before_destructuring: true)
+      return unless parameter && parameter.location.end_offset <= context.default_expression.location.start_offset
+
+      # Keep one slot per earlier parameter so repeated references cannot expand the defaults into a tree.
+      (signature['default_inputs'] ||= {})[name] ||= bound_parameter_slot(parameter, position, context)
+      { 'kind' => 'unknown', 'default_input' => name }
     end
 
     def argument_value_fact(argument, context, fact = context.argument_fact(argument))

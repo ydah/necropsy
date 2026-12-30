@@ -158,6 +158,7 @@ module Necropsy
       keyword_init: true
     ) do
       attr_writer :argument_overrides
+      attr_accessor :default_expression
 
       def static_declaration?
         static_ancestry && current_caller_id == root_id

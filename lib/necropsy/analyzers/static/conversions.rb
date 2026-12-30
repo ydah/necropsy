@@ -229,7 +229,10 @@ module Necropsy
             each_conversion_call(graph, site) do |call|
               rest = call.metadata['forwarded_rest']
               projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
-              operand = block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding, collections: collections)
+              operand = block_operand(
+                graph, call, slot, signature, projection,
+                pending: pending, binding: binding, collections: collections, target: id, invocations: invocations
+              )
               yield call, operand&.[](1), binding
             end
             return
@@ -256,7 +259,7 @@ module Necropsy
             end
 
             defaults = graph.method_signatures.dig(target, 'argument_result_ids')
-            options = { pending: pending, binding: receiver, collections: collections }
+            options = { pending: pending, binding: receiver, collections: collections, invocations: invocations }
             each_block_operand(graph, arities, call, input, target, requirement, defaults, **options) do |_, value, source, required|
               yield call, value, receiver if value
               next unless source
@@ -599,9 +602,10 @@ module Necropsy
           each_return_operand(graph, producer, slot, signature, parents, sources, binding, collections: true) do |call, argument, receiver|
             ids = argument&.[]('argument_result_ids') || call.metadata['argument_result_ids']
             default_call = argument&.[]('default_collection')
+            members = default_input_values(graph, argument, parents.last, receiver)
             choices = argument&.dig('summary', 'collection_choices') || [argument]
             elements = choices.filter_map do |choice|
-              collection = collection_argument_signature(graph, choice, ids, receiver, default_call: default_call)
+              collection = collection_argument_signature(graph, choice, ids, receiver, default_call: default_call, members: members)
               element_from_signature(graph, reader, index, collection) if collection
             end
             elements << [elements.first.first, nil] if elements.size < choices.size && elements.any?
@@ -612,6 +616,28 @@ module Necropsy
             yield origin, receiver, argument_element_reader(reader, origin, read)
           end
           results
+        end
+
+        def default_input_values(graph, argument, invocations, binding, pending = nil)
+          target = argument&.[]('default_target')
+          return unless target
+
+          signature = graph.method_signatures.fetch(target)
+          call = argument.fetch('default_collection')
+          Hash.new do |cache, name|
+            slot = signature.fetch('default_inputs').fetch(name)
+            cache[name] = default_member_value(graph, call, slot, signature, [target, invocations || {}], binding, pending)
+          end
+        end
+
+        def default_member_value(graph, call, slot, signature, parents, binding, pending)
+          requests = pending || []
+          direct = returned_parameter(graph, call, slot, signature, requests, parents, binding)
+          return direct if pending || requests.empty?
+
+          results = requests.map { |producer, owner| conversion_result(graph, producer, elements: false, binding: owner) }
+          results << direct if direct
+          results.one? ? results.first : ValueFact.possible_receivers(results)
         end
 
         def argument_element_reader(reader, producer, read)
@@ -639,10 +665,13 @@ module Necropsy
           reader.with(metadata: metadata)
         end
 
-        def collection_argument_signature(graph, argument, ids, binding, default_call: nil)
+        def collection_argument_signature(graph, argument, ids, binding, default_call:, members:)
           entries = argument&.dig('summary', 'entries')
           resolve = lambda do |item|
-            collection_item_from_result(graph, ids, item, binding: binding, default_call: default_call) if item.is_a?(Hash)
+            next unless item.is_a?(Hash)
+            next members&.[](item['default_input']) if item['default_input']
+
+            collection_item_from_result(graph, ids, item, binding: binding, default_call: default_call)
           end
           case argument&.dig('summary', 'type')
           when 'array'
@@ -898,6 +927,13 @@ module Necropsy
             unless (entry = pending.pop)
               deferred.each { |signature, call, target, receiver| results << yield(signature, call, pending, [target, invocations], receiver) }
               deferred.clear
+              if pending.any?
+                # A new argument may enter a previously visited wrapper with a different value.
+                producers ||= Set.new
+                pending.select! { |request| producers.add?(request) }
+                visited.clear
+                invocations = enclosing_invocations(invocations, pending) if pending.any? && invocations&.any?
+              end
               next
             end
 
@@ -938,6 +974,18 @@ module Necropsy
             end
           end
           results
+        end
+
+        def enclosing_invocations(invocations, producers)
+          callers = producers.map { |source, _| source.caller_id }
+          enclosing = {}
+          callers.each do |id|
+            next if enclosing.key?(id) || !invocations.key?(id)
+
+            enclosing[id] = invocations.fetch(id)
+            enclosing[id].each_key { |call| callers << call.caller_id }
+          end
+          enclosing
         end
 
         def record_return_invocation(invocations, target, call, binding)
@@ -1032,7 +1080,7 @@ module Necropsy
             arities.each_size(site, requirement, id) do |call, projection, required, origins, keywords|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
               operand = block_operand(graph, call, input, signature, projection,
-                                      forwarded_keywords: keywords, default_results: default_results, **options)
+                                      forwarded_keywords: keywords, default_results: default_results, target: id, **options)
               yield(*operand, required, origins) if operand
             end
             return
@@ -1040,12 +1088,12 @@ module Necropsy
 
           return unless arities.matches?(site, requirement)
 
-          operand = block_operand(graph, site, slot, signature, default_results: default_results, **options)
+          operand = block_operand(graph, site, slot, signature, default_results: default_results, target: id, **options)
           yield(*operand) if operand
         end
 
         def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil,
-                          default_results: signature&.[]('argument_result_ids'), binding: nil, collections: false)
+                          default_results: signature&.[]('argument_result_ids'), binding: nil, collections: false, target: nil, invocations: nil)
           if slot['keyword_rest']
             return [nil, keyword_hash_argument(site, signature.fetch('accepted_keywords'))] if collections
 
@@ -1056,7 +1104,7 @@ module Necropsy
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
           excluded = site.metadata['forwarded_keywords_except']
-          receiver = fact = source = forwarded = possible_default = member_ids = default_call = nil
+          receiver = fact = source = forwarded = possible_default = member_ids = default_call = deferred = nil
           step = 0
           loop do
             if (override = slot['keyword_overrides']&.[](position.to_s))
@@ -1118,9 +1166,16 @@ module Necropsy
 
             position = slot['default_positions']&.[](step)
             unless position
-              fact = result_from_producers(graph, default_results&.[](slot['default_result']), slot['default'], pending: pending, default_call: site)
+              default_id, default_call = slot['deferred_default']
+              default_id ||= default_results&.[](slot['default_result'])
+              default_call ||= site
+              if forwarded && pending && default_id && !slot['default_source']
+                deferred = [default_id, default_call]
+                fact = slot['default']
+              else
+                fact = result_from_producers(graph, default_id, slot['default'], pending: pending, default_call: default_call)
+              end
               source = slot['default_source']
-              default_call = site
               break
             end
             if position.is_a?(Array)
@@ -1131,21 +1186,24 @@ module Necropsy
           end
 
           fact = ValueFact.possible_receivers([fact, possible_default]) if possible_default
-          if collections && default_call && fact&.[]('kind') == 'container' && !fact['default_collection']
+          if (collections || array_path) && default_call && fact&.[]('kind') == 'container' && !fact['default_collection']
             fact = fact.merge('default_collection' => default_call, 'argument_result_ids' => default_results || {})
+            fact['default_target'] = target if signature&.key?('default_inputs')
           end
           if forwarded
             source = forwarded_keyword_slot(forwarded, source, fact)
+            source['deferred_default'] = deferred if deferred
             source['possible'] = true if site.metadata['uncertain_super_keywords']
             fact = nil
           end
           if array_path
-            member_ids = default_results || {} if default_call
             source = destructured_source(source, array_path) if source
+            members = default_input_values(graph, fact, invocations, binding, pending)
+            member_ids = fact&.[]('argument_result_ids') || member_ids
             ids = member_ids || site.metadata['argument_result_ids']
             fact, member_source = destructured_input(
               graph, fact, array_path, ids,
-              collections: collections, pending: pending, binding: binding, default_call: default_call
+              collections: collections, pending: pending, binding: binding, default_call: fact&.[]('default_collection'), members: members
             )
             source ||= member_source
           end
@@ -1211,12 +1269,14 @@ module Necropsy
           [value, source]
         end
 
-        def destructured_operand(graph, fact, path, ids, **)
+        def destructured_operand(graph, fact, path, ids, members:, **)
           source = nil
           fact = destructured_argument(fact, path) do |parameter, remaining|
             source ||= remaining.empty? ? parameter : destructured_source(parameter, remaining)
           end
-          if fact && (key = fact['argument_result'])
+          if fact&.[]('default_input')
+            fact = members&.[](fact['default_input'])
+          elsif fact && (key = fact['argument_result'])
             direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
             fact = result_from_producers(graph, ids&.[](key), direct, **)
           end

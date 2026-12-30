@@ -4,6 +4,30 @@ RSpec.describe 'element conversions through returned collection parameters' do
   [
     ['items = { selected: first, other: unused }', 'Factory.wrap[:selected]', %w[First]],
     ['items = [first, unused]', 'Factory.wrap.first', %w[First]],
+    ['item, items = [item, unused]', 'Factory.wrap(Second.new).first', %w[Second]],
+    ['item = first, items = [item, unused]', 'Factory.wrap.first', %w[First]],
+    ['item = first, items = [item, unused]', 'Factory.wrap(Factory.second).first', %w[Second]],
+    ['item = first, items = [item, unused]', 'ChildFactory.forward.first', %w[Second]],
+    ['item = first, items = [item, unused]', 'Factory.forward(Second.new).first', %w[Second]],
+    ['item = first, items = [item, unused]', 'Factory.wrap(nil).first', []],
+    ['item = first, items = [item, unused]', 'Factory.wrap(Unused.new, [Second.new]).first', %w[Second]],
+    ['item: first, items: { selected: item }', 'ChildFactory.wrap[:selected]', %w[Second]],
+    ['item: first, items: { selected: item }', 'ChildFactory.forward[:selected]', %w[Second]],
+    ['item: first, items: { selected: item }', 'Factory.forward(item: nil)[:selected]', []],
+    ['items: first', 'Factory.forward(items: Second.new)', %w[Second]],
+    ['items: first', 'Factory.forward(items: nil)', []],
+    ['items: first', 'ChildFactory.forward', %w[Second], 'items', :blocked],
+    ['item: first, items: { selected: item }', 'Factory.wrap(item: Second.new)[:selected]', %w[Second]],
+    ['item: first, items: { "selected" => item }', 'Factory.forward(item: Factory.second)["selected"]', %w[Second]],
+    ['item = first, other = item, items = [other]', 'Factory.wrap(Second.new).first', %w[Second]],
+    ['item = first, items = [item, unused]', 'Factory.wrap(Second.new)', %w[Second], 'inner(items)'],
+    ['item = wrap(Second.new), items = [item]', 'Factory.wrap', %w[Second], 'inner(items)', :blocked],
+    ['item = (ARGV.empty? ? wrap : first), items = [item]', 'Factory.wrap', %w[First], 'inner(items)', :blocked],
+    ['item: first, items: [item]', 'ChildFactory.forward', %w[Second], 'inner(items)', :blocked],
+    ['item: first, items: [item]', 'Factory.forward(item: Factory.second)', %w[Second], 'inner(items)', :blocked],
+    ['item: first, items: [item]', 'Factory.forward(items: [Second.new])', %w[Second], 'inner(items)'],
+    ['item = first, items = (ARGV.empty? ? [item] : [second])', 'Factory.wrap', %w[First Second], 'inner(items)'],
+    ['a = first, b = second, items = (ARGV.empty? ? [a] : [b])', 'Factory.wrap', %w[First Second], 'inner(items)'],
     ['items: [first, unused]', 'Factory.wrap.first', %w[First]],
     ['items = [first, unused]', 'ChildFactory.wrap.first', %w[Second]],
     ['items = [first, unused]', 'ChildFactory.forward.first', %w[Second]],
@@ -15,7 +39,7 @@ RSpec.describe 'element conversions through returned collection parameters' do
      %w[First Second]],
     ['items', 'Factory.wrap(ARGV.empty? ? [First.new, Unused.new] : [Second.new]).first', %w[First Second]],
     ['items = (ARGV.empty? ? [first, unused] : [second])', 'Factory.wrap.first', %w[First Second]]
-  ].each do |parameters, expression, expected|
+  ].each do |parameters, expression, expected, body, status|
     it "tracks converters in String(#{expression}) with #{parameters}" do
       library = <<~SOURCE
         class First
@@ -31,7 +55,8 @@ RSpec.describe 'element conversions through returned collection parameters' do
           def self.first = First.new
           def self.second = Second.new
           def self.unused = Unused.new
-          def self.wrap(#{parameters}) = items
+          def self.wrap(#{parameters}) = #{body || 'items'}
+          def self.inner((one, _)) = one
           def self.forward(...) = wrap(...)
           def self.forward_child(...) = ChildFactory.wrap(...)
         end
@@ -48,7 +73,7 @@ RSpec.describe 'element conversions through returned collection parameters' do
           reachable = %w[First Second Unused].select do |owner|
             report.reachability.runtime_paths.key?(report.graph.nodes.fetch("#{owner}#to_s").graph_id)
           end
-          expect(reachable).to match_array(expected.one? ? expected : [])
+          expect(reachable).to match_array(expected.one? && status != :blocked ? expected : [])
           candidates = report.actionable_candidates.filter_map do |finding|
             finding.node.owner if finding.node.name == 'to_s'
           end
