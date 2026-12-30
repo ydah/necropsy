@@ -383,4 +383,32 @@ RSpec.describe 'implicit conversions on method results' do
       expect(ids).to include('Other#to_proc')
     end
   end
+
+  ['ARGV.empty? ? Vacant : Two.new', 'ARGV.empty? ? Two.new : Vacant'].product(
+    ['run(*value, cb)', 'named(cb: cb, **value)']
+  ).each do |condition, operation|
+    it "keeps distinct conversion results for #{condition} in #{operation}" do
+      report = analyze(<<~RUBY, 'Factory.start(Callback.new)')
+        class Vacant
+          def self.to_a = [Other.new]
+          def self.to_hash = {}
+        end
+        class Two
+          def to_a = [Other.new, Other.new]
+          def to_hash = { cb: Other.new }
+        end
+        class Factory
+          def self.run(first, cb, *) = [1].map(&cb)
+          def self.named(cb:) = [1].map(&cb)
+          def self.start(cb)
+            value = #{condition}
+            #{operation}
+          end
+        end
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc')
+      expect(ids).not_to include('Other#to_proc')
+    end
+  end
 end

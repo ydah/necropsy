@@ -117,12 +117,12 @@ module Necropsy
         if fact.origin == 'call_result'
           record_argument_result(metadata, position, node, fact)
         elsif fact.exact_instance_types? || fact.exact_class_object? || (fact.kind == :nil && @custom_nil_splat)
-          record_argument_source(metadata, position, node)
+          record_argument_source(metadata, position, [node, fact])
         end
       end
 
-      def record_splat_conversion(operand, site)
-        (@results ||= {}.compare_by_identity)[operand] = site
+      def record_splat_conversion(operand, fact, site)
+        (@splat_ids ||= {})[[operand, fact]] = site.call_site_id
       end
 
       def record_argument_result(metadata, position, node, fact)
@@ -300,6 +300,8 @@ module Necropsy
       end
 
       def argument_sources(key)
+        return @splat_ids&.[](key) if key.is_a?(Array)
+
         producers = @results&.[](key)
         choices = alternatives(key)
         return producers&.call_site_id unless choices || producers.is_a?(Array)
