@@ -134,7 +134,7 @@ module Necropsy
       {
         'caller_id' => caller_id,
         'callee_id' => callee_id,
-        'evidence_ids' => evidences.filter_map(&:evidence_id).sort,
+        'evidence_ids' => evidences.filter_map(&:evidence_id).sort!,
         'evidences' => evidences.map(&:to_h)
       }
     end

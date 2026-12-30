@@ -43,6 +43,21 @@ RSpec.describe Necropsy::EvidenceStore do
     expect(graph.edges_from(caller.graph_id, projection: :exact).fetch(target.graph_id)).to eq([exact])
   end
 
+  it 'exports edges and their relations in one pass with separate evidence ID lists' do
+    graph, caller, target = edge_graph
+    %w[z a].each do |id|
+      graph.add_edge(caller.graph_id, target.graph_id, graded_evidence(id: id, grade: :exact, producer: :fixture))
+    end
+    expected = graph.edge_relations.map(&:to_h)
+    expect(graph).not_to receive(:each_edge_relation)
+
+    payload = graph.to_h
+
+    expect(payload.fetch('edges')).to eq(graph.edges.map(&:to_h))
+    payload.fetch('edges').first.fetch('evidence_ids').clear
+    expect(payload.fetch('edge_relations')).to eq(expected)
+  end
+
   it 'stores detached analyzer evidence for resolution provenance' do
     graph, = edge_graph
     record = graded_evidence(id: 'evidence:v1:detached', grade: :heuristic, producer: :flow)

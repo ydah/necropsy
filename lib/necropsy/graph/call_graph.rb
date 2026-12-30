@@ -515,12 +515,19 @@ module Necropsy
     end
 
     def to_h
+      relations = []
+      edges = each_edge.map do |edge|
+        payload = edge.to_h
+        ids = payload.fetch('evidence_ids').dup.freeze
+        relations << EdgeRelation.new(caller_id: edge.caller_id, callee_id: edge.callee_id, evidence_ids: ids, projection: :conservative).to_h
+        payload
+      end
       {
         'nodes' => nodes.values.map(&:to_h),
         'call_sites' => call_sites.map(&:to_h),
-        'edges' => each_edge.map(&:to_h),
+        'edges' => edges,
         'edge_projection' => 'conservative',
-        'edge_relations' => each_edge_relation.map(&:to_h),
+        'edge_relations' => relations,
         'evidence_records' => evidence_records.map(&:to_h),
         'evidence_collisions' => evidence_collisions,
         'entry_points' => entry_points.map(&:to_h),
