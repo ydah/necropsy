@@ -308,6 +308,23 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  it 'keeps the original value when a hash writer was already overridden inside the factory' do
+    ids = analyze(<<~RUBY, 'items = Factory.items; items[:key] = Other.new; items[:key]')
+      def self.items
+        items = { key: Callback.new }
+        def items.[]=(*); end
+        items[:other] = Other.new
+        items
+      end
+    RUBY
+    expect(ids & %w[Callback#to_s Callback#to_proc]).to be_empty
+  end
+
+  it 'keeps the requested entry across alternative hash literals' do
+    ids = analyze('def self.items = ARGV.empty? ? { key: Callback.new } : { key: Callback.new, other: Other.new }', 'Factory.items[:key]')
+    expect_conversions(ids)
+  end
+
   it 'still narrows a write through an unmodified hash writer' do
     ids = analyze(<<~RUBY, 'items = Factory.items; items.store(:key, Callback.new); items[:key]')
       def self.items

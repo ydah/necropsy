@@ -434,7 +434,8 @@ module Necropsy
         @collection_flow.record_join(joined, exits << result)
         result = joined
       end
-      if !result.readable_container? && (choices = @collection_flow.alternatives(result))
+      array = result.readable_container? && result.summary['type'] == 'array'
+      if !array && (choices = @collection_flow.alternatives(result))
         returns = choices.map { |value| record_method_return({}, method_context, body, value) }.uniq
         signature['return_choices'] = returns if returns.any? { |option| !option.empty? }
       else
