@@ -4,6 +4,9 @@ module Necropsy
   class AstScanner
     # Owns syntax-level Ruby facts while the scanner coordinates traversal.
     class RubySemantics
+      NO_ARGUMENTS = { 'complete' => true, 'positional_count' => 0, 'keywords' => [].freeze }.freeze
+      private_constant :NO_ARGUMENTS
+
       def initialize(state:, record_semantic_blocker:)
         @state = state
         @record_semantic_blocker = record_semantic_blocker
@@ -51,7 +54,7 @@ module Necropsy
       end
 
       def arguments(node)
-        node.arguments&.arguments || []
+        node.arguments&.arguments || EMPTY_ARGUMENT_NODES
       end
 
       def keyword_value(node, key)
@@ -101,20 +104,27 @@ module Necropsy
         }
       end
 
-      def call_arguments(node, offset: 0, values: arguments(node))
-        values = values.drop(offset)
-        keyword_hash = values.find { |argument| argument.is_a?(Prism::KeywordHashNode) }
-        positional = values.grep_v(Prism::KeywordHashNode)
-        keyword_elements = Array(keyword_hash&.elements)
-        {
-          'complete' => positional.none? do |argument|
-            %i[splat_node forwarding_arguments_node].include?(argument.type)
-          end && keyword_elements.none? { |element| element.type == :assoc_splat_node },
-          'positional_count' => positional.length,
-          'keywords' => keyword_elements.filter_map do |element|
-            literal_value(element.key).to_s if element.is_a?(Prism::AssocNode)
-          end.sort
-        }
+      def call_arguments(values, offset: 0)
+        return NO_ARGUMENTS if values.size <= offset
+
+        values = values.drop(offset) if offset.positive?
+        complete = true
+        count = 0
+        keywords = nil
+        values.each do |argument|
+          if argument.is_a?(Prism::KeywordHashNode)
+            next if keywords
+
+            keywords = argument.elements.filter_map do |element|
+              complete = false if element.is_a?(Prism::AssocSplatNode)
+              literal_value(element.key).to_s if element.is_a?(Prism::AssocNode)
+            end.sort!
+          else
+            complete = false if argument.is_a?(Prism::SplatNode) || argument.is_a?(Prism::ForwardingArgumentsNode)
+            count += 1
+          end
+        end
+        { 'complete' => complete, 'positional_count' => count, 'keywords' => keywords || NO_ARGUMENTS['keywords'] }
       end
 
       def incomplete_arguments

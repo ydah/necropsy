@@ -70,6 +70,13 @@ RSpec.describe Necropsy::AstScanner::CallSiteEmitter do
 end
 
 RSpec.describe Necropsy::AstScanner::RubySemantics do
+  it 'counts positional arguments after a send selector and tracks incomplete keyword splats' do
+    semantics = described_class.new(state: nil, record_semantic_blocker: ->(*) { raise 'unexpected blocker' })
+    arguments = Prism.parse('send(:run, 1, {hash: 2}, z: 3, **options, a: 4)').value.statements.body.first.arguments.arguments
+    expect(semantics.call_arguments(arguments, offset: 1)).to eq('complete' => false, 'positional_count' => 2, 'keywords' => %w[a z])
+    expect(semantics.call_arguments(arguments.take(1), offset: 1)).to eq('complete' => true, 'positional_count' => 0, 'keywords' => [])
+  end
+
   it 'owns syntax-level facts independently from the scanner coordinator' do
     state = Struct.new(:class_data).new({})
     semantics = described_class.new(state: state, record_semantic_blocker: ->(*) { raise 'unexpected blocker' })

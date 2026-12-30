@@ -67,6 +67,8 @@ module Necropsy
 
     CallTraversal = Data.define(:receiver, :arguments, :block)
     UNKNOWN_CONSTANT_FACT = ValueFact.unknown(:unresolved_constant)
+    EMPTY_ARGUMENT_NODES = [].freeze
+    private_constant :EMPTY_ARGUMENT_NODES
     private_constant :UNKNOWN_CONSTANT_FACT
     ATTR_MACROS = %i[attr attr_reader attr_writer attr_accessor].freeze
     LITERAL_DEFINITION_MACROS = %i[define_method define_singleton_method].freeze

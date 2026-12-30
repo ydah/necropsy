@@ -102,14 +102,18 @@ module Necropsy
       end
 
       def expanded_arguments(node, context)
-        arguments = node.arguments&.arguments || []
+        arguments = node.arguments&.arguments
+        return EMPTY_ARGUMENT_NODES unless arguments
+
         arguments.any?(Prism::SplatNode) ? expand_splats(arguments, context.flow_result) : arguments
       end
 
       def record_arguments(node, context, site = nil, expanded = nil)
         offset = site&.metadata&.fetch('dynamic_dispatch', false) ? 1 : 0
         collection = site && %w[chain zip].include?(site.message) && !site.metadata['finite_dynamic_dispatch']
-        arguments = collection ? expanded : node.arguments&.arguments || []
+        arguments = collection ? expanded : node.arguments&.arguments
+        return unless arguments
+
         arguments.each_with_index do |argument, index|
           fact = context.flow_result&.fact_for(argument)
           key = source_key(argument, fact)

@@ -33,7 +33,7 @@ module Necropsy
         metadata['unbound_receiver'] = true
       end
       values = @collection_flow.expanded_arguments(node, context)
-      record_call_arguments(metadata, node, context, values, offset: reflective ? 1 : 0)
+      record_call_arguments(metadata, context, values, offset: reflective ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
@@ -66,7 +66,7 @@ module Necropsy
       if factory || RubyProtocols::ENUMERATOR_FACTORIES.include?(message)
         offset = metadata['dynamic_dispatch'] ? 1 : 0
         metadata['enumerator_methods'] = enumerator_methods(values[offset], context)
-        metadata['enumerator_arguments'] = call_arguments(node, values: values, offset: offset + 1)
+        metadata['enumerator_arguments'] = call_arguments(values, offset: offset + 1)
         count = values[offset + 1]
         metadata['enumerator_limit'] = count.value if count.is_a?(Prism::IntegerNode) && metadata['enumerator_methods'].intersect?(%w[first take])
       end
@@ -85,8 +85,8 @@ module Necropsy
       site
     end
 
-    def record_call_arguments(metadata, node, context, values, offset: 0)
-      metadata['arguments'] = call_arguments(node, offset: offset, values: values)
+    def record_call_arguments(metadata, context, values, offset: 0)
+      metadata['arguments'] = call_arguments(values, offset: offset)
       return if values.empty?
 
       facts = values.map { |argument| argument_value_fact(argument, context) }
