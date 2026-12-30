@@ -44,6 +44,17 @@ module Necropsy
       end
     end
 
+    def write_json(io, include_graph: false)
+      generator = JSON::State.new(indent: '  ', space: ' ', object_nl: "\n", array_nl: "\n", buffer_initial_length: 64 * 1024)
+      payload = report.to_h(include_graph: include_graph)
+      if generator.method(:generate).arity == 1 || !io.respond_to?(:flush)
+        io.write(generator.generate(payload))
+      else
+        generator.generate(payload, io)
+      end
+      io.write("\n")
+    end
+
     def each_ndjson(&block)
       return Reporters::Ndjson.new(report).each unless block
 

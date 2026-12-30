@@ -506,6 +506,27 @@ RSpec.describe Necropsy::Reporter do
       let(:format) { :json }
       let(:report) { report_with_findings([finding]) }
 
+      it 'writes the same pretty JSON directly to an IO with or without a graph' do
+        output = StringIO.new
+        reporter = described_class.new(report)
+        reporter.write_json(output)
+        expect(output.string).to eq("#{rendered}\n")
+
+        output = StringIO.new
+        reporter.write_json(output, include_graph: true)
+        expect(output.string).to eq("#{report.to_json(include_graph: true)}\n")
+      end
+
+      it 'also writes to streams with no flush method' do
+        output = String.new
+        stream = double
+        allow(stream).to receive(:write) { |chunk| output << chunk }
+
+        described_class.new(report).write_json(stream)
+
+        expect(output).to eq("#{rendered}\n")
+      end
+
       it 'omits the graph by default' do
         expect(JSON.parse(rendered)).not_to have_key('graph')
         with_graph = described_class.new(report).render(format: :json, include_graph: true)

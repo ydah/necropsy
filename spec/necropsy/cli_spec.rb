@@ -678,6 +678,23 @@ RSpec.describe Necropsy::CLI do
       end
     end
 
+    it 'writes a large JSON graph incrementally when the generator supports IO' do
+      skip 'JSON generator only returns strings' if JSON::State.instance_method(:generate).arity == 1
+
+      methods = Array.new(200) { |i| "def run_#{i} = '例'" }
+      root = create_project(files: { 'app/sample.rb' => "class CliStream\n#{methods.join("\n")}\nend" })
+      output = StringIO.new
+      writes = 0
+      allow($stdout).to receive(:write) do |chunk|
+        writes += 1
+        output.write(chunk)
+      end
+
+      expect(described_class.run(['analyze', '--format', 'json', '--include-graph', '--root', root])).to eq(0)
+      expect(writes).to be > 2
+      expect(JSON.parse(output.string).dig('graph', 'nodes').size).to be >= methods.size
+    end
+
     context 'with NDJSON graph export' do
       let(:project_root) { create_project(files: { 'app/sample.rb' => 'class CliStream; def dead; end; end' }) }
 
@@ -696,15 +713,16 @@ RSpec.describe Necropsy::CLI do
       let(:argv) { ['analyze', '--root', project_root] }
 
       it 'includes performance diagnostics in JSON only on request' do
-        reports = []
-        allow($stdout).to receive(:puts) { |text| reports << JSON.parse(text) }
+        output = StringIO.new
+        allow($stdout).to receive(:write) { |text| output.write(text) }
 
         expect(described_class.run(argv + %w[--format json])).to eq(0)
-        expect(reports.last.dig('diagnostics', 'performance')).to be_nil
+        expect(JSON.parse(output.string).dig('diagnostics', 'performance')).to be_nil
+        output = StringIO.new
         expect do
           expect(described_class.run(argv + %w[--format json --profile])).to eq(0)
         end.to output('').to_stderr
-        profile = reports.last.dig('diagnostics', 'performance')
+        profile = JSON.parse(output.string).dig('diagnostics', 'performance')
         expect(profile).to include('phases', 'totals', 'counts')
         expect(profile.fetch('scan_cache_status')).to eq('hit')
       end

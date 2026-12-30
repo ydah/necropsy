@@ -31,16 +31,18 @@ module Necropsy
 
         def emit(report:, options:, min_confidence:)
           reporter = @reporter.new(report)
-          if options[:format] == :ndjson
+          case options[:format]
+          when :ndjson
             reporter.each_ndjson { |line| puts line }
-            return
+          when :json
+            reporter.write_json($stdout, include_graph: options[:include_graph])
+          else
+            puts reporter.render(
+              format: options[:format],
+              min_confidence: min_confidence,
+              include_graph: options[:include_graph]
+            )
           end
-
-          puts reporter.render(
-            format: options[:format],
-            min_confidence: min_confidence,
-            include_graph: options[:include_graph]
-          )
         end
 
         def with_findings(report, findings)
