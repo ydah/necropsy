@@ -103,6 +103,66 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
     end
   end
 
+  ['value = make()', 'value: self.make', 'value = public_send(:make)', 'value = method(:make).call'].each do |parameter|
+    it "uses the inherited call's receiver to evaluate #{parameter}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Base
+          def self.make = Other.new
+          def self.run(#{parameter}) = [1].map(&value)
+        end
+        class Consumer < Base
+          def self.make = Callback.new
+        end
+        class Unused < Base
+          def self.make = Other.new
+        end
+        Consumer.run
+      RUBY
+    end
+  end
+
+  it 'uses the inherited receiver through the default factory and its constructor' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Base
+        def self.owner = Other
+        def self.make = owner().new
+        def self.run(value = make()) = [1].map(&value)
+      end
+      class Consumer < Base
+        def self.owner = Callback
+      end
+      Consumer.run
+    RUBY
+  end
+
+  it 'uses the instance receiver of a factory nested inside an omitted default' do
+    report = analyze(<<~RUBY)
+      class Base
+        def self.pass(value) = value
+        def make = Other.new
+        def run(value = Base.pass(make)) = [1].map(&value)
+      end
+      class Consumer < Base
+        def make = Callback.new
+      end
+      Consumer.new.run
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :unreachable)
+  end
+
+  it 'uses the explicit operand of an inherited call with a default factory' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Base
+        def self.make = Other.new
+        def self.run(value = make()) = [1].map(&value)
+      end
+      class Consumer < Base
+        def self.make = Other.new
+      end
+      Consumer.run(Callback.new)
+    RUBY
+  end
+
   it 'forwards keyword arguments to initialize and keeps overrides separate from defaults' do
     expect_only_callback(analyze(<<~RUBY))
       class Consumer

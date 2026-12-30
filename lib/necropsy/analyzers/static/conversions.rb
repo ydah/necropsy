@@ -87,37 +87,78 @@ module Necropsy
           calls.concat(callbacks)
         end
 
-        def argument_result(graph, site, index, direct = nil, pending: nil)
+        def argument_result(graph, site, index, direct = nil, pending: nil, binding: nil)
           id = site.metadata['argument_result_ids']&.[](index.to_s)
-          result_from_producers(graph, id, direct, pending: pending)
+          result_from_producers(graph, id, direct, pending: pending, binding: binding)
         end
 
-        def result_from_producers(graph, id, direct, pending: nil)
+        def result_from_producers(graph, id, direct, pending: nil, binding: nil, default_call: nil)
           return direct if !id || (direct && !id.is_a?(Array))
 
-          if pending
-            Array(id).each do |source|
-              producer = graph.unique_call_site(source)
-              pending << producer if producer
-            end
-            return direct
-          end
-          return conversion_result(graph, graph.unique_call_site(id)) unless id.is_a?(Array)
+          results = Array(id).filter_map do |source|
+            producer = graph.unique_call_site(source)
+            next unless producer
 
-          results = id.map { |source| conversion_result(graph, graph.unique_call_site(source)) }
+            receiver = default_call ? default_receiver_binding(graph, producer.caller_id, default_call) : binding
+            if pending
+              pending << (receiver ? [producer, receiver] : producer)
+              next
+            end
+            conversion_result(graph, producer, binding: receiver)
+          end
+          return direct if pending
+          return results.first unless id.is_a?(Array)
+
           ValueFact.possible_receivers(results << direct)
         end
 
-        def conversion_result(graph, site, constructors: true)
+        def default_receiver_binding(graph, caller_id, call)
+          kind = call.receiver_kind
+          fact = call.metadata['receiver_value_fact']
+          if %i[implicit self super].include?(kind)
+            caller = graph.nodes.exact(call.caller_id)
+            kind = caller&.kind == :instance_method || caller&.defined_via == :dynamic_define_method ? :instance : :constant
+            owner = caller&.owner
+          elsif %i[constant instance].include?(kind)
+            candidates = call.metadata['receiver_candidates']
+            owner = candidates&.find { |name| graph.class_info(name) } || call.receiver_name
+          end
+          return unless owner
+
+          [caller_id, kind, owner, fact, call.test]
+        end
+
+        def each_default_receiver_call(call, binding)
+          return yield(call) unless binding && binding.first == call.caller_id
+
+          _, kind, owner, fact, test = binding
+          metadata = call.metadata.merge('receiver_candidates' => [owner], 'receiver_value_fact' => fact)
+          if %i[implicit self].include?(call.receiver_kind)
+            metadata['implicit_private_dispatch'] = call.metadata['original_message'] != 'public_send'
+            yield call.with(receiver_kind: kind, receiver_name: owner, metadata: metadata, test: test)
+          elsif call.bound_method_invocation? && %w[implicit self].include?(call.metadata.dig('receiver_value_fact', 'summary', 'receiver_kind'))
+            reflection = call.metadata.fetch('receiver_value_fact')
+            private_dispatch = reflection.dig('summary', 'reflection_kind') == 'method'
+            metadata['implicit_private_dispatch'] = private_dispatch
+            reflection.fetch('values').each do |message|
+              yield call.with(message: message, receiver_kind: kind, receiver_name: owner, metadata: metadata, test: test)
+            end
+          else
+            yield call
+          end
+        end
+
+        def conversion_result(graph, site, constructors: true, binding: nil)
           return unless site
 
-          results = returned_values(graph, site, elements: true, constructors: constructors) do |signature, call, pending, parents|
+          results = returned_values(graph, site, elements: true, constructors: constructors,
+                                                 binding: binding) do |signature, call, pending, parents, receiver|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
               ValueFact.instance_types(owners).to_h if owners&.any?
             elsif (slot = signature&.[]('returned_parameter')) && call.metadata['arguments']
-              returned_parameter(graph, call, slot, signature, pending, parents)
+              returned_parameter(graph, call, slot, signature, pending, parents, receiver)
             else
               signature&.fetch('conversion_return', nil)
             end
@@ -127,7 +168,7 @@ module Necropsy
           ValueFact.possible_receivers(results)
         end
 
-        def returned_parameter(graph, site, slot, signature, pending, parents)
+        def returned_parameter(graph, site, slot, signature, pending, parents, binding)
           path = [[site, signature]]
           while parents
             signature = graph.method_signatures[site.caller_id]
@@ -141,7 +182,7 @@ module Necropsy
             forwarded = []
             calls.each do |call, signature, projection|
               slots.each do |input|
-                _, value, source = block_operand(graph, call, input, signature, projection, pending: pending)
+                _, value, source = block_operand(graph, call, input, signature, projection, pending: pending, binding: binding)
                 facts << value if value
                 forwarded.concat(source['alternatives'] || [source]) if source
               end
@@ -433,12 +474,12 @@ module Necropsy
           end
         end
 
-        def returned_element(graph, call, index)
+        def returned_element(graph, call, index, binding)
           ids = call.metadata.dig('argument_result_ids', 'receiver:element')
           return unless ids
-          return element_from_result(graph, call, index, ids) unless ids.is_a?(Array)
+          return element_from_result(graph, call, index, ids, binding) unless ids.is_a?(Array)
 
-          combine_elements(ids.filter_map { |id| element_from_result(graph, call, index, id) })
+          combine_elements(ids.filter_map { |id| element_from_result(graph, call, index, id, binding) })
         end
 
         def combine_elements(elements)
@@ -447,11 +488,11 @@ module Necropsy
           [elements.first.first, ValueFact.possible_receivers(elements.map(&:last))]
         end
 
-        def element_from_result(graph, call, index, id)
+        def element_from_result(graph, call, index, id, binding)
           source = graph.unique_call_site(id)
           return unless source
 
-          elements = returned_values(graph, source) do |signature, _producer|
+          elements = returned_values(graph, source, binding: binding) do |signature, _producer|
             element_from_signature(graph, call, index, signature) if signature
           end
           combine_elements(elements.compact.uniq)
@@ -567,10 +608,10 @@ module Necropsy
           !graph.core_protocol_sites(mutation, owner).empty? && !graph.possibly_unavailable?(mutation, [[owner, '#']])
         end
 
-        def returned_constructor(graph, call)
+        def returned_constructor(graph, call, binding)
           ids = call.metadata.dig('argument_result_ids', 'receiver:class')
           if ids
-            classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false) }
+            classes = Array(ids).map { |id| conversion_result(graph, graph.unique_call_site(id), constructors: false, binding: binding) }
             classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
             result = classes.one? ? classes.first : ValueFact.possible_receivers(classes)
           elsif call.receiver_kind == :constant && call.receiver_name
@@ -619,54 +660,61 @@ module Necropsy
           native
         end
 
-        def returned_values(graph, site, elements: false, constructors: false, &)
-          pending = [site]
-          visited = {}.compare_by_identity
+        def returned_values(graph, site, elements: false, constructors: false, binding: nil, &)
+          pending = [binding ? [site, binding] : site]
+          visited = Hash.new { |contexts, key| contexts[key] = {}.compare_by_identity }
           results = []
-          while (call = pending.pop)
-            next if visited[call]
+          while (entry = pending.pop)
+            source, receiver = entry
+            seen = visited[receiver]
+            next if seen[source]
 
-            visited[call] = true
-            if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call))
-              calls, value = constructor
-              results << value if value
-              calls.each { |effective, matches, parents| collect_returns(graph, effective, matches, pending, results, parents, &) }
-              next
-            end
+            seen[source] = true
+            each_default_receiver_call(source, receiver) do |call|
+              if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call, receiver))
+                calls, value = constructor
+                results << value if value
+                calls.each do |effective, matches, parents|
+                  collect_returns(graph, effective, matches, pending, results, parents, binding: receiver, &)
+                end
+                next
+              end
 
-            element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
-            if element
-              owner, value = element
-              metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
-              call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+              element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index, receiver)
+              if element
+                owner, value = element
+                metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
+                call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+              end
+              targets = conversion_targets(graph, call)
+              if targets.empty?
+                results << (element ? value : nil) if element || !source.equal?(site)
+              elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+                results << value
+              end
+              collect_returns(graph, call, targets, pending, results, binding: receiver, &)
             end
-            targets = conversion_targets(graph, call)
-            if targets.empty?
-              results << (element ? value : nil) if element || !call.equal?(site)
-            elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
-              results << value
-            end
-            collect_returns(graph, call, targets, pending, results, &)
           end
           results
         end
 
-        def collect_returns(graph, call, targets, pending, results, parents = nil)
+        def collect_returns(graph, call, targets, pending, results, parents = nil, binding: nil)
           resolve_return_aliases(graph, targets).each do |target|
             direct = false
+            receiver = binding && default_receiver_binding(graph, target.graph_id, call)
             graph.call_sites_for_caller(target.graph_id).each do |inner|
               next unless (mode = inner.metadata['returned_value'])
 
-              pending << inner
+              pending << (receiver ? [inner, receiver] : inner)
               direct = true if mode == 'direct'
             end
             next if direct
 
             signature = graph.method_signatures[target.graph_id]
             if (choices = signature&.[]('return_choices'))
-              choices.each { |choice| results << yield(signature.merge(choice), call, pending, parents) }
+              choices.each { |choice| results << yield(signature.merge(choice), call, pending, parents, binding) }
             else
-              results << yield(signature, call, pending, parents)
+              results << yield(signature, call, pending, parents, binding)
             end
           end
         end
@@ -729,7 +777,7 @@ module Necropsy
         end
 
         def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil,
-                          default_results: signature&.[]('argument_result_ids'))
+                          default_results: signature&.[]('argument_result_ids'), binding: nil)
           position = slot.fetch('position')
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
@@ -741,10 +789,10 @@ module Necropsy
               keyword, value, default_result = override
               omitted = !excluded || excluded.include?(keyword) || (forwarded_keywords && !forwarded_keywords.include?(keyword))
               if !keywords.include?(keyword) && (site.metadata['uncertain_keyword_splat'] || site.metadata['uncertain_keyword_writes'])
-                possible_default = result_from_producers(graph, default_results&.[](default_result), value, pending: pending)
+                possible_default = result_from_producers(graph, default_results&.[](default_result), value, pending: pending, default_call: site)
               elsif omitted && !keywords.include?(keyword)
                 receiver = "keyword_#{keyword}"
-                fact = result_from_producers(graph, default_results&.[](default_result), value, pending: pending)
+                fact = result_from_producers(graph, default_results&.[](default_result), value, pending: pending, default_call: site)
                 break
               end
             end
@@ -753,7 +801,7 @@ module Necropsy
               receiver = "keyword_#{position}"
               supplied = keywords.include?(position)
               (forwarded ||= []) << position if excluded && !excluded.include?(position)
-              fact = argument_result(graph, site, position, site.metadata.dig('keyword_value_facts', position), pending: pending) if supplied
+              fact_key = 'keyword_value_facts'
             else
               index = positional_input(site, slot, signature, projection, position)
               return unless index
@@ -761,7 +809,10 @@ module Necropsy
               if index.is_a?(Hash)
                 if index.key?('kind') || index['argument_result']
                   receiver = [:argument, position]
-                  fact = index['argument_result'] ? argument_result(graph, site, index['argument_result'], pending: pending) : index
+                  fact = index
+                  if (key = index['argument_result'])
+                    fact = argument_result(graph, site, key, pending: pending, binding: binding)
+                  end
                 else
                   source = index
                 end
@@ -770,9 +821,10 @@ module Necropsy
 
               supplied = index != :default
               receiver = [:argument, supplied ? index : position]
-              fact = argument_result(graph, site, index, site.metadata.dig('argument_value_facts', index), pending: pending) if supplied
+              fact_key = 'argument_value_facts'
             end
             if supplied
+              fact = argument_result(graph, site, index, site.metadata.dig(fact_key, index), pending: pending, binding: binding)
               source = site.metadata['forwarded_parameters']&.[](index.to_s)
               source = nil if fact && source&.fetch('fallback', false)
               fact = slot['default'] if slot['or_default'] && !fact && !source
@@ -781,7 +833,7 @@ module Necropsy
 
             position = slot['default_positions']&.[](step)
             unless position
-              fact = result_from_producers(graph, default_results&.[](slot['default_result']), slot['default'], pending: pending)
+              fact = result_from_producers(graph, default_results&.[](slot['default_result']), slot['default'], pending: pending, default_call: site)
               source = slot['default_source']
               break
             end
@@ -805,7 +857,7 @@ module Necropsy
             end
             if fact && (key = fact['argument_result'])
               direct = fact if fact['exact'] || fact.dig('summary', 'receiver_choices')
-              fact = argument_result(graph, site, key, direct, pending: pending)
+              fact = argument_result(graph, site, key, direct, pending: pending, binding: binding)
             end
           end
           if slot['possible']
