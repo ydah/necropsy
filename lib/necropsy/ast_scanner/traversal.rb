@@ -535,10 +535,14 @@ module Necropsy
         end
         visit(default, parameter_context)
         fact = parameter_context.flow_result.return_fact
+        signature = method_signatures[context.current_caller_id]
+        # Embedding earlier parameter slots in defaults expands repeated references exponentially.
+        parameter_context.method_parameters = nil
+        value = collection_argument_fact(fact, parameter_context, signature) if signature
         mutable_summary = fact.summary && (fact.exact || fact.readable_container?)
-        next if mutable_summary
+        next if mutable_summary && !value
 
-        (@parameter_default_facts ||= {})[[context.current_caller_id, default.location.start_offset]] = fact
+        (@parameter_default_facts ||= {})[[context.current_caller_id, default.location.start_offset]] = [fact, value]
       end
       exits
     end

@@ -434,13 +434,33 @@ module Necropsy
       if (sources = parameter_alternatives(argument, context, fact))
         (metadata['forwarded_parameters'] ||= {})[position.to_s] = sources
       end
-      if fact&.readable_container?
-        return array_argument_fact(fact, context, metadata) if fact.summary['type'] == 'array'
-        return hash_argument_fact(fact, context, metadata) if fact.exact && fact.summary['type'] == 'hash'
-      end
+      value = collection_argument_fact(fact, context, metadata)
+      return value if value
 
       @collection_flow.record_argument_result(metadata, position, argument, fact) unless fact&.exact
       argument_value_fact(argument, context, fact)
+    end
+
+    def collection_argument_fact(fact, context, metadata)
+      return unless fact&.readable_container?
+
+      choices = @collection_flow.alternatives(fact) unless context.flow_result&.literal_containers&.key?(fact)
+      if choices&.size&.between?(2, FlowInterpreter::MAX_ATOMS) && choices.all?(&:readable_container?)
+        values = choices.map { |choice| literal_argument_fact(choice, context, metadata) }.uniq
+        if values.any?
+          return values.first if values.one?
+
+          return fact.to_h.merge('summary' => fact.summary.merge('collection_choices' => values))
+        end
+      end
+
+      literal_argument_fact(fact, context, metadata)
+    end
+
+    def literal_argument_fact(fact, context, metadata)
+      return array_argument_fact(fact, context, metadata) if fact.summary['type'] == 'array'
+
+      hash_argument_fact(fact, context, metadata) if fact.exact && fact.summary['type'] == 'hash'
     end
 
     def array_argument_fact(fact, context, metadata, returned: false)
@@ -574,14 +594,29 @@ module Necropsy
     end
 
     def parameter_default_fact(expression, context)
-      @parameter_default_facts&.[]([context.current_caller_id, expression.location.start_offset]) ||
+      @parameter_default_facts&.dig([context.current_caller_id, expression.location.start_offset], 0) ||
         flow_result_for(expression, context.lexical_nesting, captures: context.method_captures).return_fact
     end
 
     def parameter_default_value(expression, context, fact)
+      key = [context.current_caller_id, expression.location.start_offset]
+      value = @parameter_default_facts&.dig(key, 1)
+      return [copy_default_value(value)] if value
+
       signature = method_signatures[context.current_caller_id]
       result = @collection_flow.record_argument_result(signature, expression.location.start_offset.to_s, expression, fact) if signature && !fact.exact
       [argument_value_fact(expression, context, fact), result]
+    end
+
+    def copy_default_value(value, copies = {}.compare_by_identity)
+      copies.fetch(value) do
+        copies[value] = case value
+                        when Hash then value.transform_values { |item| copy_default_value(item, copies) }
+                        when Array then value.map { |item| copy_default_value(item, copies) }
+                        when String then value.frozen? ? value : value.dup
+                        else value
+                        end
+      end
     end
 
     def record_keyword_override(slot, context, parameter, position, before: nil)
