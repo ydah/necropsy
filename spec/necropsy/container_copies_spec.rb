@@ -204,4 +204,20 @@ RSpec.describe 'conversions after copying literal containers' do
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
     expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Original#to_s').graph_id)
   end
+
+  ['selected.first', 'selected[1].first'].each do |expression|
+    it "preserves a singleton reader on #{expression} after a possible alias write" do
+      report = analyze(<<~RUBY)
+        left = [Original.new]
+        left << left
+        right = [Original.new]
+        right << right
+        def left.first = Replacement.new
+        selected = ARGV.empty? ? left : right
+        selected[0] = Original.new
+        String(#{expression})
+      RUBY
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#to_s')
+    end
+  end
 end

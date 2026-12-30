@@ -186,7 +186,10 @@ module Necropsy
       return replacements unless sources || @fact_dependents.key?(receiver)
 
       dependents = collect_container_dependents([receiver, *sources], updated)
-      sources&.zip(outcomes)&.each { |source, outcome| replacements[source] = join_facts([source, outcome]) }
+      sources&.zip(outcomes)&.each do |source, outcome|
+        @literal_overrides[outcome] = @literal_overrides[source] if @literal_overrides&.key?(source)
+        replacements[source] = join_facts([source, outcome])
+      end
       literals, joins = dependents.reject { |fact| replacements.key?(fact) || !current_fact(fact).equal?(fact) }
                                   .partition { |fact| !@joined_facts.key?(fact) }
       literals.each do |fact|
