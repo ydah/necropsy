@@ -213,6 +213,42 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  {
+    'items[ARGV.empty? ? :key : :other] = Callback.new' => ':key',
+    'name = ARGV.empty? ? "key" : "other"; items.store(name, Callback.new)' => '"key"',
+    'items.merge!(key: Callback.new) { |_, _, incoming| incoming }' => ':key',
+    'items.update({ key: Callback.new }) { |_, old, _| old }' => ':key'
+  }.each do |edit, key|
+    it "keeps both possible values for a hash conflict after #{edit}" do
+      ids = analyze('def self.items = { key: Other.new, "key" => Other.new }', "items = Factory.items; #{edit}; items[#{key}]")
+      expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+    end
+  end
+
+  it 'distinguishes string and symbol keys when a named key is assigned' do
+    expression = 'items = Factory.items; key = :key; items[key] = Callback.new; items[key]'
+    ids = analyze('def self.items = { key: Other.new, "key" => Other.new }', expression)
+    expect_conversions(ids)
+  end
+
+  it 'retains only the requested key across alternative hash factories' do
+    ids = analyze(<<~RUBY, 'Factory.items[:key]')
+      def self.left = { key: Callback.new, "key" => Other.new }
+      def self.right = { key: Callback.new, "key" => nil }
+      def self.items = ARGV.empty? ? left : right
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'keeps all possible values for a single entry across alternative hash factories' do
+    ids = analyze(<<~RUBY, 'Factory.items.fetch(:key)')
+      def self.left = { key: Callback.new }
+      def self.right = { key: Other.new }
+      def self.items = ARGV.empty? ? left : right
+    RUBY
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
+
   it 'retains both possible values from a conditional returned hash write' do
     expression = 'items = Factory.items; items["key"] = Callback.new if ARGV.empty?; items["key"]'
     ids = analyze('def self.items = { "key" => Other.new }', expression)

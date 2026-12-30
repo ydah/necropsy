@@ -228,28 +228,15 @@ module Necropsy
           end
         end
 
-        def returned_arguments(graph, site, key, &)
+        def returned_arguments(graph, site, key)
           id = site.metadata.dig('argument_result_ids', key)
-          arguments_from_result(graph, site, id, &) unless id.is_a?(Array)
-        end
+          return if id.is_a?(Array)
 
-        def arguments_from_result(graph, site, id, element: nil)
           source = graph.unique_call_site(id)
           return unless source
 
           results = returned_values(graph, source) do |signature, _call|
-            values = signature&.[]('returned_arguments')
-            if element
-              override = signature&.dig('returned_readers', site.message)
-              element.fetch(:readers) << override if override
-              if values.is_a?(Hash)
-                element.fetch(:writers).concat(Array(signature.dig('returned_readers', 'hash_writers')))
-                element.fetch(:strings).merge!(signature.fetch('returned_string_entries', {})) do |_, previous, current|
-                  ValueFact.possible_receivers([previous, current])
-                end
-              end
-            end
-            [values, signature&.[]('returns_non_symbol_keywords')]
+            [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
           end.uniq
           return [] if results.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
           return unless results.size == 1
@@ -411,16 +398,28 @@ module Necropsy
           return unless ids
           return element_from_result(graph, call, index, ids) unless ids.is_a?(Array)
 
-          elements = ids.filter_map { |id| element_from_result(graph, call, index, id) }
-          return if elements.empty?
+          combine_elements(ids.filter_map { |id| element_from_result(graph, call, index, id) })
+        end
+
+        def combine_elements(elements)
+          return elements.first if elements.size <= 1
 
           [elements.first.first, ValueFact.possible_receivers(elements.map(&:last))]
         end
 
         def element_from_result(graph, call, index, id)
-          element = { readers: [], writers: [], strings: {} }
-          values = arguments_from_result(graph, call, id, element: element)
-          readers = element.fetch(:readers)
+          source = graph.unique_call_site(id)
+          return unless source
+
+          elements = returned_values(graph, source) do |signature, _producer|
+            element_from_signature(graph, call, index, signature) if signature
+          end
+          combine_elements(elements.compact.uniq)
+        end
+
+        def element_from_signature(graph, call, index, signature)
+          values = signature['returned_arguments']
+          reader = signature.dig('returned_readers', call.message)
           changed = call.metadata.dig('argument_result_ids', 'receiver:element:writes') || call.metadata['opaque_element_write']
           if values.is_a?(Array) && index.is_a?(Integer)
             owner = 'Array'
@@ -428,13 +427,14 @@ module Necropsy
             value = returned_array_element(graph, call, values, index) if present
           elsif values.is_a?(Hash) && index.is_a?(Array)
             owner = 'Hash'
-            entries = { 'symbol' => values, 'string' => element.fetch(:strings) }
+            entries = { 'symbol' => values, 'string' => signature.fetch('returned_string_entries', {}) }
             present = changed || entries.fetch(index.first).key?(index.last)
-            value = returned_hash_element(graph, call, entries, index, element.fetch(:writers)) if present
+            writers = Array(signature.dig('returned_readers', 'hash_writers'))
+            value = returned_hash_element(graph, call, entries, index, writers) if present
           end
-          return unless owner && (present || readers.any?)
+          return unless owner && (present || reader)
 
-          [owner, readers.empty? ? value : ValueFact.possible_receivers(readers << value)]
+          [owner, reader ? ValueFact.possible_receivers([reader, value]) : value]
         end
 
         def returned_array_element(graph, call, values, index)
@@ -513,7 +513,8 @@ module Necropsy
 
             value = keys[index.last]
             possible = true if value&.[]('kind') == 'unknown'
-            values = site.metadata['possible_element_write'] ? values | [value] : [value]
+            alternative = keys.size > 1 && %w[[]= store].include?(site.message)
+            values = alternative || site.metadata['possible_element_write'] ? values | [value] : [value]
           end
           return ValueFact.possible_receivers(fallback) if possible
 

@@ -232,7 +232,7 @@ module Necropsy
       def record_call(node, context, site, receiver_fact)
         if receiver_fact&.origin == 'call_result' || @joins&.key?(receiver_fact)
           (@used_results ||= {}.compare_by_identity)[receiver_fact] = true if node.receiver.is_a?(Prism::LocalVariableReadNode)
-          if site && (index = element_index(node)) &&
+          if site && (index = element_index(node, context)) &&
              (receiver_fact.origin == 'call_result' || receiver_fact.origin == 'invocation_result' ||
                (index.is_a?(Array) && alternatives(receiver_fact).any? { |choice| choice.origin == 'call_result' }))
             site.metadata['element_index'] = index
@@ -348,11 +348,11 @@ module Necropsy
         name = site&.message&.to_sym || node.name
         return unless FlowInterpreter.mutating_method?(name) || FlowInterpreter::SEND_CALLS.include?(name)
 
-        edit = collection_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch'] && !node.block
+        edit = collection_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch']
         if edit
           possible = @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
           record_element_write(receiver, node, [site, edit, possible])
-          return unless @repeating_flow.equal?(context.flow_result)
+          return unless node.block || @repeating_flow.equal?(context.flow_result)
         end
         record_element_write(receiver, node)
       end
@@ -411,6 +411,8 @@ module Necropsy
       end
 
       def collection_edit(node, site, context)
+        return if node.block && !%w[merge! update].include?(site.message)
+
         args = Array(node.arguments&.arguments)
         args = args.drop(1) if site.metadata['dynamic_dispatch']
         return if args.size > FlowInterpreter::MAX_ATOMS || args.any?(Prism::SplatNode)
@@ -421,9 +423,10 @@ module Necropsy
       def hash_edit(args, message, context)
         case message
         when '[]=', 'store'
-          return unless args.size == 2 && (key = hash_key(args.first))
+          return unless args.size == 2 && (keys = hash_keys(args.first, context))
 
-          { 'hash_entries' => { key.first => { key.last => element_value(args.last, context) } } }
+          value = element_value(args.last, context)
+          { 'hash_entries' => { keys.first => keys.last.to_h { |name| [name, value] } } }
         when 'replace', 'merge!', 'update'
           return if message == 'replace' && !args.one?
           return unless args.all? { |arg| arg.is_a?(Prism::HashNode) || arg.is_a?(Prism::KeywordHashNode) }
@@ -432,7 +435,7 @@ module Necropsy
           entries = {}
           args.each do |arg|
             arg.elements.each do |pair|
-              return nil unless pair.is_a?(Prism::AssocNode) && (key = hash_key(pair.key))
+              return nil unless pair.is_a?(Prism::AssocNode) && (key = hash_key(pair.key, context))
 
               (entries[key.first] ||= {})[key.last] = element_value(pair.value, context)
             end
@@ -478,7 +481,7 @@ module Necropsy
         ValueFact.unknown(:element_write).to_h unless fact&.exact
       end
 
-      def element_index(node)
+      def element_index(node, context)
         case node.name
         when :first, :last
           (node.name == :first ? 0 : -1) unless node.arguments
@@ -489,14 +492,25 @@ module Necropsy
           key = arguments.first
           return key.value if key.is_a?(Prism::IntegerNode)
 
-          hash_key(key) unless node.name == :at
+          hash_key(key, context) unless node.name == :at
         end
       end
 
-      def hash_key(node)
+      def hash_key(node, context)
+        kind, names = hash_keys(node, context)
+        [kind, names.first] if names&.one?
+      end
+
+      def hash_keys(node, context)
         case node
-        when Prism::SymbolNode then ['symbol', node.unescaped] if node.unescaped.valid_encoding?
-        when Prism::StringNode then ['string', node.unescaped] if node.unescaped.valid_encoding?
+        when Prism::SymbolNode then ['symbol', [node.unescaped]] if node.unescaped.valid_encoding?
+        when Prism::StringNode then ['string', [node.unescaped]] if node.unescaped.valid_encoding?
+        else
+          fact = context.argument_fact(node)
+          return unless fact&.exact && !fact.nilable && %i[symbol_set string_set].include?(fact.kind)
+          return unless fact.values.size.between?(1, FlowInterpreter::MAX_ATOMS) && fact.values.all?(&:valid_encoding?)
+
+          [fact.kind == :symbol_set ? 'symbol' : 'string', fact.values]
         end
       end
 
