@@ -120,9 +120,9 @@ module Necropsy
             expanded << site
             next if site.metadata['derived_via'] == 'test_mixin'
 
-            expanded.concat(result_block_conversions(graph, site)) if site.metadata['convert_block_result']
+            expanded.concat(result_conversions(graph, site)) if site.metadata['result_conversions']
             site.metadata['possible_block_arguments']&.uniq&.each_with_index do |fact, index|
-              expanded.concat(block_conversion(graph, site, :block_argument, fact, index))
+              expanded.concat(operand_conversion(graph, site, :block_argument, fact, index))
             end
             if site.metadata.key?('collection_argument_sizes')
               expanded.concat(collection_sites[site.call_site_id]) if collection_sites.key?(site.call_site_id)

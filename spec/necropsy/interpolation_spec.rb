@@ -135,4 +135,54 @@ RSpec.describe 'implicit string and symbol interpolation' do
     SOURCE
     expect(runtime_methods(report)).not_to include('Label.skipped')
   end
+
+  ['Label.build', 'Label.method(:build).call', 'Label.forward'].each do |expression|
+    it "uses the result of #{expression} in interpolated strings and symbols" do
+      source = <<~'SOURCE'
+        class Label
+          private def to_s = 'label'
+          private def to_str = 'unused'
+          def self.build = new
+          def self.forward = build
+        end
+        class Unused
+          def to_s = 'unused'
+        end
+        label = EXPRESSION
+        "#{label}"
+        :"name_#{label}"
+      SOURCE
+      report = analyze(source.sub('EXPRESSION', expression))
+      methods = runtime_methods(report)
+      expect(methods).to include('Label#to_s')
+      expect(methods).not_to include('Label#to_str', 'Unused#to_s')
+    end
+  end
+
+  it 'preserves both conversions of a returned value used as a block and in a string' do
+    report = analyze(<<~'SOURCE')
+      class Label
+        private def to_s = 'label'
+        private def to_proc = ->(x) { x }
+        def self.build = Label.new
+      end
+      label = Label.build
+      [1].map(&label)
+      "#{label}"
+    SOURCE
+
+    expect(runtime_methods(report)).to include('Label#to_s', 'Label#to_proc')
+  end
+
+  it 'does not invoke to_s on a returned String subclass' do
+    report = analyze(<<~'SOURCE')
+      class Label < String
+        def to_s = 'label'
+        def self.build = Label.new
+      end
+      "#{Label.build}"
+    SOURCE
+
+    expect(runtime_methods(report)).not_to include('Label#to_s')
+  end
 end

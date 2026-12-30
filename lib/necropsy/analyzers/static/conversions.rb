@@ -108,8 +108,10 @@ module Necropsy
           return unless site
 
           results = returned_values(graph, site) do |signature, call, pending|
-            if signature&.fetch('relative_constructor_return', false) && call.receiver_kind == :constant
-              ValueFact.instance_types([call.receiver_name]).to_h
+            if signature&.fetch('relative_constructor_return', false)
+              owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
+              owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
+              ValueFact.instance_types(owners).to_h if owners&.any?
             elsif (slot = signature&.[]('returned_parameter')) && call.metadata['arguments']
               block_operand(graph, call, slot, signature, pending: pending)&.at(1)
             else
@@ -121,12 +123,16 @@ module Necropsy
           ValueFact.possible_receivers(results)
         end
 
-        def result_block_conversions(graph, site)
+        def result_conversions(graph, site)
           fact = conversion_result(graph, site)
           return [] unless fact
 
-          fact = fact.merge('origin' => 'possible_collection_input') if site.metadata['convert_block_result'] == 'possible'
-          ValueFact.receiver_choices(fact).flat_map.with_index { |choice, index| block_conversion(graph, site, :return_value, choice, index) }
+          site.metadata.fetch('result_conversions').flat_map do |message, mode|
+            ValueFact.receiver_choices(fact).flat_map.with_index do |choice, index|
+              choice = choice.merge('origin' => 'possible_collection_input') if mode == 'possible'
+              operand_conversion(graph, site, :return_value, choice, index, message)
+            end
+          end
         end
 
         def forwarded_block_conversions(graph, sites)
@@ -200,7 +206,7 @@ module Necropsy
           end
           inputs.values.flat_map do |site, operands|
             choices = operands.flat_map { |receiver, fact| ValueFact.receiver_choices(fact).map { |choice| [receiver, choice] } }
-            choices.uniq.flat_map.with_index { |(receiver, fact), index| block_conversion(graph, site, receiver, fact, index) }
+            choices.uniq.flat_map.with_index { |(receiver, fact), index| operand_conversion(graph, site, receiver, fact, index) }
           end
         end
 
@@ -625,14 +631,16 @@ module Necropsy
           projection ? projection.input(index, from_end: from_end) : index
         end
 
-        def block_conversion(graph, site, receiver, fact, index)
-          conversion = derived_protocol_site(site, 'to_proc', receiver, index: index + 1, receiver_fact: fact)
+        def operand_conversion(graph, site, receiver, fact, index, message = 'to_proc')
+          conversion = derived_protocol_site(site, message, receiver, index: index + 1, receiver_fact: fact)
           return [] if conversion.receiver_kind == :unknown
 
           if conversion.receiver_kind == :instance
             owners = conversion.metadata['receiver_candidates']
-            return [] if owners.all? { |owner| native_type?(graph, owner, 'Proc') }
+            type = message == 'to_s' ? 'String' : 'Proc'
+            return [] if owners.all? { |owner| native_type?(graph, owner, type) }
           end
+          return [conversion] if message == 'to_s'
 
           [conversion, *conversion_hooks(graph, conversion)]
         end

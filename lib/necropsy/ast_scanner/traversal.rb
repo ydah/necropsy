@@ -158,6 +158,11 @@ module Necropsy
                   when Prism::EmbeddedVariableNode then part.variable
                   end
         operand = operand.body&.body&.last while operand.is_a?(Prism::ParenthesesNode)
+        if fact&.origin == 'call_result'
+          @collection_flow.convert_result(operand, fact, 'to_s', false)
+        elsif (alternatives = @collection_flow.alternatives(fact))
+          alternatives.each { |input| @collection_flow.convert_result(operand, input, 'to_s', true) if input.origin == 'call_result' }
+        end
         record_syntax_call(operand, context, 'to_s', 'interpolation', fact)
       end
     end
@@ -220,7 +225,7 @@ module Necropsy
       return unless operand
 
       if (choices = @collection_flow.alternatives(fact))
-        @collection_flow.convert_block_result(operand, fact, true) if fact.origin == 'call_result'
+        @collection_flow.convert_result(operand, fact, 'to_proc', true) if fact.origin == 'call_result'
         return choices.each { |choice| record_block_argument(operand, context, choice, possible: true, site: site) }
       end
 
@@ -237,7 +242,7 @@ module Necropsy
         (site.metadata['possible_block_arguments'] ||= []) << fact.to_h
         return
       end
-      @collection_flow.convert_block_result(operand, fact, possible)
+      @collection_flow.convert_result(operand, fact, 'to_proc', possible)
       record_syntax_call(operand, context, 'to_proc', 'block_argument', fact)
     end
 

@@ -103,12 +103,13 @@ module Necropsy
         possible_read(block.body.body.last, context) if block.body.is_a?(Prism::StatementsNode)
       end
 
-      def convert_block_result(node, fact, possible)
+      def convert_result(node, fact, message, possible)
         key = source_key(node, fact)
         return unless key
 
-        @converted_blocks ||= {}.compare_by_identity
-        @converted_blocks[key] = possible ? 'possible' : 'direct' unless @converted_blocks[key] == 'direct'
+        @result_conversions ||= {}.compare_by_identity
+        conversions = (@result_conversions[key] ||= {})
+        conversions[message] = possible ? 'possible' : 'direct' unless conversions[message] == 'direct'
       end
 
       def record_returned_calls(caller_id, result)
@@ -261,11 +262,10 @@ module Necropsy
       end
 
       def link_reads
-        @converted_blocks&.each do |key, mode|
+        @result_conversions&.each do |key, conversions|
           producers = @results&.[](key)
-          Array(producers).each do |producer|
-            producer.metadata['convert_block_result'] = producers.is_a?(Array) ? 'possible' : mode
-          end
+          modes = producers.is_a?(Array) ? conversions.transform_values { 'possible' } : conversions
+          Array(producers).each { |producer| producer.metadata['result_conversions'] = modes }
         end
         @argument_results&.each do |arguments|
           arguments.transform_values! { |key| argument_sources(key) }.compact!
