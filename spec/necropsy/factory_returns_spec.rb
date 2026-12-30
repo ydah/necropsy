@@ -234,4 +234,30 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     expect_conversions(ids)
   end
+
+  [
+    ['items = [Other.new]; items[0] = Callback.new', 'Factory.items.first'],
+    ['items = [Other.new]; other = items; other[0] = Callback.new', 'Factory.items[0]'],
+    ['items = [Callback.new]; items << items', 'Factory.items.first'],
+    ['items = []; items << Callback.new', 'Factory.pass(*Factory.items)'],
+    ['items = {}; items[:item] = Callback.new', 'Factory.items[:item]'],
+    ['items = {}; items[:item] = Callback.new', 'Factory.take(**Factory.items)']
+  ].each do |setup, expression|
+    it "reads the final entries of a returned collection after #{setup} through #{expression}" do
+      ids = analyze(<<~RUBY, expression)
+        def self.items
+          #{setup}
+          items
+        end
+        def self.pass(item) = item
+        def self.take(item:) = item
+      RUBY
+      expect_conversions(ids)
+    end
+  end
+
+  it 'retains the original and changed entries of a conditionally updated factory array' do
+    ids = analyze('def self.items; items = [Other.new]; items.tap { |a| a[0] = Callback.new }; items; end', 'Factory.items.first')
+    expect(ids & %w[Callback#to_proc Callback#to_s Other#to_proc Other#to_s]).to be_empty
+  end
 end

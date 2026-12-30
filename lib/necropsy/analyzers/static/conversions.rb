@@ -113,7 +113,7 @@ module Necropsy
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
               ValueFact.instance_types(owners).to_h if owners&.any?
             elsif (slot = signature&.[]('returned_parameter')) && call.metadata['arguments']
-              block_operand(graph, call, slot, signature, pending: pending)&.at(1)
+              returned_parameter(graph, call, slot, signature, pending)
             else
               signature&.fetch('conversion_return', nil)
             end
@@ -121,6 +121,16 @@ module Necropsy
           return results.first if results.size == 1
 
           ValueFact.possible_receivers(results)
+        end
+
+        def returned_parameter(graph, site, slot, signature, pending)
+          facts = []
+          each_conversion_call(graph, site) do |call|
+            rest = call.metadata['forwarded_rest']
+            projection = ForwardedRest.new(rest, 0) if rest && rest['writes']
+            facts << block_operand(graph, call, slot, signature, projection, pending: pending)&.at(1)
+          end
+          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
         end
 
         def result_conversions(graph, site)

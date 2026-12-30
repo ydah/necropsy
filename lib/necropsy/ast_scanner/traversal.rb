@@ -220,18 +220,48 @@ module Necropsy
       @collection_flow.record_splat_conversion(operand, input, site) if %w[splat keyword_splat].include?(operation)
     end
 
-    def returned_arguments(result)
-      return unless result.kind == :container && result.exact && (entries = result.summary&.[]('entries'))
+    def returned_entries(flow, source)
+      if source.exact && (entries = source.summary&.[]('entries'))
+        return [entries.values, false] if source.summary['type'] == 'array'
 
-      values = result.summary['type'] == 'array' ? entries.values : entries.fetch('symbol')
-      return unless (values.is_a?(Array) ? values : values.values).all? { |fact| fact['exact'] }
+        return [entries.fetch('symbol'), entries.fetch('string').any?]
+      end
 
-      compact = ->(fact) { fact if %w[instance_types class_object].include?(fact['kind']) }
-      return values.transform_values(&compact) unless values.is_a?(Array)
+      literal = flow.literal_containers&.[](source)
+      case literal
+      when Prism::ArrayNode
+        [literal.elements.map { |node| flow.fact_for(node).to_h }, false]
+      when Hash
+        keywords = {}
+        literal.each { |(kind, key), node| keywords[key] = flow.fact_for(node).to_h if kind == 'symbol' }
+        [keywords, keywords.size < literal.size]
+      end
+    end
 
-      arguments = values.map(&compact)
-      arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
-      arguments
+    def record_returned_arguments(signature, flow)
+      result = flow.return_fact
+      sources = @collection_flow.alternatives(result) || [result]
+      choices = sources.map { |source| returned_entries(flow, source) }
+      return if choices.empty? || choices.include?(nil)
+      return unless choices.all? do |entries,|
+        (entries.is_a?(Array) ? entries : entries.values).all? { |fact| fact['exact'] || fact['kind'] == 'container' }
+      end
+
+      values, non_symbol = choices.first
+      if choices.size > 1
+        return unless values.is_a?(Array) && choices.all? { |entries,| entries.is_a?(Array) && entries.size == values.size }
+
+        values = choices.map(&:first).transpose.map { |inputs| ValueFact.possible_receivers(inputs) }
+      end
+      compact = ->(fact) { fact if fact && (%w[instance_types class_object].include?(fact['kind']) || fact.dig('summary', 'receiver_choices')) }
+      if values.is_a?(Array)
+        arguments = values.map(&compact)
+        arguments[0] = values.first if %w[symbol_set string_set].include?(values.first&.[]('kind'))
+      else
+        arguments = values.transform_values(&compact)
+        signature['returns_non_symbol_keywords'] = true if non_symbol
+      end
+      signature['returned_arguments'] = arguments
     end
 
     def record_block_argument(operand, context, fact = context.flow_result&.fact_for(operand), possible: false, site: nil)
@@ -393,9 +423,8 @@ module Necropsy
         signature['returned_parameter'] = slot
       elsif (possible = @collection_flow.possible_receivers(result))
         signature['conversion_return'] = possible
-      elsif (returned = returned_arguments(result))
-        signature['returned_arguments'] = returned
-        signature['returns_non_symbol_keywords'] = true if returned.is_a?(Hash) && result.summary.dig('entries', 'string').any?
+      elsif result.readable_container?
+        record_returned_arguments(signature, method_context.flow_result)
       elsif definition.kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
         last = body.body.last
         last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
@@ -408,7 +437,9 @@ module Necropsy
       end
       visit_default_parameters(parameters, method_context)
       visit(body, method_context)
-      @collection_flow.record_returned_calls(definition.graph_id, result) unless signature['relative_constructor_return']
+      return if signature['relative_constructor_return'] || signature['returned_arguments']
+
+      @collection_flow.record_returned_calls(definition.graph_id, result)
     ensure
       @parameter_contexts&.delete(definition.graph_id) if parameters
     end
