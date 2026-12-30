@@ -382,6 +382,8 @@ module Necropsy
     end
 
     def canonical_key_value(value)
+      return if nil.equal?(value)
+
       BoundedCanonicalizer.dump(value)
     end
 

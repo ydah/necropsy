@@ -10,7 +10,9 @@ module Necropsy
     MAX_TOTAL_BYTES = 256 * 1024 * 1024
     RECURSIVE_DEPTH = 64
     HASH_OPEN = '["hash",['
-    private_constant :RECURSIVE_DEPTH, :HASH_OPEN
+    HASH_CLOSE = ']]'
+    HASH_WRAPPER_BYTES = HASH_OPEN.bytesize + HASH_CLOSE.bytesize
+    private_constant :RECURSIVE_DEPTH, :HASH_OPEN, :HASH_CLOSE, :HASH_WRAPPER_BYTES
 
     class Error < StandardError; end
     class CycleError < Error; end
@@ -181,7 +183,7 @@ module Necropsy
     def finish_hash(value, pairs, output)
       append(output, HASH_OPEN)
       append_pairs(output, pairs)
-      append(output, ']]')
+      append(output, HASH_CLOSE)
       leave_container(value)
     end
 
@@ -301,23 +303,22 @@ module Necropsy
       end
 
       def start_hash(stack, value, depth, output)
-        @hash_byte_starts << payload_bytes
+        @hash_byte_starts << (@written_bytes - @copied_bytes)
         super
-      end
-
-      def payload_bytes
-        @written_bytes - @copied_bytes
       end
 
       def new_output
         nil
       end
 
-      def append_pairs(_output, pairs)
-        pair_bytes = payload_bytes - @hash_byte_starts.pop - HASH_OPEN.bytesize
+      def finish_hash(value, pairs, _output)
+        # Subtract nested pair copies to count only the bytes encoded in this hash's pairs.
+        pair_bytes = @written_bytes - @copied_bytes - @hash_byte_starts.pop
         @copied_bytes += pair_bytes
-        @written_bytes += pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
+        @written_bytes += HASH_WRAPPER_BYTES + pair_bytes + (pairs.empty? ? 0 : pairs.length - 1)
         raise_byte_limit! if @written_bytes > @max_total_bytes
+
+        leave_container(value)
       end
 
       def append_string(_output, type, value)

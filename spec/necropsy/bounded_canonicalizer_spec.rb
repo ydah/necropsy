@@ -180,6 +180,25 @@ RSpec.describe Necropsy::BoundedCanonicalizer do
       end.to raise_error(described_class::LimitError, /maximum size/)
     end
 
+    it 'counts empty nested hashes and both pairs yielded by a deep custom iterator' do
+      value = {}
+      def value.each_pair
+        [[nil, {}], [true, nil]].each
+      end
+
+      depth = 300
+      payload = depth.times.reduce(value) { |entry, _| [entry] }
+      first_pair = '[["nil"],["hash",[]]]'
+      second_pair = '[["boolean",true],["nil"]]'
+      hash = %(["hash",[#{first_pair},#{second_pair}]])
+      bytes = (depth * '["array",[]]'.bytesize) + hash.bytesize + first_pair.bytesize + second_pair.bytesize
+
+      expect(described_class.validate!(payload, max_depth: depth + 2, max_total_bytes: bytes)).to be_nil
+      expect do
+        described_class.validate!(payload, max_depth: depth + 2, max_total_bytes: bytes - 1)
+      end.to raise_error(described_class::LimitError)
+    end
+
     it 'enforces the byte budget before visiting a later pair from a custom iterator' do
       payload = {}
       def payload.each_pair
