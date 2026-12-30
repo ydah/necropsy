@@ -198,8 +198,8 @@ module Necropsy
       rest = metadata['forwarded_rest'] ||= {
         'indices' => [], 'leading' => parameters.requireds.size + parameters.optionals.size, 'trailing' => parameters.posts.size
       }
-      record_rest_writes(metadata, rest, context, context.argument_fact(argument.expression)) if argument.is_a?(Prism::SplatNode)
       rest.fetch('indices') << index
+      record_rest_writes(metadata, rest, context, context.argument_fact(argument.expression)) if argument.is_a?(Prism::SplatNode)
     end
 
     def forwarded_rest?(rest, operand, context)
@@ -240,7 +240,7 @@ module Necropsy
           { operation => args.map { |arg| rest_value(metadata, arg, context) } }
         end
       end
-      rest['writes'] = changes unless changes.empty?
+      (rest['writes'] ||= {})[rest.fetch('indices').last.to_s] = changes unless changes.empty?
     end
 
     def rest_value(metadata, node, context)

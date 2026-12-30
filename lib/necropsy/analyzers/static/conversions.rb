@@ -302,9 +302,8 @@ module Necropsy
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
           arguments = site.metadata.fetch('arguments')
           count = ForwardedArities.positional_count(site, signature)
-          rest = site.metadata['forwarded_rest']
           if projection
-            count += rest.fetch('indices').length * (projection.size - 1)
+            count += projection.size_delta
             separated_keywords = site.metadata['zsuper'] && signature&.fetch('accepts_keywords', false)
             known = signature&.fetch('complete', false) && bound_receiver.zero? && (separated_keywords || arguments.fetch('keywords').empty?)
             return if known && !(signature.fetch('minimum_positionals')..signature['maximum_positionals']).cover?(count)
@@ -315,16 +314,7 @@ module Necropsy
           return :default if slot['presence_index'] && position == slot['position'] && slot['presence_index'] >= last
 
           index = position + offset
-          return index unless projection
-
-          rest.fetch('indices').each do |start|
-            break if index < start
-
-            return projection.input(index - start, from_end: from_end) if index < start + projection.size
-
-            index -= projection.size - 1
-          end
-          index
+          projection ? projection.input(index, from_end: from_end) : index
         end
 
         def block_conversion(graph, site, receiver, fact, index)

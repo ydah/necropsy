@@ -96,7 +96,7 @@ module Necropsy
             next unless count
 
             projection = ForwardedRest.new(rest, rest_size(rest, count))
-            expanded = fixed + (projection.size * copies)
+            expanded = fixed + copies + projection.size_delta
             next if required && expanded != required && !(required == @limits[target] && expanded > required)
 
             yield projection, count, origins
@@ -179,8 +179,7 @@ module Necropsy
           expanded = self.class.positional_count(site, signature)
           if rest && count
             size = rest_size(rest, count)
-            size = ForwardedRest.new(rest, size).size if rest['writes']
-            expanded += (size - 1) * rest.fetch('indices').size
+            expanded += rest['writes'] ? ForwardedRest.new(rest, size).size_delta : (size - 1) * rest.fetch('indices').size
           end
           expanded = nil if rest && !count
           explicit = site.metadata.dig('arguments', 'keywords')

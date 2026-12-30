@@ -131,4 +131,20 @@ RSpec.describe 'conversions after mutating rest arguments' do
     expect(findings['Callback#to_proc']).not_to eq(:unreachable)
     expect(findings['Other#to_proc']).not_to eq(:unreachable)
   end
+
+  [
+    ['copy[0] = Other.new', 'head, cb'],
+    ['args[0] = Other.new', 'cb, tail'],
+    ['copy.clear', 'cb'],
+    ['copy << Other.new', 'head, middle, cb'],
+    ['copy[0] = Other.new; args << 1', 'head, cb, last'],
+    ['args.clear', 'cb'],
+    ['copy.clear; args.push(Other.new)', 'cb, tail']
+  ].each do |edit, sink|
+    it "keeps each splat separate after #{edit}" do
+      findings = analyze('*args', "copy = args.dup; #{edit}", 'super(*copy, *args)', 'Callback.new', sink)
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
 end
