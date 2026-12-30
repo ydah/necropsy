@@ -107,7 +107,7 @@ module Necropsy
         def conversion_result(graph, site)
           return unless site
 
-          results = returned_values(graph, site) do |signature, call, pending|
+          results = returned_values(graph, site, elements: true) do |signature, call, pending|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
               owners = [call.receiver_name] if owners.to_a.empty? && call.receiver_name
@@ -375,7 +375,16 @@ module Necropsy
           end
         end
 
-        def returned_values(graph, site)
+        def returned_element(graph, call, index)
+          values = returned_arguments(graph, call, 'receiver:element')
+          if values.is_a?(Array) && index.is_a?(Integer) && index.between?(-values.size, values.size - 1)
+            ['Array', values[index]]
+          elsif values.is_a?(Hash) && index.is_a?(String) && values.key?(index)
+            ['Hash', values[index]]
+          end
+        end
+
+        def returned_values(graph, site, elements: false)
           pending = [site]
           visited = {}.compare_by_identity
           results = []
@@ -383,8 +392,18 @@ module Necropsy
             next if visited[call]
 
             visited[call] = true
+            element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index)
+            if element
+              owner, value = element
+              metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)
+              call = call.with(receiver_kind: :instance, receiver_name: owner, metadata: metadata)
+            end
             targets = return_targets(graph, call)
-            results << nil if targets.empty? && !call.equal?(site)
+            if targets.empty?
+              results << (element ? value : nil) if element || !call.equal?(site)
+            elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
+              results << value
+            end
             targets.each do |target|
               direct = false
               graph.call_sites_for_caller(target.graph_id).each do |inner|

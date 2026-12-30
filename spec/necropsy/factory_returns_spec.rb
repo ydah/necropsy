@@ -110,4 +110,54 @@ RSpec.describe 'conversions of factory return values' do
     ids = analyze('def self.pass(arg) = arg; def self.build = pass(build)', 'Factory.build')
     expect(ids).to include('Callback#to_proc', 'Other#to_proc')
   end
+
+  [
+    ['[Callback.new, Other.new]', 'Factory.items.first'],
+    ['[Other.new, Callback.new]', 'Factory.items.last'],
+    ['[Other.new, Callback.new]', 'Factory.items[1]'],
+    ['[Callback.new, Other.new]', 'Factory.items.fetch(-2)'],
+    ['[Other.new, Callback.new]', 'Factory.items.at(1)'],
+    ['{ skip: Other.new, use: Callback.new }', 'Factory.items[:use]'],
+    ['{ use: Callback.new, skip: Other.new }', 'Factory.items.dig(:use)'],
+    ['[Callback.new, Other.new]', 'Factory.select_item'],
+    ['[Callback.new, Other.new]', 'Factory.pass(Factory.items.first)']
+  ].each do |items, expression|
+    it "uses just the element read by #{expression}" do
+      expect_conversions(analyze(<<~RUBY, expression))
+        def self.items = #{items}
+        def self.select_item = items[0]
+        def self.pass(value) = value
+      RUBY
+    end
+  end
+
+  ['Factory.items.first(1)', 'Factory.items[2]', 'Factory.items[:missing]', 'Factory.items[0, 1]'].each do |expression|
+    it "does not infer an element as the result of #{expression}" do
+      ids = analyze('def self.items = [Callback.new]', expression)
+      expect(ids).to include('Callback#to_proc', 'Callback#to_ary', 'Callback#to_hash')
+    end
+  end
+
+  it 'terminates on recursive element reads' do
+    ids = analyze('def self.items = items.first', 'Factory.items.first')
+    expect(ids).to include('Callback#to_proc', 'Other#to_proc')
+  end
+
+  it 'follows an overridden reader on a returned array' do
+    ids = analyze(<<~RUBY, 'Factory.items.first')
+      class ::Array
+        def first = Callback.new
+      end
+      def self.items = [Other.new]
+    RUBY
+    expect(ids & %w[Callback#to_proc Callback#to_ary Callback#to_hash]).to be_empty
+  end
+
+  it 'ignores readers from unrelated classes when selecting a returned array element' do
+    ids = analyze(<<~RUBY, 'Factory.items.first')
+      def first = Other.new
+      def self.items = [Callback.new]
+    RUBY
+    expect_conversions(ids)
+  end
 end

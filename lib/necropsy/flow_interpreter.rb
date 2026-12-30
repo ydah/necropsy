@@ -682,6 +682,7 @@ module Necropsy
     end
 
     def container_lookup(receiver_fact, arguments, key_fact: current_fact(@value_facts[arguments.first]), captured: false)
+      return ValueFact.unknown(:call_result) if receiver_fact.origin == 'call_result'
       return ValueFact.unknown(:not_a_container) unless receiver_fact.readable_container?
 
       type = receiver_fact.summary&.fetch('type', nil)

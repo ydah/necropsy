@@ -229,8 +229,12 @@ module Necropsy
       end
 
       def record_call(node, context, site, receiver_fact)
-        if receiver_fact&.origin == 'call_result' && node.receiver.is_a?(Prism::LocalVariableReadNode)
-          (@used_results ||= {}.compare_by_identity)[receiver_fact] = true
+        if receiver_fact&.origin == 'call_result'
+          (@used_results ||= {}.compare_by_identity)[receiver_fact] = true if node.receiver.is_a?(Prism::LocalVariableReadNode)
+          if site && (index = element_index(node))
+            site.metadata['element_index'] = index
+            record_argument_source(site.metadata, 'receiver:element', receiver_fact)
+          end
         end
         invocation = receiver_fact&.origin == 'literal_callable' && FlowInterpreter::LAMBDA_CALLS.include?(node.name)
         if site && !invocation && (key = source_key(node, context.flow_result&.fact_for(node)))
@@ -309,6 +313,21 @@ module Necropsy
       end
 
       private
+
+      def element_index(node)
+        case node.name
+        when :first, :last
+          (node.name == :first ? 0 : -1) unless node.arguments
+        when :[], :at, :dig, :fetch
+          arguments = node.arguments&.arguments
+          return unless arguments&.one?
+
+          key = arguments.first
+          return key.value if key.is_a?(Prism::IntegerNode)
+
+          key.unescaped if key.is_a?(Prism::SymbolNode) && node.name != :at
+        end
+      end
 
       def contained_key(node, fact)
         return fact || node if fact&.kind == :container || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
