@@ -60,7 +60,7 @@ module Necropsy
 
       value = uncertain_join(:definition_capture, values.map do |fact|
         if fact.exact_instance_types? || fact.exact_class_object?
-          fact.with(origin: :possible_collection_input)
+          fact.with(origin: 'possible_collection_input')
         else
           fact
         end
