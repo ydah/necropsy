@@ -6,6 +6,10 @@ RSpec.describe 'element conversions through returned collection parameters' do
     ['items = [first, unused]', 'Factory.wrap.first', %w[First]],
     ['items: [first, unused]', 'Factory.wrap.first', %w[First]],
     ['items = [first, unused]', 'ChildFactory.wrap.first', %w[Second]],
+    ['items = [first, unused]', 'ChildFactory.forward.first', %w[Second]],
+    ['items: [first, unused]', 'ChildFactory.forward.first', %w[Second]],
+    ['items: [first, unused]', 'Factory.forward_child.first', %w[Second]],
+    ['items: [first, unused]', 'Factory.forward_child(items: [First.new]).first', %w[First]],
     ['items = [first, unused]', 'Factory.wrap([Second.new, Unused.new]).first', %w[Second]],
     ['items', 'Factory.wrap(ARGV.empty? ? { selected: First.new, other: Unused.new } : { selected: Second.new })[:selected]',
      %w[First Second]],
@@ -28,6 +32,8 @@ RSpec.describe 'element conversions through returned collection parameters' do
           def self.second = Second.new
           def self.unused = Unused.new
           def self.wrap(#{parameters}) = items
+          def self.forward(...) = wrap(...)
+          def self.forward_child(...) = ChildFactory.wrap(...)
         end
         class ChildFactory < Factory
           def self.first = Second.new

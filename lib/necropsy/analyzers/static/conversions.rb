@@ -592,7 +592,7 @@ module Necropsy
           results = []
           each_return_operand(graph, producer, slot, signature, parents, sources, binding, collections: true) do |call, argument, receiver|
             ids = argument&.[]('argument_result_ids') || call.metadata['argument_result_ids']
-            default_call = call if argument&.[]('default_collection')
+            default_call = argument&.[]('default_collection')
             choices = argument&.dig('summary', 'collection_choices') || [argument]
             elements = choices.filter_map do |choice|
               collection = collection_argument_signature(graph, choice, ids, receiver, default_call: default_call)
@@ -941,7 +941,7 @@ module Necropsy
             receiver = if constructor_owner
                          fact = ValueFact.new(kind: :class_object, values: [constructor_owner]).to_h
                          [target.graph_id, :constant, constructor_owner, fact, call.test]
-                       elsif binding
+                       elsif binding || %i[instance constant].include?(call.receiver_kind)
                          return_receiver_binding(graph, target.graph_id, call)
                        end
             inner_calls = graph.call_sites_for_caller(target.graph_id).select { |inner| inner.metadata['returned_value'] }
@@ -1115,13 +1115,16 @@ module Necropsy
           end
 
           fact = ValueFact.possible_receivers([fact, possible_default]) if possible_default
+          if collections && default_call && fact&.[]('kind') == 'container' && !fact['default_collection']
+            fact = fact.merge('default_collection' => default_call, 'argument_result_ids' => default_results || {})
+          end
           if forwarded
             source = forwarded_keyword_slot(forwarded, source, fact)
             source['possible'] = true if site.metadata['uncertain_super_keywords']
             fact = nil
           end
-          member_ids = default_results || {} if default_call && (collections || array_path)
           if array_path
+            member_ids = default_results || {} if default_call
             source = destructured_source(source, array_path) if source
             fact = destructured_argument(fact, array_path) do |parameter, remaining|
               source ||= remaining.empty? ? parameter : destructured_source(parameter, remaining)
@@ -1132,10 +1135,7 @@ module Necropsy
               fact = result_from_producers(graph, ids&.[](key), direct, pending: pending, binding: binding, default_call: default_call)
             end
           end
-          if fact&.[]('kind') == 'container'
-            fact = fact.merge('argument_result_ids' => member_ids) if member_ids
-            fact = fact.merge('default_collection' => true) if collections && default_call
-          end
+          fact = fact.merge('argument_result_ids' => member_ids) if member_ids && fact&.[]('kind') == 'container'
           if slot['possible']
             fact = fact.merge('origin' => 'possible_collection_input') if fact
             source = source.merge('possible' => true) if source
