@@ -93,4 +93,31 @@ RSpec.describe 'element conversions through a returned parameter' do
       expect(JSON.generate(report.to_h(include_graph: true))).not_to include('not-a-receiver')
     end
   end
+
+  [
+    ['*args', '[Item.new]', 'items(n - 1, *items(n - 1))', 'items(1).first'],
+    ['**args', '{x: Item.new}', 'items(n - 1, **items(n - 1))', 'items(1)[:x]']
+  ].each do |arguments, base, recursion, expression|
+    it "stops at recursive #{arguments} while preserving a concrete return" do
+      files = {
+        'lib/item.rb' => <<~RUBY,
+          class Item
+            private def to_s = 'item'
+            def self.items(n, #{arguments})
+              return #{base} if n.zero?
+              #{recursion}
+            end
+          end
+        RUBY
+        'bin/run.rb' => "require_relative '../lib/item'\nString(Item.#{expression})"
+      }
+      with_project(files: files) do |root|
+        2.times do
+          report = Necropsy.analyze(root: root)
+          expect_valid_analysis(report)
+          expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Item#to_s')
+        end
+      end
+    end
+  end
 end

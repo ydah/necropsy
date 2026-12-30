@@ -193,7 +193,7 @@ module Necropsy
         def conversion_result(graph, site, constructors: true, elements: true, binding: nil, receivers: constructors && elements)
           return unless site
 
-          results = returned_values(graph, site, elements: elements, constructors: constructors,
+          results = returned_values(graph, site, elements: elements, constructors: constructors, invocations: {},
                                                  binding: binding, receivers: receivers) do |signature, call, pending, parents, receiver|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
@@ -568,7 +568,8 @@ module Necropsy
               next unless seen.add?(writes)
             end
 
-            returned_values(graph, source, binding: receiver, incoming: invocations) do |signature, producer, _, parents, context|
+            callers = invocations ? invocations.transform_values(&:dup) : {}
+            returned_values(graph, source, binding: receiver, invocations: callers) do |signature, producer, _, parents, context|
               next unless signature
 
               if signature['returned_parameter'] && producer.metadata['arguments']
@@ -867,17 +868,15 @@ module Necropsy
           native
         end
 
-        def returned_values(graph, site, elements: false, constructors: false, binding: nil, incoming: nil, receivers: false)
+        def returned_values(graph, site, elements: false, constructors: false, binding: nil, invocations: nil, receivers: false)
           pending = [binding ? [site, binding] : site]
           visited = Hash.new { |contexts, key| contexts[key] = {}.compare_by_identity }
           results = []
-          invocations = incoming ? incoming.transform_values(&:dup) : {}
-          requests = []
-          while pending.any? || requests.any?
+          deferred = []
+          while pending.any? || deferred.any?
             unless (entry = pending.pop)
-              # Finish tracing this result's callers before substituting a returned parameter.
-              requests.each { |signature, call, target, receiver| results << yield(signature, call, pending, [target, invocations], receiver) }
-              requests.clear
+              deferred.each { |signature, call, target, receiver| results << yield(signature, call, pending, [target, invocations], receiver) }
+              deferred.clear
               next
             end
 
@@ -897,7 +896,7 @@ module Necropsy
                       record_return_invocation(invocations, target, input, context)
                     end
                   end
-                  collect_returns(graph, effective, matches, pending, results, invocations, requests, binding: receiver, constructor_owner: owner)
+                  collect_returns(graph, effective, matches, pending, results, invocations, deferred, binding: receiver, constructor_owner: owner)
                 end
                 next
               end
@@ -914,7 +913,7 @@ module Necropsy
               elsif element && targets.any? { |target| graph.method_signatures.dig(target.graph_id, 'conditional_definition') }
                 results << value
               end
-              collect_returns(graph, call, targets, pending, results, invocations, requests, binding: receiver)
+              collect_returns(graph, call, targets, pending, results, invocations, deferred, binding: receiver)
             end
           end
           results
@@ -946,7 +945,7 @@ module Necropsy
               pending << (receiver ? [inner, receiver] : inner)
               direct = true if mode == 'direct'
             end
-            if call.metadata['arguments'] && !inner_calls.empty?
+            if invocations && call.metadata['arguments'] && !inner_calls.empty?
               each_conversion_call(graph, call) { |input| record_return_invocation(invocations, target.graph_id, input, binding) }
             end
             next if direct
