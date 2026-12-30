@@ -472,9 +472,7 @@ module Necropsy
     end
 
     def evaluate_call(node)
-      if @native_lambda && node.name == :lambda && !node.receiver && !node.arguments && node.block.is_a?(Prism::BlockNode)
-        return evaluate_callable(node.block, lambda_scope: true)
-      end
+      return evaluate_callable(node.block) if @lambda_arguments&.key?(node.block)
 
       lambda = invoked_lambda(node)
       receiver_fact = evaluate(node.receiver) if node.receiver && !lambda
@@ -1008,6 +1006,7 @@ module Necropsy
     end
 
     def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil, local_returns: false)
+      invoked = !updates.nil?
       captures = {}
       captured_results = []
       writes = {}
@@ -1050,7 +1049,7 @@ module Necropsy
             ambiguous_mutation = true
           end
         when :invocation
-          (invocations ||= []) << node if block.is_a?(Prism::BlockNode) && invokes_stored_lambda?(node, depth)
+          (invocations ||= []) << node if !invoked && invokes_stored_lambda?(node, depth)
         end
       end
 
@@ -1087,7 +1086,7 @@ module Necropsy
         (@yielded_arguments ||= {}.compare_by_identity)[call] = @locals.merge(locals.slice(*block.locals)) if call.arguments
         join_branch_results([implicit_branch, evaluate_branch(call)])
       end
-      if block.is_a?(Prism::BlockNode)
+      unless invoked
         if (ambiguous_mutation || mutation_receivers.any?) && (iterator == :tap || captures.any? { |_, fact| fact&.readable_container? })
           # A write through a nested reference can affect an alias outside the block.
           @locals.each do |name, fact|
@@ -1114,7 +1113,7 @@ module Necropsy
         end
       end
       captured_results.each { |read| @value_facts[read] ||= locals.fetch(read.name) }
-      return writes if block.is_a?(Prism::LambdaNode)
+      return writes if invoked
 
       apply_block_writes(writes, captures: locals)
       result = updates&.[](call_receiver)

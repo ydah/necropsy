@@ -26,6 +26,10 @@ RSpec.describe 'conversions after lexical block writes' do
   [
     '1.times { value = Replacement.new }',
     '(-> { value = Replacement.new }).call',
+    'lambda { value = Replacement.new }.call',
+    '[1].each(&lambda { |_item| value = Replacement.new })',
+    'def invoke(fn) = fn.call; invoke(lambda { value = Replacement.new })',
+    'write = lambda { value = Replacement.new }; write.call',
     '[Replacement.new].each { |item| value = item }',
     '1.times { [Replacement.new].each { value = _1 } }',
     '1.times { if ARGV.empty?; value = Replacement.new; break; end }',
@@ -280,6 +284,30 @@ RSpec.describe 'conversions after lexical block writes' do
       ids = analyze(operation, 'String(result)').actionable_candidates.map { |finding| finding.node.symbol_id }
       expect(ids).not_to include('Replacement#to_s')
       expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  [
+    'fn = lambda { |_item| value.render }; value = Replacement.new; [1].each(&fn)',
+    'items = [value]; [1].each(&lambda { |_item| items[0] = Replacement.new }); items[0].render'
+  ].each do |operation|
+    it "retains the receiver of an escaped lambda through #{operation}" do
+      source = <<~RUBY
+        class Original
+          def render = nil
+        end
+        class Replacement
+          def render = nil
+        end
+        value = Original.new
+        #{operation}
+      RUBY
+
+      with_project(files: { 'bin/run.rb' => source }) do |root|
+        report = Necropsy.analyze(root: root)
+        expect_valid_analysis(report)
+        expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#render')
+      end
     end
   end
 end

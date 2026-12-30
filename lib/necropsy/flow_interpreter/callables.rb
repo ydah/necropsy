@@ -4,7 +4,7 @@ module Necropsy
   class FlowInterpreter
     private
 
-    def evaluate_callable(node, locals: nil, updates: nil, local_returns: true, lambda_scope: node.is_a?(Prism::LambdaNode))
+    def evaluate_callable(node, locals: nil, updates: nil, local_returns: true)
       (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
       previous_reads = @reads_capture
@@ -18,7 +18,7 @@ module Necropsy
       if (invocation = @lambda_arguments&.delete(node))
         arguments, updates = invocation
         locals = lambda_locals(node, arguments)
-      elsif lambda_scope
+      elsif node.is_a?(Prism::LambdaNode)
         @rescue_scope = nil
         if @on_uncertain_join
           slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
@@ -81,7 +81,10 @@ module Necropsy
 
         receiver = body.body.first
       end
-      receiver if receiver.is_a?(Prism::LambdaNode)
+      return receiver if receiver.is_a?(Prism::LambdaNode)
+      return unless @native_lambda && receiver.is_a?(Prism::CallNode) && receiver.name == :lambda && !receiver.receiver && !receiver.arguments
+
+      receiver.block if receiver.block.is_a?(Prism::BlockNode)
     end
 
     def block_local_names(node)
