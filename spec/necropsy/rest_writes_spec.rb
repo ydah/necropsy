@@ -211,4 +211,22 @@ RSpec.describe 'conversions after mutating rest arguments' do
       end
     end
   end
+
+  [
+    ['mirror.clear', '**opts, **mirror', 'cb: Callback.new'],
+    ['opts.clear', '**mirror, **opts', 'cb: Callback.new'],
+    ['mirror.delete(:cb)', '**opts, **mirror', 'cb: Callback.new'],
+    ['opts[:cb] = Callback.new; mirror.delete(:cb)', '**opts, **mirror', 'cb: Other.new'],
+    ['mirror[:cb] = Other.new', '**mirror, **opts', 'cb: Callback.new'],
+    ['opts[:cb] = Other.new', '**opts, **mirror', 'cb: Callback.new'],
+    ['mirror[:cb] = Callback.new', '**mirror, **opts', ''],
+    ['opts[:cb] = Callback.new; mirror[:cb] = Other.new', '**mirror, **opts', 'cb: Other.new'],
+    ['opts[:cb] = Callback.new; mirror.replace({flag: true})', '**opts, **mirror', 'cb: Other.new']
+  ].each do |edit, forwarding, call|
+    it "respects keyword precedence after #{edit} in #{forwarding}" do
+      findings = analyze('**opts', "mirror = opts.dup; #{edit}", "super(#{forwarding})", call, 'cb:, **unused')
+      expect(findings).not_to have_key('Callback#to_proc')
+      expect(findings).to include('Other#to_proc' => :unreachable)
+    end
+  end
 end

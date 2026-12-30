@@ -103,8 +103,8 @@ module Necropsy
           metadata['non_symbol_keywords'] = true if rest.summary.fetch('entries').fetch('string').any?
         elsif rest&.kind != :nil
           metadata['uncertain_super_keywords'] = true if rest
-          metadata['forwarded_keywords_except'] = signature_keywords
-          record_keyword_writes(metadata, context, locals[parameters.keyword_rest.name], keywords) unless forwarding || rest
+          fact = locals[parameters.keyword_rest.name] unless forwarding || rest
+          record_forwarded_keywords(metadata, context, fact, keywords, signature_keywords)
         end
       end
 
@@ -266,12 +266,9 @@ module Necropsy
       parameter_slot(node, context, fact) || argument_value_fact(node, context, fact)
     end
 
-    def record_keyword_writes(metadata, context, fact, keywords)
-      writes = context.flow_result&.writes_for(fact)
-      return unless writes
-
+    def record_forwarded_keywords(metadata, context, fact, keywords, excluded)
       entries = {}
-      writes.each do |write|
+      context.flow_result&.writes_for(fact)&.each do |write|
         args = write.arguments
         case write.name
         when :[]=, :store
@@ -281,15 +278,15 @@ module Necropsy
 
           name = args.first.unescaped
           entries.delete(name)
-          metadata['forwarded_keywords_except']&.push(name)
+          excluded&.push(name)
         when :clear
-          metadata.delete('forwarded_keywords_except')
+          excluded = nil
           entries.clear
         when :update, :merge!, :replace
           next unless args.one? && !write.block && (args.first.is_a?(Prism::HashNode) || args.first.is_a?(Prism::KeywordHashNode))
 
           if write.name == :replace
-            metadata.delete('forwarded_keywords_except')
+            excluded = nil
             entries.clear
           end
           args.first.elements.each do |pair|
@@ -297,6 +294,12 @@ module Necropsy
           end
         end
       end
+      if excluded
+        earlier = metadata['forwarded_keywords_except']
+        metadata['forwarded_keywords_except'] = earlier ? earlier & excluded : excluded
+      end
+      return if entries.empty?
+
       entries.each { |name, argument| record_keyword_value(metadata, context, keywords, name, argument) }
       if (arguments = metadata['arguments'])
         metadata['arguments'] = arguments.merge('keywords' => (arguments.fetch('keywords') | entries.keys).sort)
@@ -314,8 +317,8 @@ module Necropsy
       keywords = {}
       argument.elements.each do |pair|
         if pair.is_a?(Prism::AssocSplatNode) && forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
-          metadata['forwarded_keywords_except'] = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
-          record_keyword_writes(metadata, context, context.argument_fact(pair.value), keywords)
+          excluded = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+          record_forwarded_keywords(metadata, context, context.argument_fact(pair.value), keywords, excluded)
         end
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 
