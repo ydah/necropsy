@@ -7,7 +7,7 @@ module Necropsy
     private
 
     def record_literal_override(receiver, name, declaration = nil, possible: false)
-      if receiver&.origin == 'literal_callable' && (LAMBDA_CALLS.include?(name) || COPY_OR_IDENTITY.include?(name))
+      if literal_callable?(receiver) && (LAMBDA_CALLS.include?(name) || COPY_OR_IDENTITY.include?(name))
         return record_callable_override(receiver, name, declaration, possible: possible)
       end
 
@@ -21,6 +21,16 @@ module Necropsy
         overrides[name] = values | [value] if value
       end
       true
+    end
+
+    def record_literal_method_call(receiver, node, arguments, possible: false)
+      name = literal_key(arguments.first)&.last&.to_sym
+      return unless name
+
+      body = node.block
+      body = body.expression if body.is_a?(Prism::BlockArgumentNode)
+      declaration = body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
+      record_literal_override(receiver, name, declaration, possible: possible)
     end
 
     def literal_container_targets(receiver)

@@ -2,6 +2,8 @@
 
 module Necropsy
   class FlowInterpreter
+    CallableOverride = Data.define(:target, :possible, :body)
+
     private
 
     def evaluate_callable(node, locals: nil, updates: nil, local_returns: true, stored: node.is_a?(Prism::LambdaNode))
@@ -70,38 +72,66 @@ module Necropsy
 
     def record_callable_override(receiver, name, declaration, possible:)
       tables = (@callable_overrides ||= {}.compare_by_identity)
-      overrides = (tables[receiver] ||= {})
-      # A missing expression retains the native result as a possibility.
-      values = possible || @possible_override ? overrides.fetch(name, [nil]) : []
+      possible ||= @possible_override
       expression = callable_override_expression(declaration&.body)
-      override = [expression, declaration, @block_scopes&.last&.first] if expression
-      overrides[name] = values | [override]
+      body = [expression, declaration, @block_scopes&.last&.first] if expression
+      entry = CallableOverride.new(receiver, possible, body)
+      @joined_facts.fetch(receiver) { [receiver] }.each do |source|
+        overrides = (tables[source] ||= {})
+        previous = overrides.fetch(name, [])
+        # A joined receiver selects one source, so other aliases may still see older methods.
+        unless possible
+          previous = if source.equal?(receiver)
+                       []
+                     else
+                       previous.reject { |override| override.target.equal?(receiver) }
+                     end
+        end
+        overrides[name] = [entry, *previous]
+      end
       true
+    end
+
+    def effective_callable_overrides(receiver, name, joined)
+      entries = @callable_overrides&.dig(receiver, name)
+      return unless entries
+
+      active = []
+      entries.each do |entry|
+        consume_step!
+        definite = !entry.possible && (entry.target.equal?(receiver) || entry.target.equal?(joined))
+        active << [entry.body, definite]
+        break if definite
+      end
+      active
     end
 
     def literal_callable?(fact)
       fact&.kind == :callable_set && (fact.origin == 'literal_callable' || @joined_facts.key?(fact))
     end
 
-    def invoke_joined_callable(node, choices, arguments)
+    def invoke_joined_callable(node, joined, choices, arguments)
       locals = @locals
       invalidations = @invalidated_facts
-      combined_invalidations = invalidations.dup
       possible_override = @possible_override
+      return joined if node.name == :itself && choices.none? { |receiver| @callable_overrides&.dig(receiver, :itself) }
+
+      combined_invalidations = invalidations.dup
       @possible_override = true
       branches = choices.map do |receiver|
         consume_step!
         count_local_visits(locals)
         @locals = locals.dup
         @invalidated_facts = invalidations.dup
-        value = invoke_callable(node, receiver, arguments)
+        value = invoke_callable(node, receiver, arguments, joined: joined)
         combined_invalidations.merge!(@invalidated_facts)
         [value, @locals, transfer?(value) ? value.kind : nil]
       end
       @locals = locals
       @invalidated_facts = combined_invalidations
       result = join_branch_results(branches)
-      return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
+      return uncertain_join(:call_result, [result]) if result.exact_instance_types?
+      return result.with(origin: :possible_collection_input) if result.exact_class_object?
 
       result
     ensure
@@ -112,24 +142,36 @@ module Necropsy
       @possible_override = possible_override
     end
 
-    def invoke_callable(node, receiver, arguments)
-      expressions = @callable_overrides&.dig(receiver, node.name)
-      if expressions
-        values = expressions.filter_map { |override| callable_override_result(node, override, arguments) if override }
-        if values.size == expressions.size
-          return values.one? ? values.first : uncertain_join(:call_result, values)
+    def invoke_callable(node, receiver, arguments, joined: nil)
+      overrides = effective_callable_overrides(receiver, node.name, joined)
+      if overrides
+        values = overrides.filter_map { |body, _| callable_override_result(node, body, arguments) if body }
+        _, definite = overrides.last
+        if definite && values.size == overrides.size
+          return values.one? ? values.first : join_callable_results(values)
         end
       end
 
       stored = @stored_lambdas&.[](receiver)
       original = if COPY_OR_IDENTITY.include?(node.name)
-                   node.name == :itself ? receiver : copy_literal_callable(receiver, node.name)
+                   node.name == :itself ? receiver : copy_literal_callable(receiver, node.name, joined)
                  elsif stored && @block_scopes.none? { |scope, _| scope.equal?(stored.first) }
-                   stored_lambda_result(*stored, arguments, receiver, !expressions.nil?)
+                   stored_lambda_result(*stored, arguments, receiver, !overrides.nil?)
                  else
                    callable_result(receiver)
                  end
-      expressions ? uncertain_join(:call_result, [original, *values]) : original
+      overrides ? join_callable_results([original, *values]) : original
+    end
+
+    def join_callable_results(values)
+      return join_facts(values) if values.all? { |fact| literal_callable?(fact) }
+
+      if values.all?(&:exact_class_object?)
+        result = join_facts(values)
+        return result.with(origin: :possible_collection_input) if result.exact_class_object?
+      end
+
+      uncertain_join(:call_result, values)
     end
 
     # shortcut: skip only simple discarded statements until override bodies can be replayed in their defining scope.
@@ -189,20 +231,25 @@ module Necropsy
       results[expression] ||= ValueFact.unknown(:call_result)
     end
 
-    def copy_literal_callable(receiver, name)
+    def copy_literal_callable(receiver, name, joined)
       copy = receiver.dup
       stored = @stored_lambdas&.[](receiver)
       result = @callable_returns&.[](receiver)
       @stored_lambdas[copy] = stored if stored
       @callable_returns[copy] = result if result
       if name == :clone && (overrides = @callable_overrides&.[](receiver))
-        @callable_overrides[copy] = overrides.dup
+        @callable_overrides[copy] = overrides.to_h do |selector, _|
+          snapshot = effective_callable_overrides(receiver, selector, joined).map do |body, definite|
+            CallableOverride.new(copy, !definite, body)
+          end
+          [selector, snapshot]
+        end
       end
       copy
     end
 
     def invokes_stored_lambda?(node, depth)
-      return false unless @stored_lambdas && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.block
+      return false unless (@stored_lambdas || @callable_overrides) && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.block
 
       receiver = node.receiver
       return false unless receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth
@@ -210,7 +257,9 @@ module Necropsy
       fact = @locals[receiver.name]
       return false unless literal_callable?(fact)
 
-      @joined_facts.fetch(fact) { [fact] }.any? { |choice| @stored_lambdas.key?(choice) }
+      @joined_facts.fetch(fact) { [fact] }.any? do |choice|
+        @stored_lambdas&.key?(choice) || @callable_overrides&.dig(choice, node.name)
+      end
     end
 
     def invoked_lambda(node)

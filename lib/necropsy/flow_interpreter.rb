@@ -563,7 +563,7 @@ module Necropsy
       if literal_callable?(receiver_fact) &&
          (LAMBDA_CALLS.include?(node.name) || (arguments.empty? && COPY_OR_IDENTITY.include?(node.name)))
         choices = @joined_facts[receiver_fact]
-        return invoke_joined_callable(node, choices, arguments) if choices
+        return invoke_joined_callable(node, receiver_fact, choices, arguments) if choices
 
         return invoke_callable(node, receiver_fact, arguments)
       end
@@ -612,11 +612,8 @@ module Necropsy
       end
 
       target = @literal_tables&.[](receiver_fact) if node.name == :define_method
-      if (target || node.name == :define_singleton_method) && (name = literal_key(arguments.first)&.last&.to_sym)
-        body = node.block
-        body = body.expression if body.is_a?(Prism::BlockArgumentNode)
-        declaration = body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
-        return ValueFact.unknown(:call_result) if record_literal_override(target || receiver_fact, name, declaration)
+      if (target || node.name == :define_singleton_method) && record_literal_method_call(target || receiver_fact, node, arguments)
+        return ValueFact.unknown(:call_result)
       end
 
       table_change = literal_hash_table_change(node, receiver_fact, arguments)
@@ -668,7 +665,13 @@ module Necropsy
       return receiver_fact.with(summary: receiver_fact.summary.merge('bound' => true)) if node.name == :bind && receiver_fact&.from_unbound_method?
       return reflective_callable(node, receiver_fact) if REFLECTIVE_CALLS.include?(node.name)
       return reflected_constant(receiver_fact, arguments) if node.name == :const_get && @const_get_lookup && receiver_fact&.exact_class_object?
-      return ValueFact.instance_types(receiver_fact.values) if node.name == :new && receiver_fact&.exact_class_object?
+
+      if node.name == :new && receiver_fact&.exact_class_object?
+        # The graph resolves constructor overrides for each possible class.
+        return uncertain_join(:call_result, [ValueFact.unknown(:call_result)]) if receiver_fact.origin == 'possible_collection_input'
+
+        return ValueFact.instance_types(receiver_fact.values)
+      end
       return concatenate_strings(receiver_fact, arguments.first) if node.name == :+ && receiver_fact
 
       ValueFact.unknown(:call_result)
@@ -943,8 +946,10 @@ module Necropsy
     end
 
     def evaluate_unsupported(node)
+      previous_override = @possible_override
       return @locals.fetch(IT_PARAMETER) { read_implicit_it } if node.type == :it_local_variable_read_node
 
+      @possible_override = true if %i[while_node until_node for_node case_match_node].include?(node.type)
       written_names = local_writes(node)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       evaluate_children(node)
@@ -961,6 +966,8 @@ module Necropsy
       end
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       ValueFact.unknown(node.type)
+    ensure
+      @possible_override = previous_override
     end
 
     def evaluate_children(node)
@@ -1081,7 +1088,7 @@ module Necropsy
           target = enclosing_scope_children(node).first
           if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
             receiver = @locals[target.name]
-            next if stored && receiver&.origin == 'literal_callable'
+            next if stored && literal_callable?(receiver)
 
             name = node.is_a?(Prism::DefNode) ? node.name : nil
             record_literal_override(receiver, name, node, possible: true)
@@ -1099,6 +1106,10 @@ module Necropsy
           end
           if receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth
             mutation_receivers << receiver.name
+            if !stored && !declaration && node.is_a?(Prism::CallNode) && node.name == :define_singleton_method && receiver.equal?(node.receiver)
+              callable = @locals[receiver.name]
+              record_literal_method_call(callable, node, Array(node.arguments&.arguments), possible: true) if literal_callable?(callable)
+            end
           else
             ambiguous_mutation = true
           end
@@ -1350,7 +1361,10 @@ module Necropsy
       sources = {}.compare_by_identity
       inputs.each do |input|
         @joined_facts.fetch(input) { [input] }.each { |source| sources[source] = true }
-        return ValueFact.unknown(:atom_budget) if sources.size > MAX_ATOMS
+        next unless sources.size > MAX_ATOMS
+        return fact if fact.kind == :callable_set && fact.summary
+
+        return ValueFact.unknown(:atom_budget)
       end
       @joined_facts[fact] = sources.keys
       @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container
