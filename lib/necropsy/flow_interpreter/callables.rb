@@ -71,7 +71,8 @@ module Necropsy
       previous_returns = @return_facts
       @return_facts = []
       @block_scopes << [node, @locals]
-      invalidate_block_effects(node, nil, arguments)
+      writes = invalidate_block_effects(node, nil, arguments)
+      writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
       locals = lambda_locals(node, arguments)
       slots.each do |name, slot|
         value = locals[name]

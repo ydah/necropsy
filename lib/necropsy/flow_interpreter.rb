@@ -368,9 +368,10 @@ module Necropsy
         return block_fact if transfer?(block_fact)
       end
       if lambda
-        invalidate_block_effects(lambda, nil, arguments)
+        writes = invalidate_block_effects(lambda, nil, arguments)
         (@lambda_arguments ||= {}.compare_by_identity)[lambda] = arguments
         receiver_fact = evaluate(node.receiver)
+        apply_block_writes(writes)
       end
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
@@ -775,7 +776,7 @@ module Necropsy
         if node.is_a?(Prism::ForwardingSuperNode)
           evaluate_body = true
         elsif LOCAL_WRITE.match?(node.type)
-          writes[node.name] = true if node.depth >= depth
+          (writes[node.name] ||= []) << node if node.depth >= depth
           evaluate_body = true if node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
@@ -820,7 +821,7 @@ module Necropsy
         return
       end
 
-      evaluate_callable(block, locals: locals) if evaluate_body && block.is_a?(Prism::BlockNode)
+      evaluate_callable(block, locals: locals) if block.is_a?(Prism::BlockNode) && (evaluate_body || !writes.empty?)
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
         invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])
@@ -834,7 +835,19 @@ module Necropsy
         end
       end
       captured_results.each { |read| @value_facts[read] ||= locals.fetch(read.name) }
-      writes.each_key { |name| @locals[name] = ValueFact.unknown(:block_write) }
+      return writes if block.is_a?(Prism::LambdaNode)
+
+      apply_block_writes(writes, captures: locals)
+    end
+
+    def apply_block_writes(writes, captures: nil)
+      writes.each do |name, assignments|
+        facts = @value_facts.values_at(*assignments).compact.map { |fact| current_fact(fact) }
+        capture = captures&.[](name)
+        # A later yield can read a value written by an earlier one.
+        @on_uncertain_join&.call(capture, facts) if capture&.origin == 'block_capture'
+        @locals[name] = uncertain_join(:block_write, [current_fact(@locals[name]), *facts].compact)
+      end
     end
 
     def mutating_node?(node)
