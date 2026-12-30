@@ -714,4 +714,94 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
       Array(Items.new)
     RUBY
   end
+
+  [
+    ['cb, value = cb', '[1].map(&value)', 'Callback.new'],
+    ['cb, value = cb, copy = value', 'relay(copy)', 'Callback.new'],
+    ['cb = Callback.new, value = cb', 'relay(value)', ''],
+    ['cb, value = cb, last', 'relay(value)', 'Callback.new, Other.new'],
+    ['cb, value: cb', 'relay(value)', 'Callback.new'],
+    ['cb:, value: cb', 'relay(value)', 'cb: Callback.new'],
+    ['cb: Callback.new, value: cb', 'relay(value)', ''],
+    ['cb = Other.new, value = cb', 'relay(value)', 'Other.new, Callback.new'],
+    ['cb: Other.new, value: cb', 'relay(value)', 'cb: Other.new, value: Callback.new'],
+    ['cb = Callback.new, *args, last, value: cb', 'relay(value)', 'Other.new']
+  ].each do |parameters, use, arguments|
+    it "resolves earlier arguments in (#{parameters}) for run(#{arguments})" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def relay(cb) = [1].map(&cb)
+          def run(#{parameters}) = #{use}
+        end
+        Consumer.new.run(#{arguments})
+      RUBY
+    end
+  end
+
+  [
+    ['cb, value = cb', 'Callback.new, nil'],
+    ['cb:, value: cb', 'cb: Callback.new, value: nil'],
+    ['cb, value = cb, last', 'Callback.new, nil, Other.new']
+  ].each do |parameters, arguments|
+    it "stops default lookup at an explicit nil for (#{parameters})" do
+      report = analyze(<<~RUBY)
+        class Consumer
+          def run(#{parameters}) = [1].map(&value)
+        end
+        Consumer.new.run(#{arguments})
+      RUBY
+      expect(statuses(report)).to include('Callback#to_proc' => :unreachable, 'Other#to_proc' => :unreachable)
+    end
+  end
+
+  [
+    ['cb, **opts', 'work(value: cb, **opts)', 'Callback.new'],
+    ['cb = Callback.new, **opts', 'work(value: cb, **opts)', ''],
+    ['cb, **opts', 'work(value: cb, **opts)', 'Other.new, value: Callback.new'],
+    ['cb, **opts', 'work(**opts, value: cb)', 'Callback.new, value: Other.new'],
+    ['cb:, **opts', 'work(value: cb, **opts)', 'cb: Callback.new'],
+    ['cb, **opts', 'relay(value: cb, **opts)', 'Callback.new']
+  ].each do |parameters, forward, arguments|
+    it "binds #{forward} inside run(#{parameters}) with #{arguments}" do
+      expect_only_callback(analyze(<<~RUBY))
+        class Consumer
+          def work(value:) = [1].map(&value)
+          def relay(**options) = work(**options)
+          def run(#{parameters}) = #{forward}
+        end
+        Consumer.new.run(#{arguments})
+      RUBY
+    end
+  end
+
+  it 'allows an explicit nil from a keyword splat to override the preceding parameter' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def work(value:) = [1].map(&value)
+        def run(cb, **opts) = work(value: cb, **opts)
+      end
+      Consumer.new.run(Callback.new, value: nil)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+  end
+
+  it 'rebinds the default before passing the keyword request through an argument reorder' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def work(cb, value: cb) = [1].map(&value)
+        def run(unused, cb, **opts) = work(cb, **opts)
+      end
+      Consumer.new.run(Other.new, Callback.new)
+    RUBY
+  end
+
+  it 'resolves a long chain of defaults without nesting their cache metadata' do
+    params = Array.new(300) { |i| "arg#{i + 1} = arg#{i}" }
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(arg0, #{params.join(', ')}) = [1].map(&arg300)
+      end
+      Consumer.new.run(Callback.new)
+    RUBY
+  end
 end

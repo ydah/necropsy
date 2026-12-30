@@ -197,7 +197,7 @@ module Necropsy
 
         def each_block_operand(graph, arities, site, slot, id, count)
           signature = graph.method_signatures[id]
-          if site.metadata['forwarded_rest'] && slot.fetch('position').is_a?(Integer)
+          if site.metadata['forwarded_rest'] && (slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any?(Integer))
             arities.each_size(site, count, id) do |size, required, origins|
               input = required ? slot : slot.merge('possible' => true)
               operand = block_operand(graph, site, input, signature, size)
@@ -225,31 +225,47 @@ module Necropsy
 
         def block_operand(graph, site, slot, signature = nil, rest_size = nil)
           position = slot.fetch('position')
-          if position.is_a?(String)
-            index = position
-            receiver = "keyword_#{position}"
-            supplied = site.metadata.dig('arguments', 'keywords').include?(position)
-            return if !supplied && site.metadata['unknown_zsuper_keywords']
+          receiver = fact = source = forwarded = nil
+          step = 0
+          loop do
+            if position.is_a?(String)
+              index = position
+              receiver = "keyword_#{position}"
+              supplied = site.metadata.dig('arguments', 'keywords').include?(position)
+              return if !supplied && site.metadata['unknown_zsuper_keywords']
 
-            fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position)
-            excluded = site.metadata['forwarded_keywords_except']
-            return [nil, nil, supplied ? slot.merge('default' => fact) : slot] if excluded && !excluded.include?(position)
-          else
-            index = positional_input(site, slot, signature, rest_size)
-            return unless index
+              excluded = site.metadata['forwarded_keywords_except']
+              (forwarded ||= []) << position if excluded && !excluded.include?(position)
+              fact = site.metadata.dig('keyword_value_facts', position) || argument_result(graph, site, position) if supplied
+            else
+              index = positional_input(site, slot, signature, rest_size, position)
+              return unless index
 
-            if index.is_a?(Hash)
-              return [nil, nil, slot['possible'] ? index.merge('possible' => true) : index]
+              if index.is_a?(Hash)
+                source = index
+                break
+              end
+
+              supplied = index != :default
+              receiver = [:argument, supplied ? index : position]
+              fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index) if supplied
+            end
+            if supplied
+              source = site.metadata['forwarded_parameters']&.[](index.to_s)
+              break
             end
 
-            supplied = index != :default
-            receiver = [:argument, supplied ? index : position]
-            fact = site.metadata.dig('argument_value_facts', index) || argument_result(graph, site, index) if supplied
+            position = slot['default_positions']&.[](step)
+            unless position
+              fact = slot['default']
+              break
+            end
+            step += 1
           end
-          if supplied
-            source = site.metadata['forwarded_parameters']&.[](index.to_s)
-          else
-            fact = slot['default']
+
+          if forwarded
+            source = forwarded_keyword_slot(forwarded, source, fact)
+            fact = nil
           end
           if slot['possible']
             fact = fact.merge('origin' => 'possible_collection_input') if fact
@@ -258,10 +274,23 @@ module Necropsy
           [receiver, fact, source]
         end
 
-        def positional_input(site, slot, signature, rest_size)
+        def forwarded_keyword_slot(positions, source, fact)
+          slot = { 'position' => positions.shift }
+          if source
+            positions << source.fetch('position')
+            positions.concat(source.fetch('default_positions', []))
+            slot.merge!(source.slice('default', 'trailing', 'possible'))
+          elsif fact
+            slot['default'] = fact
+          end
+          slot['default_positions'] = positions.uniq if positions.any?
+          slot
+        end
+
+        def positional_input(site, slot, signature, rest_size, position)
           return if site.metadata['unknown_zsuper_rest']
 
-          position = slot.fetch('position')
+          from_end = position.negative?
           bound_receiver = site.metadata['unbound_receiver'] && site.message == 'bind_call' ? 1 : 0
           offset = bound_receiver + (site.metadata['dynamic_dispatch'] ? 1 : 0)
           arguments = site.metadata.fetch('arguments')
@@ -283,7 +312,7 @@ module Necropsy
             break if index < start
 
             if index < start + rest_size
-              offset = slot.fetch('position').negative? ? -rest_size - rest.fetch('trailing') : rest.fetch('leading')
+              offset = from_end ? -rest_size - rest.fetch('trailing') : rest.fetch('leading')
               return { 'position' => offset + index - start }
             end
 

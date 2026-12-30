@@ -194,12 +194,21 @@ module Necropsy
 
     def bound_parameter_slot(parameter, position, context)
       slot = { 'position' => position }
-      if parameter.respond_to?(:value)
-        default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
-        value = argument_value_fact(parameter.value, context, default)
-        slot['default'] = value if value
+      while parameter.respond_to?(:value)
         trailing = context.method_parameters.posts.size
         slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
+        default = flow_result_for(parameter.value, context.lexical_nesting).return_fact
+        unless default.origin == 'unbound_local'
+          value = argument_value_fact(parameter.value, context, default)
+          slot['default'] = value if value
+          break
+        end
+
+        earlier, position = parameter_binding(context.method_parameters, default.summary.fetch('local').to_sym)
+        break unless earlier && earlier.location.start_offset < parameter.location.start_offset
+
+        (slot['default_positions'] ||= []) << position
+        parameter = earlier
       end
       slot
     end
