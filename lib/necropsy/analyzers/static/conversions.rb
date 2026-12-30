@@ -198,10 +198,10 @@ module Necropsy
           end
         end
 
-        def conversion_result(graph, site, constructors: true, elements: true, binding: nil, receivers: constructors && elements)
+        def conversion_result(graph, site, constructors: true, reads: {}, binding: nil, receivers: constructors && !reads.nil?)
           return unless site
 
-          results = returned_values(graph, site, elements: elements, constructors: constructors, invocations: {},
+          results = returned_values(graph, site, reads: reads, constructors: constructors, invocations: {},
                                                  binding: binding, receivers: receivers) do |signature, call, pending, parents, receiver|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
@@ -543,12 +543,21 @@ module Necropsy
           end
         end
 
-        def returned_element(graph, call, index, binding)
+        def returned_element(graph, call, index, binding, reads)
           ids = call.metadata.dig('argument_result_ids', 'receiver:element')
           return unless ids
-          return element_from_result(graph, call, index, ids, binding) unless ids.is_a?(Array)
 
-          combine_elements(ids.filter_map { |id| element_from_result(graph, call, index, id, binding) })
+          key = [call.call_site_id, binding]
+          return reads[key] if reads.key?(key)
+          return if reads.size > FlowInterpreter::MAX_ATOMS
+
+          # Reserve a read before following nested elements so recursive defaults terminate.
+          reads[key] = nil
+          reads[key] = if ids.is_a?(Array)
+                         combine_elements(ids.filter_map { |id| element_from_result(graph, call, index, id, binding, reads) })
+                       else
+                         element_from_result(graph, call, index, ids, binding, reads)
+                       end
         end
 
         def combine_elements(elements)
@@ -557,7 +566,7 @@ module Necropsy
           [elements.first.first, ValueFact.possible_receivers(elements.map(&:last))]
         end
 
-        def element_from_result(graph, call, index, id, binding)
+        def element_from_result(graph, call, index, id, binding, reads)
           pending = [[graph.unique_call_site(id), binding, call]]
           elements = []
           histories = {}
@@ -584,7 +593,7 @@ module Necropsy
               next unless signature
 
               if signature['returned_parameter'] && producer.metadata['arguments']
-                elements.concat(parameter_elements(graph, reader, index, signature, producer, parents, context) do |origin, owner, projected|
+                elements.concat(parameter_elements(graph, reader, index, signature, producer, parents, context, reads) do |origin, owner, projected|
                   pending << [origin, owner, projected, parents.last]
                 end)
               else
@@ -596,7 +605,7 @@ module Necropsy
           combine_elements(elements.compact.uniq)
         end
 
-        def parameter_elements(graph, reader, index, signature, producer, parents, binding)
+        def parameter_elements(graph, reader, index, signature, producer, parents, binding, reads)
           slot = signature.fetch('returned_parameter')
           writes = signature.dig('argument_result_ids', slot['element_writes'])
           reader = parameter_element_reader(reader, writes, slot['opaque_element_write'])
@@ -608,7 +617,7 @@ module Necropsy
             members = default_input_values(graph, argument, parents.last, receiver)
             choices = argument&.dig('summary', 'collection_choices') || [argument]
             elements = choices.filter_map do |choice|
-              collection = collection_argument_signature(graph, choice, ids, receiver, default_call: default_call, members: members)
+              collection = collection_argument_signature(graph, choice, ids, receiver, default_call: default_call, members: members, reads: reads)
               element_from_signature(graph, reader, index, collection) if collection
             end
             elements << [elements.first.first, nil] if elements.size < choices.size && elements.any?
@@ -638,7 +647,7 @@ module Necropsy
           direct = returned_parameter(graph, call, slot, signature, requests, parents, binding)
           return direct if pending || requests.empty?
 
-          results = requests.map { |producer, owner| conversion_result(graph, producer, elements: false, binding: owner) }
+          results = requests.map { |producer, owner| conversion_result(graph, producer, reads: nil, binding: owner) }
           results << direct if direct
           results.size == 1 ? results.first : ValueFact.possible_receivers(results)
         end
@@ -668,13 +677,13 @@ module Necropsy
           reader.with(metadata: metadata)
         end
 
-        def collection_argument_signature(graph, argument, ids, binding, default_call:, members:)
+        def collection_argument_signature(graph, argument, ids, binding, default_call:, members:, reads:)
           entries = argument&.dig('summary', 'entries')
           resolve = lambda do |item|
             next unless item.is_a?(Hash)
             next members&.[](item['default_input']) if item['default_input']
 
-            collection_item_from_result(graph, ids, item, binding: binding, default_call: default_call)
+            collection_item_from_result(graph, ids, item, binding: binding, default_call: default_call, reads: reads)
           end
           case argument&.dig('summary', 'type')
           when 'array'
@@ -734,7 +743,7 @@ module Necropsy
           end
         end
 
-        def collection_item_from_result(graph, ids, value, binding: nil, default_call: nil)
+        def collection_item_from_result(graph, ids, value, binding: nil, default_call: nil, reads: nil)
           key = value&.[]('argument_result')
           return value unless key
 
@@ -742,7 +751,7 @@ module Necropsy
           results = Array(sources).map do |id|
             producer = graph.unique_call_site(id)
             receiver = default_call && producer ? return_receiver_binding(graph, producer.caller_id, default_call) : binding
-            conversion_result(graph, producer, elements: false, binding: receiver)
+            conversion_result(graph, producer, reads: reads, binding: receiver, receivers: false)
           end
           uncertain = sources.is_a?(Array) || results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
           yield if block_given? && uncertain
@@ -843,7 +852,7 @@ module Necropsy
           !graph.core_protocol_sites(mutation, owner).empty? && !graph.possibly_unavailable?(mutation, [[owner, '#']])
         end
 
-        def returned_constructor(graph, call, binding, elements)
+        def returned_constructor(graph, call, binding, reads)
           if call.receiver_kind == :super && binding&.first == call.caller_id && binding[1] == :constant
             owner = binding[2]
             calls = []
@@ -855,7 +864,7 @@ module Necropsy
           ids = call.metadata.dig('argument_result_ids', 'receiver:class')
           if ids
             classes = Array(ids).map do |id|
-              conversion_result(graph, graph.unique_call_site(id), constructors: false, elements: elements, binding: binding)
+              conversion_result(graph, graph.unique_call_site(id), constructors: false, reads: reads, binding: binding)
             end
             classes << call.metadata['constructor_choices'] if call.metadata['constructor_choices']
             result = classes.size == 1 ? classes.first : ValueFact.possible_receivers(classes)
@@ -922,7 +931,7 @@ module Necropsy
           native
         end
 
-        def returned_values(graph, site, elements: false, constructors: false, binding: nil, invocations: nil, receivers: false)
+        def returned_values(graph, site, reads: nil, constructors: false, binding: nil, invocations: nil, receivers: false)
           pending = [binding ? [site, binding] : site]
           visited = Hash.new { |contexts, key| contexts[key] = {}.compare_by_identity }
           results = []
@@ -948,7 +957,7 @@ module Necropsy
 
             seen[source] = true
             each_bound_return_call(graph, source, receiver, receivers) do |call|
-              if constructors && %w[new allocate].include?(call.message) && (constructor = returned_constructor(graph, call, receiver, elements))
+              if constructors && %w[new allocate].include?(call.message) && (constructor = returned_constructor(graph, call, receiver, reads))
                 calls, value = constructor
                 results << value if value
                 calls.each do |effective, matches, parents, owner|
@@ -963,7 +972,7 @@ module Necropsy
                 next
               end
 
-              element = elements && (index = call.metadata['element_index']) && returned_element(graph, call, index, receiver)
+              element = reads && (index = call.metadata['element_index']) && returned_element(graph, call, index, receiver, reads)
               if element
                 owner, value = element
                 metadata = call.metadata.merge('receiver_candidates' => [owner], 'core_container' => true)

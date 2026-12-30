@@ -2,6 +2,13 @@
 
 RSpec.describe 'element conversions through returned collection parameters' do
   [
+    ['items = [outer([first, unused]).first, unused]', 'Factory.wrap.first', %w[First]],
+    ['items: [outer([first]).first, unused]', 'ChildFactory.forward.first', %w[Second]],
+    ['items = { selected: pair.first }', 'Factory.wrap[:selected]', %w[First]],
+    ['items = [outer([outer([first]).last]).first]', 'Factory.wrap.first', %w[First]],
+    ['items', 'Factory.wrap({selected: Factory.pair.first})[:selected]', %w[First]],
+    ['items = [wrap.fetch(0)]', 'Factory.wrap.fetch(0)', []],
+    ['items = [ARGV.empty? ? wrap.fetch(0) : first]', 'Factory.wrap.fetch(0)', %w[First], 'items', :blocked],
     ['items = { selected: first, other: unused }', 'Factory.wrap[:selected]', %w[First]],
     ['items = [first, unused]', 'Factory.wrap.first', %w[First]],
     ['item, items = [item, unused]', 'Factory.wrap(Second.new).first', %w[Second]],
@@ -74,6 +81,8 @@ RSpec.describe 'element conversions through returned collection parameters' do
           def self.unknown = ENV['X']
           def self.wrap(#{parameters}) = #{body || 'items'}
           def self.inner((one, _)) = one
+          def self.outer(items) = items
+          def self.pair = [First.new, Unused.new]
           def self.forward(...) = wrap(...)
           def self.forward_child(...) = ChildFactory.wrap(...)
         end
