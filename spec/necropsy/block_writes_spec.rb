@@ -32,6 +32,8 @@ RSpec.describe 'conversions after lexical block writes' do
     'other = Original.new; 2.times { value = other; other = Replacement.new }',
     '(->(item) { value = item }).call(Replacement.new)',
     'write = -> { value = Replacement.new }; write.call',
+    'write = -> { value = Replacement.new }; write.dup.call',
+    'write = -> { value = Replacement.new }; write.clone.call',
     'write = ->(item) { value = item }; write[Replacement.new]'
   ].each do |operation|
     it "retains String converters after #{operation}" do
@@ -62,5 +64,30 @@ RSpec.describe 'conversions after lexical block writes' do
       expect(findings).to include('Replacement#to_str', 'Replacement#to_s')
       expect(findings).not_to include('Original#to_s')
     end
+  end
+
+  [
+    ['rows = [value]; edit = -> { rows << Replacement.new }; edit.call', 'rows.first', 'rows.last'],
+    ['rows = { a: value }; edit = -> { rows[:b] = Replacement.new }; edit.call', 'rows[:a]', 'rows[:b]'],
+    ['rows = [[value]]; edit = -> { rows[0] << Replacement.new }; edit.call', 'rows[0][0]', 'rows[0][1]'],
+    ['rows = [value]; edit = ->(item) { rows << item }; edit.call(Replacement.new)', 'rows.first', 'rows.last']
+  ].each do |operation, before, added|
+    it "keeps captured container entries after #{operation}" do
+      report = analyze(operation, "String(#{before}); String(#{added})")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Original#to_s', 'Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  it 'reads a captured assignment source at the time of invocation' do
+    report = analyze('other = Original.new; edit = -> { value = other }; other = Replacement.new; edit.call', 'String(value)')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#to_s')
+  end
+
+  it 'does not spend the flow budget revisiting a pure stored lambda' do
+    operation = "read = -> { 1 + 2 + 3 + 4 + 5 + 6 }\n#{'read.call;' * 80}"
+    report = analyze(operation, 'String(value)')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
   end
 end

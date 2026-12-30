@@ -19,11 +19,20 @@ module Necropsy
         locals = @locals.merge(slots)
       end
       locals ||= names.empty? ? @locals : @locals.except(*names)
-      value, = evaluate_branch(node.body, locals)
+      value, after = evaluate_branch(node.body, locals)
       value = return_fact(value)
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                                summary: { 'return_fact' => value.to_h })
-      (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots] if slots
+      if slots
+        changes = locals.reject { |name, before| before.equal?(after[name]) || slots.key?(name) }
+        if node.parameters || changes.any?
+          updates = {}.compare_by_identity
+          changes.each do |name, before|
+            updates[before] = after[name] if before.readable_container? && after[name]&.origin == 'container_write'
+          end
+          (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, updates]
+        end
+      end
       (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
       callable
     ensure
@@ -67,7 +76,7 @@ module Necropsy
       locals
     end
 
-    def stored_lambda_result(node, slots, arguments, result)
+    def stored_lambda_result(node, slots, updates, arguments, result)
       previous_returns = @return_facts
       @return_facts = []
       @block_scopes << [node, @locals]
@@ -80,7 +89,8 @@ module Necropsy
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
-      apply_block_writes(writes)
+      @locals.transform_values! { |fact| updates.fetch(fact, fact) } unless updates.empty?
+      apply_block_writes(writes, bindings: locals)
       return result unless node.parameters
       return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
 

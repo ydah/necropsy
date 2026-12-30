@@ -411,6 +411,8 @@ module Necropsy
         return element if element
       end
       if arguments.empty? && %i[itself dup clone].include?(node.name) && receiver_fact && receiver_fact.kind != :container
+        return receiver_fact if @stored_lambdas&.key?(receiver_fact)
+
         return uncertain_join(:call_result, [receiver_fact])
       end
 
@@ -872,9 +874,15 @@ module Necropsy
       apply_block_writes(writes, captures: locals)
     end
 
-    def apply_block_writes(writes, captures: nil)
+    def apply_block_writes(writes, captures: nil, bindings: nil)
       writes.each do |name, assignments|
         facts = @value_facts.values_at(*assignments).compact.map { |fact| current_fact(fact) }
+        if bindings
+          assignments.each do |write|
+            read = write.value if write.respond_to?(:value)
+            facts << current_fact(bindings[read.name]) if read.is_a?(Prism::LocalVariableReadNode) && bindings[read.name]
+          end
+        end
         capture = captures&.[](name)
         # A later yield can read a value written by an earlier one.
         @on_uncertain_join&.call(capture, facts) if capture&.origin == 'block_capture'
