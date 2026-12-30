@@ -629,6 +629,7 @@ module Necropsy
       kind = key_fact.kind == :symbol_set ? 'symbol' : 'string'
       values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, kind, captured: captured) }
       return definition_capture_fact(values) if captured
+      return join_facts(values) if nested_container_values?(values, key_fact.values.length)
       return uncertain_join(:call_result, values) unless receiver_fact.exact
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length
 
@@ -636,7 +637,14 @@ module Necropsy
     end
 
     def array_endpoint(name, receiver)
-      uncertain_join(:call_result, array_endpoint_values(name, receiver))
+      values = array_endpoint_values(name, receiver)
+      return join_facts(values) if @native_array_methods.include?(name) && nested_container_values?(values, container_sources(receiver).length)
+
+      uncertain_join(:call_result, values)
+    end
+
+    def nested_container_values?(values, count)
+      values.length == count && values.all?(&:readable_container?)
     end
 
     def array_endpoint_values(name, receiver)
@@ -654,6 +662,7 @@ module Necropsy
 
       values = key_fact.values.filter_map { |key| container_entry(receiver_fact, key, captured: captured) }
       return definition_capture_fact(values) if captured
+      return join_facts(values) if nested_container_values?(values, key_fact.values.length)
       return uncertain_join(:call_result, values) unless receiver_fact.exact
       return uncertain_join(:call_result, values) if key_fact.values.any? { |key| key.start_with?('-') }
       return ValueFact.unknown(:missing_container_key) unless values.length == key_fact.values.length

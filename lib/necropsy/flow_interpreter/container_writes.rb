@@ -50,18 +50,82 @@ module Necropsy
         return unless updated
       end
 
-      @fact_dependents[receiver]&.each { |dependent| invalidate_mutable_fact(dependent) }
+      written = updated
       if (overrides = @container_overrides&.[](receiver))
-        updated = join_facts([receiver, updated]) if overrides.include?(node.name)
+        updated = join_facts([receiver, written]) if overrides.include?(node.name)
         @container_overrides[updated] = overrides
       end
-      if @capture_changes || @generated_definition_depth
-        @locals.each do |name, value|
-          record_captured_assignment(name, capture_depth(name), updated) if value.equal?(receiver)
-        end
+      replacements = updated_container_aliases(receiver, updated, written, sources, outcomes)
+      @locals.each do |name, value|
+        next unless replacements.key?(value)
+
+        replacement = replacements.fetch(value)
+        record_captured_assignment(name, capture_depth(name), replacement) if @capture_changes || @generated_definition_depth
+        @locals[name] = replacement
       end
-      @locals.transform_values! { |value| value.equal?(receiver) ? updated : value }
       updated
+    end
+
+    def updated_container_aliases(receiver, updated, written, sources, outcomes)
+      replacements = {}.compare_by_identity
+      replacements[receiver] = updated
+      return replacements unless sources || @fact_dependents.key?(receiver)
+
+      seen = {}.compare_by_identity
+      [updated, written, *outcomes].each { |fact| seen[fact] = true }
+      dependents = []
+      collect_container_dependents(receiver, seen, dependents)
+      sources&.each { |source| collect_container_dependents(source, seen, dependents) }
+
+      # A joined receiver may alias any of its sources, so keep the old sources as possibilities.
+      sources&.zip(outcomes)&.each { |source, outcome| replacements[source] = join_facts([source, outcome]) }
+      dependents.reverse_each do |fact|
+        next if replacements.key?(fact) || !current_fact(fact).equal?(fact)
+
+        replacement = refresh_container_members(fact, replacements)
+        next unless replacement
+
+        @frozen_facts[replacement] = true if @frozen_facts.key?(fact)
+        overrides = @container_overrides&.[](fact)
+        @container_overrides[replacement] = overrides if overrides
+        replacements[fact] = replacement
+      end
+      replacements
+    end
+
+    def collect_container_dependents(fact, seen, dependents)
+      return if seen.key?(fact)
+
+      consume_step!
+      seen[fact] = true
+      @fact_dependents[fact]&.each { |dependent| collect_container_dependents(dependent, seen, dependents) }
+      dependents << fact
+    end
+
+    def refresh_container_members(fact, replacements)
+      if (sources = @joined_facts[fact])
+        return join_facts(sources.map { |source| replacements.fetch(source, source) })
+      end
+
+      literal = @literal_containers[fact]
+      case literal
+      when Prism::ArrayNode
+        elements = literal.elements.map { |node| refreshed_container_element(node, replacements) }
+        track_array_write(literal, elements)
+      when Prism::HashNode, Hash
+        pairs = literal.is_a?(Hash) ? literal : literal_pairs(literal)
+        track_hash_write(pairs.transform_values { |node| refreshed_container_element(node, replacements) }) if pairs
+      end
+    end
+
+    def refreshed_container_element(node, replacements)
+      fact = @value_facts[node]
+      return node unless replacements.key?(fact)
+
+      # Give the new snapshot its own value fact without changing earlier reads of this expression.
+      read = node.copy
+      @value_facts[read] = replacements.fetch(fact)
+      read
     end
 
     def update_container_source(source, name, arguments)
@@ -76,6 +140,10 @@ module Necropsy
       return unless elements && elements.size <= MAX_ATOMS
       return if elements.any? { |item| item.is_a?(Prism::SplatNode) || item.is_a?(Prism::KeywordHashNode) }
 
+      track_array_write(literal, elements)
+    end
+
+    def track_array_write(literal, elements)
       members = @value_facts.values_at(*elements)
       return if members.any?(&:nil?)
 
@@ -121,6 +189,10 @@ module Necropsy
       end
       return if pairs.size > MAX_ATOMS
 
+      track_hash_write(pairs)
+    end
+
+    def track_hash_write(pairs)
       entries = { 'symbol' => {}, 'string' => {} }
       pairs.each do |(kind, key), value|
         return nil unless @value_facts.key?(value)
