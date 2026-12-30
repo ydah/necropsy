@@ -181,6 +181,10 @@ RSpec.describe 'Invalidation of reflective flow facts' do
     'Array.send(:new)',
     'Array.send(:define_method, :map) { 1 }',
     'Array.alias_method(:copy_each, :each)',
+    'module Empty; end; Array.extend(Empty)',
+    'class Array; extend Module.new; end',
+    'operation = :to_s; Array.method(operation).call',
+    'Array.method(:class_eval).call { def unrelated = 1 }',
     ['class Array; def each = 1; end', :map]
   ].each do |change, selector|
     selector ||= :each
@@ -200,6 +204,8 @@ RSpec.describe 'Invalidation of reflective flow facts' do
 
   [
     ['lib/z_override.rb', 'class Array; def each = yield(Callback.new); end'],
+    ['lib/z_override.rb', 'class Array; a = self; def a.install; define_method(:each) { |&b| b.call(Callback.new) }; end; end; Array.install'],
+    ['lib/z_override.rb', 'class Array; def (self).install; define_method(:each) { |&b| b.call(Callback.new) }; end; end; Array.install'],
     ['lib/z_override.rb', 'module Hooks; def each = yield(Callback.new); end; Array.prepend(Hooks)'],
     ['lib/z_override.rb', 'Array.class_eval { def each = yield(Callback.new) }'],
     ['lib/z_override.rb', 'List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }'],

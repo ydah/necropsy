@@ -309,8 +309,8 @@ module Necropsy
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       if node.block.is_a?(Prism::BlockNode)
-        iteration = node.receiver.is_a?(Prism::ArrayNode) && arguments.empty? && @native_array_iterators.include?(node.name)
-        invalidate_block_effects(node.block, receiver_fact, arguments, array_iteration: iteration)
+        iterator = node.name if node.receiver.is_a?(Prism::ArrayNode) && arguments.empty? && ARRAY_ITERATORS.include?(node.name)
+        invalidate_block_effects(node.block, receiver_fact, arguments, array_iterator: iterator)
       end
       return callable_result(receiver_fact) if lambda
 
@@ -838,7 +838,7 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, array_iteration: false)
+    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
@@ -883,10 +883,10 @@ module Necropsy
         fact = captures[read.name]
         locals[read.name] ||= fact.origin == 'call_result' && !writes.key?(read.name) ? fact : uncertain_join(:block_capture, [fact])
       end
-      if array_iteration && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
+      if array_iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
         element = join_facts(entries.values)
         if %i[instance_types class_object container].include?(element.kind)
-          locals[parameter] = element
+          locals[parameter] = @native_array_iterators.include?(array_iterator) ? element : uncertain_join(:custom_iterator, [element])
           evaluate_body = true
         end
       end

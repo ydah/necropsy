@@ -357,7 +357,7 @@ module Necropsy
         mark_const_get_override(node.receiver, nesting, owner) if node.name == :const_get
         target = "::#{owner}" if owner
         index_array_method_declaration(node, nesting, target)
-        index_nested_changes(node, nesting, array_method_target(node.receiver, target), declaration_target: target)
+        index_nested_changes(node, nesting, array_method_target(node.receiver, target) || target, declaration_target: target)
         return
       when Prism::SingletonClassNode
         index_singleton_macros(node.body, node.expression, nesting, owner, file)
