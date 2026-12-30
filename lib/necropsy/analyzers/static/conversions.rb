@@ -481,13 +481,15 @@ module Necropsy
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
           excluded = site.metadata['forwarded_keywords_except']
-          receiver = fact = source = forwarded = nil
+          receiver = fact = source = forwarded = possible_default = nil
           step = 0
           loop do
             if (override = slot['keyword_overrides']&.[](position.to_s))
               keyword, value = override
               omitted = !excluded || excluded.include?(keyword) || (forwarded_keywords && !forwarded_keywords.include?(keyword))
-              if omitted && !keywords.include?(keyword)
+              if !keywords.include?(keyword) && (site.metadata['uncertain_keyword_splat'] || site.metadata['uncertain_keyword_writes'])
+                possible_default = value
+              elsif omitted && !keywords.include?(keyword)
                 receiver = "keyword_#{keyword}"
                 fact = value
                 break
@@ -537,6 +539,7 @@ module Necropsy
             step += 1
           end
 
+          fact = ValueFact.possible_receivers([fact, possible_default]) if possible_default
           if forwarded
             source = forwarded_keyword_slot(forwarded, source, fact)
             source['possible'] = true if site.metadata['uncertain_super_keywords']

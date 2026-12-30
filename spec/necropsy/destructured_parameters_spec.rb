@@ -12,6 +12,7 @@ RSpec.describe 'conversions of destructured method parameters' do
     RUBY
     with_project(files: { 'bin/run.rb' => definitions + body }) do |root|
       Necropsy.analyze(root: root).tap do |report|
+        expect(report.graph.blockers.map(&:kind)).not_to include(:analyzer_failure)
         expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
       end
     end
@@ -270,6 +271,20 @@ RSpec.describe 'conversions of destructured method parameters' do
         end
         Consumer.run(#{arguments})
       RUBY
+    end
+  end
+
+  %w[_callback chosen].product(['Hash[_callback: Other.new]', 'Hash[]']).each do |local, options|
+    it "retains both values for #{local} when the duplicate keyword could come from #{options}" do
+      report = analyze(<<~RUBY)
+        class Consumer
+          def self.run(_callback, _callback: Other.new, chosen: _callback) = [1].map(&#{local})
+        end
+        options = #{options}
+        Consumer.run(Callback.new, **options)
+      RUBY
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Callback#to_proc', 'Other#to_proc')
     end
   end
 end
