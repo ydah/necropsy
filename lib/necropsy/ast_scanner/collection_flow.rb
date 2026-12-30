@@ -120,15 +120,15 @@ module Necropsy
         (@possible_reads ||= []) << container if context.current_method_name && flow&.return_fact.equal?(container)
       end
 
-      def expanded_arguments(node, context)
+      def expanded_arguments(node, context, &)
         arguments = node.arguments&.arguments
         return EMPTY_ARGUMENT_NODES unless arguments
 
-        arguments = expand_splats(arguments, context.flow_result) if arguments.any?(Prism::SplatNode)
+        arguments = expand_splats(arguments, context.flow_result, &) if arguments.any?(Prism::SplatNode)
         keywords = arguments.last
         return arguments unless keywords.is_a?(Prism::KeywordHashNode) && keywords.elements.any?(Prism::AssocSplatNode)
 
-        arguments[0...-1] << keywords.copy(elements: expand_keywords(keywords.elements, context.flow_result))
+        arguments[0...-1] << keywords.copy(elements: expand_keywords(keywords.elements, context.flow_result, &))
       end
 
       def record_arguments(node, context, site = nil, expanded = nil)
@@ -261,23 +261,27 @@ module Necropsy
         [range.right.value - range.left.value + (range.exclude_end? ? 0 : 1), 0].max
       end
 
-      def expand_splats(arguments, flow)
+      def expand_splats(arguments, flow, &mutable_splat)
         arguments.flat_map do |argument|
           next argument unless argument.is_a?(Prism::SplatNode)
 
           array = literal_container(argument.expression, flow, Prism::ArrayNode)
           next argument unless array
 
-          array.contains_splat? ? expand_splats(array.elements, flow) : array.elements
+          yield :positional unless array.equal?(argument.expression)
+          array.contains_splat? ? expand_splats(array.elements, flow, &mutable_splat) : array.elements
         end
       end
 
-      def expand_keywords(elements, flow)
+      def expand_keywords(elements, flow, &mutable_splat)
         elements.flat_map do |element|
           next element unless element.is_a?(Prism::AssocSplatNode)
 
           hash = literal_container(element.value, flow, Prism::HashNode)
-          hash ? expand_keywords(hash.elements, flow) : element
+          next element unless hash
+
+          yield :keyword unless hash.equal?(element.value)
+          expand_keywords(hash.elements, flow, &mutable_splat)
         end
       end
 

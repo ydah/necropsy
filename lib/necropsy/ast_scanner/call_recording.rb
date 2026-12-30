@@ -32,8 +32,7 @@ module Necropsy
         metadata['receiver_candidates'] = [receiver[:name]]
         metadata['unbound_receiver'] = true
       end
-      values = @collection_flow.expanded_arguments(node, context)
-      record_call_arguments(metadata, context, values, offset: reflective ? 1 : 0)
+      values = record_call_arguments(metadata, context, node, offset: reflective ? 1 : 0)
       metadata['block_kind'] = call_block_kind(node, context)
       if receiver_fact && !receiver_fact.exact && receiver_fact.kind == :unknown && receiver_fact.origin == 'not_a_container'
         metadata['flow_unknown_receiver'] = true
@@ -66,7 +65,7 @@ module Necropsy
       if factory || RubyProtocols::ENUMERATOR_FACTORIES.include?(message)
         offset = metadata['dynamic_dispatch'] ? 1 : 0
         metadata['enumerator_methods'] = enumerator_methods(values[offset], context)
-        metadata['enumerator_arguments'] = call_arguments(values, offset: offset + 1)
+        metadata['enumerator_arguments'] = call_arguments(values, offset: offset + 1, complete: metadata['arguments']['complete'])
         count = values[offset + 1]
         metadata['enumerator_limit'] = count.value if count.is_a?(Prism::IntegerNode) && metadata['enumerator_methods'].intersect?(%w[first take])
       end
@@ -85,10 +84,27 @@ module Necropsy
       site
     end
 
-    def record_call_arguments(metadata, context, values, offset: 0)
-      metadata['arguments'] = call_arguments(values, offset: offset)
-      return if values.empty?
+    def record_call_arguments(metadata, context, node, offset: 0)
+      complete = true
+      mutable_positionals = false
+      values = @collection_flow.expanded_arguments(node, context) do |kind|
+        complete = false
+        mutable_positionals = true if kind == :positional
+      end
+      metadata['arguments'] = call_arguments(values, offset: offset, complete: complete)
+      record_argument_facts(metadata, context, values) unless values.empty?
+      if mutable_positionals
+        original = node.arguments.arguments
+        fallback = { 'arguments' => call_arguments(original, offset: offset) }
+        record_argument_facts(fallback, context, original)
+        if fallback['argument_value_facts'] || fallback['forwarded_parameters'] || fallback['argument_result_ids']
+          metadata['unexpanded_positional_arguments'] = fallback
+        end
+      end
+      values
+    end
 
+    def record_argument_facts(metadata, context, values)
       facts = []
       values.each do |argument|
         case argument
@@ -310,7 +326,7 @@ module Necropsy
 
       metadata = site.metadata.slice(
         'arguments', 'argument_value_facts', 'keyword_value_facts', 'argument_result_ids',
-        'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except'
+        'forwarded_parameters', 'forwarded_rest', 'forwarded_keywords_except', 'unexpanded_positional_arguments'
       ).merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true

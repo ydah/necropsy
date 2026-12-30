@@ -181,16 +181,16 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, callers, site, slot, signature)
+        def each_block_operand(graph, callers, site, slot, signature, &block)
           rest = site.metadata['forwarded_rest']
           origins = rest_origins(graph, callers, site) if rest && slot['position'].is_a?(Integer)
-          return yield site, *block_operand(graph, site, slot, signature) unless origins
+          return each_block_binding(graph, site, slot, signature, &block) unless origins
 
           origins.each do |origin|
             size = origin.metadata.dig('arguments', 'positional_count') - rest.fetch('leading') - rest.fetch('trailing')
             receiver, fact, source = block_operand(graph, site, slot, signature, [size, 0].max)
             if source
-              yield origin, *block_operand(graph, origin, source)
+              each_block_binding(graph, origin, source, &block)
             elsif fact
               yield origin, receiver, fact
             end
@@ -208,6 +208,21 @@ module Necropsy
           return if graph.entry_points.any? { |entry| entry.definition_id == wrapper.graph_id || entry.node_id == wrapper.symbol_id }
 
           incoming
+        end
+
+        def each_block_binding(graph, site, slot, signature = nil)
+          operand = block_operand(graph, site, slot, signature)
+          yield site, *operand if operand
+
+          original = site.metadata['unexpanded_positional_arguments']
+          return unless original && slot.fetch('position').is_a?(Integer)
+
+          metadata = site.metadata.except('argument_value_facts', 'argument_result_ids', 'forwarded_parameters', 'forwarded_rest').merge(original)
+          fallback = block_operand(graph, site.with(metadata: metadata), slot, signature)
+          return unless fallback && fallback != operand
+
+          receiver, fact, source = fallback
+          yield site, receiver, fact&.merge('origin' => 'possible_collection_input'), source&.merge('possible' => true)
         end
 
         def block_operand(graph, site, slot, signature = nil, rest_size = nil)

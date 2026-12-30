@@ -673,7 +673,7 @@ module Necropsy
         if zsuper
           metadata['arguments'] = incomplete_arguments
         else
-          record_call_arguments(metadata, context, @collection_flow.expanded_arguments(node, context))
+          record_call_arguments(metadata, context, node)
         end
         if !zsuper && RubyProtocols::ENUMERATOR_FACTORIES.include?(method_name)
           metadata['forwarded_enumerator_methods'] = enumerator_methods(arguments(node).first, context)

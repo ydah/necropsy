@@ -104,11 +104,10 @@ module Necropsy
         }
       end
 
-      def call_arguments(values, offset: 0)
-        return NO_ARGUMENTS if values.size <= offset
+      def call_arguments(values, offset: 0, complete: true)
+        return complete ? NO_ARGUMENTS : incomplete_arguments if values.size <= offset
 
         values = values.drop(offset) if offset.positive?
-        complete = true
         count = 0
         keywords = nil
         values.each do |argument|
