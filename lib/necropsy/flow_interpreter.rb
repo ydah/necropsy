@@ -373,9 +373,8 @@ module Necropsy
 
       receiver_fact = current_fact(receiver_fact)
       return transparent_wrapper(node) if transparent_wrapper?(node)
-      if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.origin == 'literal_array' &&
-         (entries = @container_entries[receiver_fact])
-        return array_endpoint(node.name, entries)
+      if arguments.empty? && ARRAY_READERS.include?(node.name) && receiver_fact&.kind == :container && receiver_fact.summary&.[]('type') == 'array'
+        return array_endpoint(node.name, receiver_fact)
       end
       return container_lookup(receiver_fact, arguments) if receiver_fact && %i[[] fetch dig values_at].include?(node.name)
       return callable_result(receiver_fact) if node.name == :call && receiver_fact
@@ -558,12 +557,14 @@ module Necropsy
       join_facts(values)
     end
 
-    def array_endpoint(name, entries)
-      values = if @native_array_methods.include?(name) && !entries.empty?
-                 [entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)]
-               else
-                 entries.values
-               end
+    def array_endpoint(name, receiver)
+      values = @joined_facts.fetch(receiver) { [receiver] }.flat_map do |source|
+        entries = @container_entries[source]
+        next [] if !entries || entries.empty?
+        next entries.values unless @native_array_methods.include?(name)
+
+        entries.fetch(name == :first ? '0' : (entries.size - 1).to_s)
+      end
       uncertain_join(:call_result, values)
     end
 
@@ -903,7 +904,7 @@ module Necropsy
         return ValueFact.unknown(:atom_budget) if sources.size > MAX_ATOMS
       end
       @joined_facts[fact] = sources.keys
-      @on_uncertain_join&.call(fact, @joined_facts[fact]) if @rest_names && fact.kind == :container
+      @on_uncertain_join&.call(fact, @joined_facts[fact]) if fact.kind == :container
       sources.each_key { |source| track_fact_dependency(source, fact) }
       fact
     end

@@ -312,4 +312,17 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     body = 'def start(cb); fn = ->(x) { x }; value = fn.call(nil); fn.call(value); take(*value, cb); end'
     expect(analyze(body)['Callback#to_proc']).not_to eq(:unreachable)
   end
+
+  [
+    'args = ARGV.empty? ? [cb] : [Other.new]; take(*args)',
+    'args = ARGV.empty? ? [] : [nil]; take(*args, cb)',
+    'opts = ARGV.empty? ? {cb: cb} : {cb: Other.new}; named(**opts)',
+    'items = ARGV.empty? ? [cb] : [Other.new]; take(items.first)',
+    'items = ARGV.empty? ? [Other.new, cb] : [Other.new]; take(items.last)'
+  ].each do |operation|
+    it "keeps a joined container visible without a rest parameter in #{operation}" do
+      findings = analyze("def start(cb); #{operation}; end")
+      expect([nil, :blocked]).to include(findings['Callback#to_proc'])
+    end
+  end
 end
