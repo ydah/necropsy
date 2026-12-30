@@ -608,4 +608,30 @@ RSpec.describe 'conversions of factory return values' do
       expect_conversions(ids)
     end
   end
+
+  [
+    ['item', 'item', 'Factory.build(Callback.new)'],
+    ['', '[Callback.new]', 'Factory.build.first'],
+    ['', '{ item: Callback.new }', 'Factory.build[:item]'],
+    ['', 'new', 'Callback.build']
+  ].each do |parameters, result, expression|
+    ['0.times { return Other.new }', ''].each do |block|
+      it "retains #{expression} when a #{block.empty? ? 'default' : 'block'} return is skipped" do
+        arguments = [parameters, ('flag = (return Other.new if ARGV.empty?)' if block.empty?)].compact.reject(&:empty?)
+        owner = result == 'new' ? 'Callback' : 'self'
+        ids = analyze("def #{owner}.build(#{arguments.join(', ')}); #{block}; #{result}; end", expression)
+        expect(ids & %w[Callback#to_proc Callback#to_s]).to be_empty
+      end
+    end
+  end
+
+  it 'keeps the supplied parameter and the alternative return of a short circuit' do
+    ids = analyze('def self.build(item = nil) = item || Callback.new', 'Factory.build(Other.new)')
+    expect(ids & %w[Other#to_proc Other#to_s]).to be_empty
+  end
+
+  it 'uses the matching local for either branch of a method result' do
+    ids = analyze('def self.build(left, right) = ARGV.empty? ? left : right', 'Factory.build(Callback.new, Other.new)')
+    expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+  end
 end

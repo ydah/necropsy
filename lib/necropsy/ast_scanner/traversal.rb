@@ -245,8 +245,7 @@ module Necropsy
       end
     end
 
-    def record_returned_arguments(signature, flow)
-      result = flow.return_fact
+    def record_returned_arguments(signature, flow, result)
       signature['returned_readers'] = flow.returned_readers if flow.returned_readers
       sources = @collection_flow.alternatives(result) || [result]
       choices = sources.map { |source| returned_entries(flow, source) }
@@ -438,20 +437,11 @@ module Necropsy
         @collection_flow.record_join(joined, exits << result)
         result = joined
       end
-      if result.exact_instance_types? || result.exact_class_object?
-        signature['conversion_return'] = result.to_h
-      elsif (slot = parameter_slot(nil, method_context, result))
-        signature['returned_parameter'] = slot
-      elsif (possible = @collection_flow.possible_receivers(result))
-        signature['conversion_return'] = possible
-      elsif result.readable_container?
-        record_returned_arguments(signature, method_context.flow_result)
-      elsif definition.kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
-        last = body.body.last
-        last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
-        if last.is_a?(Prism::CallNode) && last.name == :new && (!last.receiver || last.receiver.is_a?(Prism::SelfNode))
-          signature['relative_constructor_return'] = true
-        end
+      if !result.readable_container? && (choices = @collection_flow.alternatives(result))
+        returns = choices.map { |value| record_method_return({}, method_context, body, value) }.uniq
+        signature['return_choices'] = returns if returns.any? { |option| !option.empty? }
+      else
+        record_method_return(signature, method_context, body, result)
       end
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
@@ -462,6 +452,24 @@ module Necropsy
       @collection_flow.record_returned_calls(definition.graph_id, result)
     ensure
       @parameter_contexts&.delete(definition.graph_id) if parameters
+    end
+
+    def record_method_return(signature, method_context, body, result)
+      if result.exact_instance_types? || result.exact_class_object?
+        signature['conversion_return'] = result.to_h
+      elsif (slot = parameter_slot(nil, method_context, result))
+        signature['returned_parameter'] = slot
+      elsif result.readable_container?
+        record_returned_arguments(signature, method_context.flow_result, result)
+      elsif method_context.current_kind == :singleton_method && result.origin == 'call_result' && body.is_a?(Prism::StatementsNode)
+        last = body.body.last
+        last = last.arguments&.arguments&.first if last.is_a?(Prism::ReturnNode)
+        if last.is_a?(Prism::CallNode) && last.name == :new && (!last.receiver || last.receiver.is_a?(Prism::SelfNode)) &&
+           method_context.flow_result.fact_for(last).equal?(result)
+          signature['relative_constructor_return'] = true
+        end
+      end
+      signature
     end
 
     def visit_default_parameters(parameters, context)

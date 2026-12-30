@@ -595,7 +595,14 @@ module Necropsy
               pending << inner
               direct = true if mode == 'direct'
             end
-            results << yield(graph.method_signatures[target.graph_id], call, pending) unless direct
+            next if direct
+
+            signature = graph.method_signatures[target.graph_id]
+            if (choices = signature&.[]('return_choices'))
+              choices.each { |choice| results << yield(signature.merge(choice), call, pending) }
+            else
+              results << yield(signature, call, pending)
+            end
           end
         end
 
