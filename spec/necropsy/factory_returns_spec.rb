@@ -696,6 +696,26 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  [
+    ['def self.owner = Callback', 'Factory.owner.allocate'],
+    ['def self.make = Callback.allocate', 'Factory.make'],
+    ['def Other.new = Callback.allocate; def self.owner = Other', 'Factory.owner.new'],
+    ['def self.owner = Other; def Other.allocate = Callback.new', 'Factory.owner.allocate'],
+    ['def self.owner = Callback; def Callback.new = allocate', 'Factory.owner.new'],
+    ['def self.owner = Callback; def Callback.new = Other.new', 'Factory.owner.allocate']
+  ].each do |definition, expression|
+    it "converts #{expression} with #{definition}" do
+      ids = analyze(definition, expression)
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+      expect(ids).to include('Other#to_s')
+    end
+  end
+
+  it 'retains a class selected from a literal array when its reader has no Ruby definition' do
+    expect_conversions(analyze('', '[Callback, Other].first.new'))
+  end
+
   it 'does not assume that a returned class uses the native constructor' do
     ids = analyze(<<~RUBY, 'Factory.owner.new')
       def self.owner = Other

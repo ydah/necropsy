@@ -666,25 +666,26 @@ module Necropsy
           return unless fact
 
           calls = []
-          aliases = []
+          allocations = []
           native = fact.fetch('values').select do |name|
             kind, owner, metadata = receiver_from_fact(fact.merge('values' => [name]))
             typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
-            constructor_returns(graph, typed, calls, aliases)
+            constructor_returns(graph, typed, calls, allocations)
           end
           calls << [call, conversion_targets(graph, call)] if choices.size > 1
-          [calls, constructed_types(native, aliases)]
+          allocations = native if call.message == 'allocate'
+          [calls, constructed_types(native, allocations)]
         end
 
-        def constructed_types(owners, aliases)
+        def constructed_types(owners, allocations)
           return if owners.empty?
 
           fact = ValueFact.instance_types(owners)
-          fact = fact.with(summary: { 'native_alias_receivers' => aliases.uniq }) if aliases.any?
+          fact = fact.with(summary: { 'allocated_receivers' => allocations.uniq }) if allocations.any?
           fact.to_h
         end
 
-        def constructor_returns(graph, typed, calls, aliases)
+        def constructor_returns(graph, typed, calls, allocations)
           pending = [[typed, nil]]
           seen = {}.compare_by_identity
           native = false
@@ -696,7 +697,7 @@ module Necropsy
             targets = graph.method_lookup(site).targets
             native = true if targets.empty?
             resolved = resolve_return_aliases(graph, targets) do
-              aliases << typed.receiver_name
+              allocations << typed.receiver_name
               native = true
             end
             resolved.each do |target|
@@ -706,7 +707,7 @@ module Necropsy
               next unless signature['returns_super'] || signature['return_choices']&.any? { |choice| choice['returns_super'] }
 
               graph.call_sites_for_caller(target.graph_id).each do |inner|
-                pending << [inner, [site, parents]] if inner.receiver_kind == :super && inner.message == 'new'
+                pending << [inner, [site, parents]] if inner.receiver_kind == :super && inner.message == typed.message
               end
             end
           end
@@ -724,7 +725,7 @@ module Necropsy
 
             seen[source] = true
             each_bound_return_call(source, receiver) do |call|
-              if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call, receiver, elements))
+              if constructors && %w[new allocate].include?(call.message) && (constructor = returned_constructor(graph, call, receiver, elements))
                 calls, value = constructor
                 results << value if value
                 calls.each do |effective, matches, parents, owner|

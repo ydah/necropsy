@@ -140,9 +140,9 @@ module Necropsy
       fact.dig('summary', 'receiver_choices') || [fact]
     end
 
-    def self.native_alias_receivers(fact)
+    def self.allocated_receivers(fact)
       summary = fact['summary'] if fact.is_a?(Hash)
-      names = summary['native_alias_receivers'] if summary.is_a?(Hash)
+      names = summary['allocated_receivers'] if summary.is_a?(Hash)
       names if names.is_a?(Array)
     end
 
@@ -152,10 +152,10 @@ module Necropsy
         next unless %w[instance_types class_object].include?(kind)
 
         values = group.flat_map { |fact| fact.fetch('values') }
-        if group.any? { |fact| native_alias_receivers(fact) }
-          unproven = group.flat_map { |fact| fact.fetch('values') - Array(native_alias_receivers(fact)) }
+        if group.any? { |fact| allocated_receivers(fact) }
+          unproven = group.flat_map { |fact| fact.fetch('values') - Array(allocated_receivers(fact)) }
           proven = (values.uniq - unproven).sort
-          summary = { 'native_alias_receivers' => proven } if proven.any?
+          summary = { 'allocated_receivers' => proven } if proven.any?
         end
         new(kind: kind, values: values, summary: summary, origin: :possible_collection_input).to_h
       end

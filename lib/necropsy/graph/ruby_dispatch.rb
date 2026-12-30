@@ -479,7 +479,7 @@ module Necropsy
         return false unless owners
 
         if site.metadata['derived_via'] == 'rta_implicit'
-          proven = ValueFact.native_alias_receivers(site.metadata['receiver_value_fact'])
+          proven = ValueFact.allocated_receivers(site.metadata['receiver_value_fact'])
           owners -= proven if proven
         end
         owners.any? { |owner| !constructor_dispatch_exact?(owner, site) }

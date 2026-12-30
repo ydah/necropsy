@@ -240,7 +240,7 @@ module Necropsy
             record_argument_source(site.metadata, 'receiver:element', receiver_fact)
             (@element_reads ||= []) << [receiver_fact, node, site]
           end
-          if site&.message == 'new'
+          if %w[new allocate].include?(site&.message)
             record_argument_source(site.metadata, 'receiver:class', receiver_fact)
             choices = possible_receivers(receiver_fact)
             site.metadata['constructor_choices'] = choices if choices
