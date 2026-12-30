@@ -55,9 +55,26 @@ module Necropsy
     end
 
     def edge_issues
-      graph.edges.filter_map do |edge|
-        issue('edge_has_no_evidence', "#{edge.caller_id}->#{edge.callee_id}") if edge.evidences.empty?
+      errors = []
+      edges = graph.store.physical_edges
+      incoming = graph.store.incoming_edges
+      edges.each do |caller, callees|
+        caller_node = graph.nodes.exact(caller)
+        callees.each do |callee, ids|
+          errors << issue('edge_endpoint_missing', "#{caller}->#{callee}") unless caller_node && graph.nodes.exact(callee)
+          errors << issue('edge_has_no_evidence', "#{caller}->#{callee}") if ids.empty?
+          ids.each do |id|
+            errors << issue('edge_evidence_missing', "#{caller}->#{callee} (#{id})") unless graph.evidence_record(id)
+          end
+          errors << issue('incoming_edge_mismatch', "#{caller}->#{callee}") unless incoming.dig(callee, caller) == ids
+        end
       end
+      incoming.each do |callee, callers|
+        callers.each_key do |caller|
+          errors << issue('incoming_edge_mismatch', "#{caller}->#{callee}") unless edges.dig(caller, callee)
+        end
+      end
+      errors
     end
 
     def finding_issues
