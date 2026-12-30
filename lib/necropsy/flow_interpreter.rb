@@ -284,7 +284,10 @@ module Necropsy
       end
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
-      invalidate_block_effects(node.block, receiver_fact, arguments) if node.block.is_a?(Prism::BlockNode)
+      if node.block.is_a?(Prism::BlockNode)
+        iteration = node.name if node.receiver.is_a?(Prism::ArrayNode) && arguments.empty?
+        invalidate_block_effects(node.block, receiver_fact, arguments, iteration)
+      end
       return callable_result(receiver_fact) if lambda
 
       invalidate_mutable_fact(receiver_fact) if mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
@@ -548,6 +551,8 @@ module Necropsy
     end
 
     def evaluate_unsupported(node)
+      return @locals.fetch(:it) if node.type == :it_local_variable_read_node && @locals.key?(:it)
+
       written_names = local_writes(node)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
       evaluate_children(node)
@@ -589,14 +594,29 @@ module Necropsy
       receiver if receiver.is_a?(Prism::LambdaNode)
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments)
+    def iteration_parameter(block, iteration)
+      return unless %i[each map collect filter filter_map reject select flat_map reverse_each].include?(iteration)
+
+      case block.parameters&.type
+      when :numbered_parameters_node
+        :_1 if block.parameters.maximum == 1
+      when :it_parameters_node
+        :it
+      when :block_parameters_node
+        parameters = block.parameters.parameters
+        parameter = parameters&.requireds&.first
+        parameter.name if parameter.is_a?(Prism::RequiredParameterNode) && parameters.compact_child_nodes.one?
+      end
+    end
+
+    def invalidate_block_effects(block, call_receiver, arguments, iteration = nil)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
       writes = {}
       mutation_receivers = []
       ambiguous_mutation = false
-      local_assignments = false
+      evaluate_body = false
       until pending.empty?
         node, depth, invoked = pending.pop
         consume_step!
@@ -605,7 +625,7 @@ module Necropsy
         depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
         if LOCAL_WRITE.match?(node.type)
           writes[node.name] = true if node.depth >= depth
-          local_assignments = true if node.depth.zero?
+          evaluate_body = true if node.depth.zero?
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
           captured_results << node if fact && %i[unknown instance_types class_object container].include?(fact.kind)
@@ -632,7 +652,14 @@ module Necropsy
         fact = captures[read.name]
         locals[read.name] ||= fact.origin == 'call_result' && !writes.key?(read.name) ? fact : uncertain_join(:block_capture, [fact])
       end
-      evaluate_callable(block, locals: locals) if local_assignments && block.is_a?(Prism::BlockNode)
+      if iteration && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block, iteration))
+        element = join_facts(entries.values)
+        if %i[instance_types class_object container].include?(element.kind)
+          locals[parameter] = element
+          evaluate_body = true
+        end
+      end
+      evaluate_callable(block, locals: locals) if evaluate_body && block.is_a?(Prism::BlockNode)
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
         invalidate_yielded_facts([*captures.values, call_receiver, *@value_facts.values_at(*arguments)])

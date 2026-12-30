@@ -140,4 +140,32 @@ RSpec.describe 'Invalidation of reflective flow facts' do
         .not_to include(['Namespace::Runner#run', :unreachable])
     end
   end
+
+  [
+    '[Callback.new].each { |callback| [1].map(&callback) }',
+    '[Callback.new].map { [1].map(&_1) }',
+    '[Callback.new].each { [1].map(&it) }',
+    '[Callback.new].each { |object| copy = object; [1].map(&copy) }',
+    '[Other.new].each { |object| object = Callback.new; [1].map(&object) }',
+    '[[Callback.new]].each { |items| [1].map(&items[0]) }'
+  ].each do |code|
+    it "tracks one block parameter in #{code}" do
+      if code.include?('&it)') && Prism.parse(code).value.statements.body.first.block.parameters&.type != :it_parameters_node
+        skip 'Prism does not parse implicit it parameters'
+      end
+      source = <<~RUBY
+        class Callback
+          def to_proc = ->(v) { v }
+        end
+        class Other
+          def to_proc = ->(v) { v }
+        end
+        #{code}
+      RUBY
+      with_project(files: { 'bin/run.rb' => source }) do |root|
+        report = Necropsy.analyze(root: root)
+        expect(report.findings.map { |finding| finding.node.symbol_id }).to eq(['Other#to_proc'])
+      end
+    end
+  end
 end
