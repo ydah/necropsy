@@ -78,11 +78,16 @@ module Necropsy
     DEFINE_METHOD_DISPATCH = [:define_method, *DYNAMIC_SENDS].freeze
     private_constant :DEFINE_METHOD_DISPATCH
     MODULE_RELATION_MACROS = %i[include prepend extend].freeze
-    CORE_CONSTANTS = %w[Object Class Module Kernel Struct Data Enumerable Comparable].freeze
-    ARRAY_REOPENING_CALLS = %i[
-      prepend class_eval class_exec module_eval module_exec define_method alias_method remove_method undef_method
-    ].freeze
-    private_constant :ARRAY_REOPENING_CALLS
+    CORE_CONSTANTS = %w[Object Class Module Kernel Struct Data Array Enumerable Comparable].freeze
+    INHERITED_ARRAY_ITERATORS = %i[filter_map flat_map].freeze
+    SINGLE_METHOD_CHANGES = %i[define_method alias_method].freeze
+    MULTIPLE_METHOD_CHANGES = %i[attr attr_reader attr_accessor remove_method undef_method public protected private].freeze
+    OPAQUE_METHOD_CHANGES = %i[include prepend eval class_eval class_exec module_eval module_exec instance_eval instance_exec].freeze
+    REFLECTIVE_METHOD_CHANGES = (SINGLE_METHOD_CHANGES + MULTIPLE_METHOD_CHANGES + OPAQUE_METHOD_CHANGES + DYNAMIC_SENDS).freeze
+    NESTED_CHANGES = /const_|remove_const|\b(?:#{REFLECTIVE_METHOD_CHANGES.join('|')})\b/
+    NESTED_ARRAY_DECLARATIONS = /\b(?:alias|undef)\b|\bdef[\s\\]+(?:#{FlowInterpreter::ARRAY_ITERATORS.join('|')})\b/
+    private_constant :INHERITED_ARRAY_ITERATORS, :SINGLE_METHOD_CHANGES, :MULTIPLE_METHOD_CHANGES, :OPAQUE_METHOD_CHANGES,
+                     :REFLECTIVE_METHOD_CHANGES, :NESTED_CHANGES, :NESTED_ARRAY_DECLARATIONS
     LIFECYCLE_HOOKS = {
       class: %w[inherited],
       new: %w[inherited],
@@ -232,8 +237,8 @@ module Necropsy
       @unresolved_constant_writes = Set.new
       @uncertain_constant_ancestry = Set.new
       @const_get_overrides = Set.new
-      @array_reopenings = []
-      @native_array_iteration = false
+      @array_method_changes = []
+      @native_array_iterators = []
       @dynamic_const_get_override = false
       @const_get_lookup = method(:reflected_constant_fact)
       @constant_mixins = {}
@@ -281,9 +286,7 @@ module Necropsy
       rescue EncodingError, SystemStackError
         next
       end
-      @native_array_iteration = !class_data.key?('Array') && @array_reopenings.none? do |name, nesting|
-        name.delete_prefix('::') == 'Array' || constant_namespace(constant_fact_for(name, nesting)) == 'Array'
-      end
+      @native_array_iterators = native_array_iterators
       failures
     end
 
@@ -308,7 +311,7 @@ module Necropsy
         constant_resolver: ->(constant) { resolve_candidate_group(constant_candidates(constant, nesting)) },
         constant_lookup: ->(constant) { constant_fact_for(constant, nesting) },
         const_get_lookup: @const_get_lookup,
-        native_array_iteration: @native_array_iteration,
+        native_array_iterators: @native_array_iterators,
         on_uncertain_join: @collection_flow&.method(:record_join),
         allow_constant_writes: false
       ).analyze(node)
@@ -341,16 +344,20 @@ module Necropsy
           index_macro_override(node, node.receiver, nesting, owner, file)
         end
         mark_const_get_override(node.receiver, nesting, owner) if node.name == :const_get
-        index_nested_constant_changes(node)
+        index_array_method_declaration(node, nesting, owner)
+        index_nested_changes(node, nesting, owner)
         return
       when Prism::SingletonClassNode
         index_singleton_macros(node.body, node.expression, nesting, owner, file)
         mark_const_get_override(node.expression, nesting, owner)
-        index_nested_constant_changes(node)
+        index_nested_changes(node, nesting)
         return
       when Prism::AliasMethodNode
         mark_const_get_override(nil, nesting, owner) if !literal_name?(node.new_name) || node.new_name.unescaped == 'const_get'
         index_enumerator_alias(owner, node.new_name, node.old_name)
+        index_array_method_declaration(node, nesting, owner)
+      when Prism::UndefNode
+        index_array_method_declaration(node, nesting, owner)
       when Prism::ClassNode, Prism::ModuleNode
         child_namespace = qualify_constant(constant_name(node.constant_path), nesting.first)
         if child_namespace
@@ -379,10 +386,7 @@ module Necropsy
         writes << [node.target, nil, nesting, file]
       when Prism::CallNode
         record_constant_mutation(node)
-        if node.receiver && (ARRAY_REOPENING_CALLS.include?(node.name) || DYNAMIC_SENDS.include?(node.name))
-          receiver = constant_name(node.receiver)
-          @array_reopenings << [receiver, nesting] if receiver
-        end
+        index_array_method_call(node, nesting, owner) if REFLECTIVE_METHOD_CHANGES.include?(node.name)
         case node.name
         when :extend, :class_eval, :module_eval, :instance_eval, :class_exec, :module_exec, :instance_exec
           mark_const_get_override(node.receiver, nesting, owner)
@@ -407,6 +411,71 @@ module Necropsy
       # Statements nested inside an expression can depend on runtime control flow.
       conditional ||= !node.is_a?(Prism::ProgramNode) && !node.is_a?(Prism::StatementsNode)
       node.compact_child_nodes.each { |child| index_constants(child, nesting, writes, file, conditional: conditional, owner: owner) }
+    end
+
+    def method_name_literal(node)
+      node.unescaped.to_sym if literal_name?(node)
+    end
+
+    def index_array_method_declaration(node, nesting, owner)
+      return unless owner
+
+      names = case node
+              when Prism::DefNode
+                return if node.receiver || !FlowInterpreter::ARRAY_ITERATORS.include?(node.name)
+
+                [node.name]
+              when Prism::AliasMethodNode then [method_name_literal(node.new_name)]
+              when Prism::UndefNode then node.names.map { |name| method_name_literal(name) }
+              end
+      index_array_method_changes("::#{owner}", nesting, names)
+    end
+
+    def index_array_method_call(node, nesting, owner)
+      receiver = node.receiver
+      target = if !receiver || receiver.is_a?(Prism::SelfNode)
+                 "::#{owner}" if owner
+               else
+                 constant_name(receiver)
+               end
+      return unless target
+
+      name = node.name
+      offset = 0
+      if DYNAMIC_SENDS.include?(name)
+        name = method_name_literal(arguments(node).first)
+        offset = 1
+      end
+      names = case name
+              when *SINGLE_METHOD_CHANGES then [method_name_literal(arguments(node)[offset])]
+              when *MULTIPLE_METHOD_CHANGES then arguments(node).drop(offset).map { |arg| method_name_literal(arg) }
+              when nil, *OPAQUE_METHOD_CHANGES, *DYNAMIC_SENDS then FlowInterpreter::ARRAY_ITERATORS
+              else return
+              end
+      index_array_method_changes(target, nesting, names)
+    end
+
+    def index_array_method_changes(target, nesting, names)
+      selectors = names.include?(nil) ? FlowInterpreter::ARRAY_ITERATORS : FlowInterpreter::ARRAY_ITERATORS & names
+      @array_method_changes << [target, nesting, selectors] unless selectors.empty?
+    end
+
+    def native_array_iterators
+      return FlowInterpreter::ARRAY_ITERATORS if @array_method_changes.empty?
+
+      invalidated = Set.new
+      @array_method_changes.each do |name, nesting, selectors|
+        owner = name.delete_prefix('::').delete_prefix('Object::')
+        fact = constant_fact_for(name, nesting)
+        if owner == 'Array' || fact.values.include?('Array') || fact.kind == :unknown
+          invalidated.merge(selectors)
+          # These Enumerable implementations call each to obtain their elements.
+          invalidated.merge(INHERITED_ARRAY_ITERATORS) if selectors.include?(:each)
+        elsif owner == 'Enumerable' || fact.values.include?('Enumerable')
+          invalidated.merge(selectors & INHERITED_ARRAY_ITERATORS)
+        end
+      end
+      FlowInterpreter::ARRAY_ITERATORS - invalidated.to_a
     end
 
     def index_enumerator_alias(owner, name, original)
@@ -459,20 +528,28 @@ module Necropsy
       end
     end
 
-    def index_nested_constant_changes(node)
+    def index_nested_changes(node, nesting, owner = nil)
       source = node.slice
-      return unless source.include?('const_') || source.include?('remove_const')
+      return unless NESTED_CHANGES.match?(source) || (owner && NESTED_ARRAY_DECLARATIONS.match?(source))
 
       pending = node.compact_child_nodes
       until pending.empty?
         child = pending.pop
-        if child.is_a?(Prism::CallNode)
+        case child
+        when Prism::CallNode
           record_constant_mutation(child)
+          index_array_method_call(child, nesting, owner) if REFLECTIVE_METHOD_CHANGES.include?(child.name)
           if %i[define_singleton_method alias_method define_method].include?(child.name) && literal_argument(child, index: 0) == 'const_get'
             @dynamic_const_get_override = true
           end
-        elsif child.is_a?(Prism::DefNode) && child.name == :const_get
-          @dynamic_const_get_override = true
+        when Prism::DefNode
+          @dynamic_const_get_override = true if child.name == :const_get
+          index_array_method_declaration(child, nesting, owner)
+        when Prism::AliasMethodNode, Prism::UndefNode
+          index_array_method_declaration(child, nesting, owner)
+        when Prism::SingletonClassNode
+          index_nested_changes(child, nesting)
+          next
         end
         pending.concat(child.compact_child_nodes)
       end

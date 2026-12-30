@@ -170,12 +170,49 @@ RSpec.describe 'Invalidation of reflective flow facts' do
   end
 
   [
+    'class Array; def hello = 1; end',
+    'class Array; def map = 1; end',
+    'class Array; def self.each = 1; end',
+    'module Nested; class Array; def each = 1; end; end',
+    'Array.send(:new)',
+    'Array.send(:define_method, :map) { 1 }',
+    'Array.alias_method(:copy_each, :each)',
+    ['class Array; def each = 1; end', :map]
+  ].each do |change, selector|
+    selector ||= :each
+    it "still tracks Array##{selector} yields after #{change}" do
+      source = <<~RUBY
+        class Callback
+          def to_proc = ->(value) { value }
+        end
+        [Callback.new].#{selector} { |callback| [1].map(&callback) }
+      RUBY
+      with_project(files: { 'lib/a_change.rb' => change, 'lib/z_use.rb' => source }) do |root|
+        report = Necropsy.analyze(root: root)
+        expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Callback#to_proc')
+      end
+    end
+  end
+
+  [
     ['lib/z_override.rb', 'class Array; def each = yield(Callback.new); end'],
     ['lib/z_override.rb', 'module Hooks; def each = yield(Callback.new); end; Array.prepend(Hooks)'],
     ['lib/z_override.rb', 'Array.class_eval { def each = yield(Callback.new) }'],
     ['lib/z_override.rb', 'List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }'],
+    ['lib/z_override.rb', 'module Hooks; List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }; end'],
+    ['lib/z_override.rb', 'Array.send(:define_method, :each) { |&block| block.call(Callback.new) }'],
+    ['lib/z_override.rb', 'operation = :define_method; Array.send(operation, :each) { |&block| block.call(Callback.new) }'],
+    ['lib/z_override.rb', 'name = :each; Array.define_method(name) { |&block| block.call(Callback.new) }'],
+    ['lib/z_override.rb', 'class Array; def iterate = yield(Callback.new); alias each iterate; end'],
+    ['lib/z_override.rb', 'class Array; def iterate = yield(Callback.new); alias_method :each, :iterate; end'],
+    ['lib/z_override.rb', 'def install; Array.define_method(:each) { |&block| block.call(Callback.new) }; end; install'],
+    ['lib/z_override.rb', 'class Array; def self.install; def each = yield(Callback.new); end; end; Array.install'],
+    ['lib/a_override.rb', 'List = Array; List.define_method(:each) { |&block| block.call(Callback.new) }; List = Class.new'],
+    ['lib/z_override.rb', 'class Array; def map = yield(Callback.new); end', :map],
+    ['lib/z_override.rb', 'class Array; def each = yield(Callback.new); end', :filter_map],
+    ['lib/z_override.rb', 'module Enumerable; def flat_map = yield(Callback.new); end', :flat_map],
     ['spec/override_spec.rb', 'class Array; def each = yield(Callback.new); end']
-  ].each do |file, override|
+  ].each do |file, override, selector|
     it "does not assume literal yields after #{override} in #{file}" do
       code = <<~RUBY
         class Callback
@@ -184,7 +221,7 @@ RSpec.describe 'Invalidation of reflective flow facts' do
         class Other
           def fire = 2
         end
-        [Other.new].each { |item| item.fire }
+        [Other.new].#{selector || :each} { |item| item.fire }
       RUBY
       with_project(files: { 'bin/run.rb' => code, file => override }) do |root|
         report = Necropsy.analyze(root: root)
