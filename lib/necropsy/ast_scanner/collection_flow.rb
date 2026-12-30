@@ -146,6 +146,19 @@ module Necropsy
         (@splat_ids ||= {})[[operand, fact]] = site.call_site_id
       end
 
+      def element_value(node, context, metadata)
+        fact = context.argument_fact(node) || context.flow_result&.conversion_facts&.[](node)
+        return fact.to_h if fact&.exact_instance_types? || fact&.exact_class_object?
+        return if fact&.exact
+
+        value = possible_receivers(fact) || ValueFact.unknown(:element_write).to_h
+        if (source = source_key(node, fact))
+          key = metadata['argument_result_ids']&.find { |_, input| input.equal?(source) }&.first
+          value['argument_result'] = key || record_argument_source(metadata, "item:#{node.location.start_offset}", source)
+        end
+        value
+      end
+
       def record_argument_result(metadata, position, node, fact)
         key = source_key(node, fact)
         record_argument_source(metadata, position, key) if key
@@ -527,19 +540,6 @@ module Necropsy
             { operation => args.first.elements.map(&) }
           end
         end
-      end
-
-      def element_value(node, context, metadata)
-        fact = context.argument_fact(node) || context.flow_result&.conversion_facts&.[](node)
-        return fact.to_h if fact&.exact_instance_types? || fact&.exact_class_object?
-        return if fact&.exact
-
-        value = possible_receivers(fact) || ValueFact.unknown(:element_write).to_h
-        if (source = source_key(node, fact))
-          key = metadata['argument_result_ids']&.find { |_, input| input.equal?(source) }&.first
-          value['argument_result'] = key || record_argument_source(metadata, "item:#{node.location.start_offset}", source)
-        end
-        value
       end
 
       def element_index(node, context)

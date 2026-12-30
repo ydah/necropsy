@@ -10,6 +10,7 @@ RSpec.describe 'element conversions through a returned parameter' do
     ['items[0] = Data.replacement; items', 'Data.wrap([A.new, B.new]).first', %w[C]],
     ['items', 'Data.wrap({"a" => Data.replacement})["a"]', %w[C]],
     ['items', 'Data.wrap([Data.replacement]).first', %w[C]],
+    ['items', 'Data.wrap({a: ARGV.empty? ? A.new : Data.replacement})[:a]', %w[A C]],
     ['items[:a] = Data.replacement; items', 'result = Data.wrap(Data.hash); result[:a] = B.new; result[:a]', %w[B]],
     ['return items if ARGV.empty?; items[:a] = Data.replacement; items', 'Data.wrap(Data.hash)[:a]', %w[A C]],
     ['items', 'Data.wrap(Data.recursive)[:a]', %w[A]]
@@ -54,6 +55,18 @@ RSpec.describe 'element conversions through a returned parameter' do
           expect(candidates).to match_array((%w[A B C] - used).map { |name| "#{name}#to_s" })
         end
       end
+    end
+  end
+
+  it 'leaves unrelated scalar hash values out of the exported graph' do
+    files = {
+      'lib/data.rb' => 'class Data; def self.wrap(items) = nil; end',
+      'bin/run.rb' => "require_relative '../lib/data'\nData.wrap({ a: 'not-a-receiver' })"
+    }
+    with_project(files: files) do |root|
+      report = Necropsy.analyze(root: root)
+      expect_valid_analysis(report)
+      expect(JSON.generate(report.to_h(include_graph: true))).not_to include('not-a-receiver')
     end
   end
 end

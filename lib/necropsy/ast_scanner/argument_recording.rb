@@ -483,10 +483,9 @@ module Necropsy
         end
       end
       literal.each do |(kind, name), node|
-        next unless (item = entries.dig(kind, name)) && !item['exact']
+        next if fact.summary.dig('entries', kind, name, 'exact')
 
-        key = @collection_flow.record_argument_result(metadata, "item:#{node.location.start_offset}", node, context.argument_fact(node))
-        entries.fetch(kind)[name] = item.merge('argument_result' => key) if key
+        entries.fetch(kind)[name] = @collection_flow.element_value(node, context, metadata)
       end
       value
     end
@@ -495,7 +494,9 @@ module Necropsy
       return fact.to_h if fact&.exact_class_object? || (fact&.readable_container? && fact.summary['type'] == 'array')
 
       if fact&.exact && fact.kind == :container && fact.summary&.[]('type') == 'hash' && (entries = fact.summary['entries'])
-        entries = entries.transform_values { |group| group.transform_values { |item| item unless %w[container callable_set].include?(item['kind']) } }
+        entries = entries.transform_values do |group|
+          group.transform_values { |item| item if %w[instance_types class_object].include?(item['kind']) || item.dig('summary', 'receiver_choices') }
+        end
         return fact.to_h.merge('summary' => fact.summary.merge('entries' => entries))
       end
       return compact_receiver_fact(fact) if fact&.exact
