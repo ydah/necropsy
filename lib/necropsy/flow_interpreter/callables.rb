@@ -15,7 +15,11 @@ module Necropsy
       @invalidated_facts = previous_invalidations.dup
       @return_facts = [] if local_returns
       names = block_local_names(node)
-      if (invocation = @lambda_arguments&.delete(node))
+      invocation = @lambda_arguments&.delete(node)
+      deferred = (stored && !invocation) || @generated_definition_depth
+      previous_overrides = @callable_overrides
+      @callable_overrides = previous_overrides&.transform_values(&:dup) if deferred
+      if invocation
         arguments, updates = invocation
         locals = lambda_locals(node, arguments)
       elsif stored
@@ -53,6 +57,7 @@ module Necropsy
       @invalidated_facts = previous_invalidations
       @reads_capture ||= previous_reads
       @rescue_scope = previous_scope
+      @callable_overrides = previous_overrides if deferred
       @external_mutable_facts = previous_mutable_constants
     end
 
@@ -61,6 +66,64 @@ module Necropsy
 
       return_fact = receiver_fact.summary&.fetch('return_fact', nil)
       return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:call_result)
+    end
+
+    def record_callable_override(receiver, name, body, possible:)
+      tables = (@callable_overrides ||= {}.compare_by_identity)
+      overrides = (tables[receiver] ||= {})
+      # A missing expression retains the native result as a possibility.
+      values = possible || @possible_override ? overrides.fetch(name, [nil]) : []
+      expression = override_expression(name, body) if body.is_a?(Prism::StatementsNode) && body.body.one?
+      overrides[name] = values | [expression]
+      true
+    end
+
+    def invoke_callable(node, receiver, arguments)
+      expressions = @callable_overrides&.dig(receiver, node.name)
+      if expressions
+        values = expressions.filter_map do |expression|
+          next unless expression
+
+          next evaluate(expression) if expression.is_a?(Prism::LambdaNode)
+
+          delegated = callable_return_call(node, expression)
+          delegated || (evaluate(expression) if literal_result?(expression))
+        end
+        if values.size == expressions.size
+          return values.one? ? values.first : uncertain_join(:call_result, values)
+        end
+      end
+
+      stored = @stored_lambdas&.[](receiver)
+      original = if COPY_OR_IDENTITY.include?(node.name)
+                   node.name == :itself ? receiver : copy_literal_callable(receiver, node.name)
+                 elsif stored && @block_scopes.none? { |scope, _| scope.equal?(stored.first) }
+                   stored_lambda_result(*stored, arguments, receiver, !expressions.nil?)
+                 else
+                   callable_result(receiver)
+                 end
+      expressions ? uncertain_join(:call_result, [original, *values]) : original
+    end
+
+    def callable_return_call(invocation, expression)
+      return unless expression.is_a?(Prism::CallNode) && !expression.arguments && !expression.block &&
+                    !expression.safe_navigation? && constant_name(expression.receiver)
+
+      calls = (@callable_return_calls ||= {}.compare_by_identity)
+      results = (calls[invocation] ||= {}.compare_by_identity)
+      results[expression] ||= ValueFact.unknown(:call_result)
+    end
+
+    def copy_literal_callable(receiver, name)
+      copy = receiver.dup
+      stored = @stored_lambdas&.[](receiver)
+      result = @callable_returns&.[](receiver)
+      @stored_lambdas[copy] = stored if stored
+      @callable_returns[copy] = result if result
+      if name == :clone && (overrides = @callable_overrides&.[](receiver))
+        @callable_overrides[copy] = overrides.dup
+      end
+      copy
     end
 
     def invokes_stored_lambda?(node, depth)
@@ -104,7 +167,7 @@ module Necropsy
       locals
     end
 
-    def stored_lambda_result(node, slots, dynamic, arguments, receiver)
+    def stored_lambda_result(node, slots, dynamic, arguments, receiver, overridden)
       previous_returns = @return_facts
       previous_replay = @replaying
       @return_facts = []
@@ -118,7 +181,6 @@ module Necropsy
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
-      overridden = @literal_overrides&.key?(receiver)
       if dynamic
         @replaying = true
         @invocation_values ||= {}.compare_by_identity

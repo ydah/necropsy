@@ -787,6 +787,16 @@ module Necropsy
       record_symbol_reference(node, context)
       record_symbol_to_proc(node, context)
       call_sites.concat(sites)
+      returned_calls = context.flow_result&.callable_return_calls
+      returned_calls&.[](node)&.each do |expression, fact|
+        # Attribute the delegated call to the invocation so factory returns can follow it.
+        site = build_call_site(expression, context, source_node: node)
+        next unless site
+
+        record_instantiation(expression, context, site)
+        call_sites << site
+        @collection_flow.record_producer(fact, site)
+      end
       record_reflected_method_changes(node, context, sites) if DYNAMIC_SENDS.include?(node.name)
       record_dynamic_dispatch(node, context) if (sites.empty? || sites.first.dynamic) && unresolved_dynamic_dispatch?(node)
 

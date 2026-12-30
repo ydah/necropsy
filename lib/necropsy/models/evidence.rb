@@ -200,11 +200,11 @@ module Necropsy
 
   FlowResult = Data.define(
     :receiver_facts, :value_facts, :return_fact, :issues, :steps, :constant_facts, :super_locals, :rest_writes,
-    :literal_containers, :definition_captures, :returned_readers, :conversion_facts
+    :literal_containers, :definition_captures, :returned_readers, :conversion_facts, :callable_return_calls
   ) do
     def initialize(receiver_facts: {}, value_facts: {}, return_fact: ValueFact.unknown(:no_direct_return), issues: [], steps: 0,
                    constant_facts: {}, super_locals: nil, rest_writes: nil, literal_containers: nil, definition_captures: nil, returned_readers: nil,
-                   conversion_facts: nil)
+                   conversion_facts: nil, callable_return_calls: nil)
       receiver_facts = receiver_facts.dup.compare_by_identity.freeze
       value_facts = value_facts.dup.compare_by_identity.freeze
       super_locals = super_locals&.freeze
@@ -212,6 +212,7 @@ module Necropsy
       literal_containers = literal_containers&.freeze
       returned_readers = returned_readers&.freeze
       conversion_facts = conversion_facts&.freeze
+      callable_return_calls = callable_return_calls&.transform_values(&:freeze)&.freeze
       issues = Array(issues).map(&:to_s).uniq.sort.freeze
       steps = Integer(steps)
       constant_facts = constant_facts.transform_keys(&:to_s).freeze

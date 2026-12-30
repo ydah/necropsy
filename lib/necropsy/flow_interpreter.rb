@@ -15,6 +15,7 @@ module Necropsy
     REFLECTIVE_CALLS = %i[method public_method instance_method public_instance_method].freeze
     SEND_CALLS = %i[send public_send __send__].freeze
     LAMBDA_CALLS = %i[call [] === yield].freeze
+    COPY_OR_IDENTITY = %i[itself dup clone].freeze
     ARRAY_ITERATORS = %i[each map collect filter filter_map reject select flat_map reverse_each].freeze
     ARRAY_READERS = %i[first last].freeze
     ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
@@ -68,6 +69,7 @@ module Necropsy
       @rest_writes = @rest_reads = nil
       @lambda_arguments = @stored_lambdas = @callable_returns = @yielded_arguments = nil
       @reads_capture = @replaying = @invocation_values = @invocation_receivers = nil
+      @possible_override = @callable_overrides = @callable_return_calls = nil
       @rest_steps = 0
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
@@ -100,6 +102,7 @@ module Necropsy
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
         conversion_facts: conversion_facts,
+        callable_return_calls: @callable_return_calls,
         super_locals: @super_locals,
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
@@ -386,11 +389,14 @@ module Necropsy
 
     def evaluate_branch(branch, locals = @locals)
       previous = @locals
+      possible_override = @possible_override
+      @possible_override = true
       @locals = locals.dup
       value = evaluate(branch)
       [value, @locals, transfer?(value) ? value.kind : nil]
     ensure
       @locals = previous
+      @possible_override = possible_override
     end
 
     def implicit_branch
@@ -525,10 +531,9 @@ module Necropsy
       end
       return callable_result(receiver_fact) if lambda
 
-      if @stored_lambdas && LAMBDA_CALLS.include?(node.name) && (stored = @stored_lambdas[receiver_fact])
-        return callable_result(receiver_fact) if @block_scopes.any? { |scope, _| scope.equal?(stored.first) }
-
-        return stored_lambda_result(*stored, arguments, receiver_fact)
+      if receiver_fact&.origin == 'literal_callable' &&
+         (LAMBDA_CALLS.include?(node.name) || (arguments.empty? && COPY_OR_IDENTITY.include?(node.name)))
+        return invoke_callable(node, receiver_fact, arguments)
       end
 
       mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
@@ -546,9 +551,7 @@ module Necropsy
         element = rest_element(node, receiver_fact, arguments)
         return element if element
       end
-      if arguments.empty? && %i[itself dup clone].include?(node.name) && receiver_fact && receiver_fact.kind != :container
-        return receiver_fact if @stored_lambdas&.key?(receiver_fact)
-
+      if arguments.empty? && COPY_OR_IDENTITY.include?(node.name) && receiver_fact && receiver_fact.kind != :container
         return uncertain_join(:call_result, [receiver_fact])
       end
 
@@ -1033,8 +1036,11 @@ module Necropsy
         when :declaration
           target = enclosing_scope_children(node).first
           if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
+            receiver = @locals[target.name]
+            next if stored && receiver&.origin == 'literal_callable'
+
             name = node.is_a?(Prism::DefNode) ? node.name : nil
-            record_literal_override(@locals[target.name], name, node.body)
+            record_literal_override(receiver, name, node.body, possible: true)
           end
         when :capture
           if node.depth >= depth

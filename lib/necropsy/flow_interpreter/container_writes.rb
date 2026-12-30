@@ -6,25 +6,30 @@ module Necropsy
 
     private
 
-    def record_literal_override(receiver, name, body = nil)
+    def record_literal_override(receiver, name, body = nil, possible: false)
+      if receiver&.origin == 'literal_callable' && (LAMBDA_CALLS.include?(name) || COPY_OR_IDENTITY.include?(name))
+        return record_callable_override(receiver, name, body, possible: possible)
+      end
+
       overrides = literal_override_table(receiver)
       return unless overrides
 
       values = (overrides[name] ||= [])
-      if body.is_a?(Prism::StatementsNode)
-        value = if %i[initialize_clone initialize_copy].include?(name)
-                  body
-                else
-                  result = body.body.last
-                  result.is_a?(Prism::ReturnNode) ? result.arguments&.arguments&.first : result
-                end
-        overrides[name] = values | [value] if value
-      end
+      value = override_expression(name, body)
+      overrides[name] = values | [value] if value
       true
     end
 
+    def override_expression(name, body)
+      return unless body.is_a?(Prism::StatementsNode)
+      return body if %i[initialize_clone initialize_copy].include?(name)
+
+      result = body.body.last
+      result.is_a?(Prism::ReturnNode) ? result.arguments&.arguments&.first : result
+    end
+
     def literal_override_table(receiver)
-      return unless @literal_containers&.key?(receiver) || @stored_lambdas&.key?(receiver)
+      return unless @literal_containers&.key?(receiver)
 
       @literal_overrides ||= {}.compare_by_identity
       @literal_overrides[receiver] ||= {}

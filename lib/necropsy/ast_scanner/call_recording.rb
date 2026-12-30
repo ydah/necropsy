@@ -13,7 +13,8 @@ module Necropsy
       [build_call_site(node, context)]
     end
 
-    def build_call_site(node, context, message_override: nil, reflective: DYNAMIC_SENDS.include?(node.name))
+    def build_call_site(node, context, message_override: nil, reflective: DYNAMIC_SENDS.include?(node.name),
+                        source_node: node)
       message = node.name&.to_s
       dynamic = false
       receiver_fact = context.flow_result&.fact_for(node.receiver)
@@ -74,7 +75,7 @@ module Necropsy
         metadata['enumerator_limit'] = count.value if count.is_a?(Prism::IntegerNode) && metadata['enumerator_methods'].intersect?(%w[first take])
       end
       site = scanned_call_site(
-        source_node: node,
+        source_node: source_node,
         context: context,
         role: :call,
         message: message,
