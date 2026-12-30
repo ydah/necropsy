@@ -442,19 +442,21 @@ module Necropsy
     end
 
     def collection_argument_fact(fact, context, metadata)
-      return unless fact&.readable_container?
+      return unless fact&.readable_container? || fact&.origin == 'mixed_join'
 
       choices = @collection_flow.alternatives(fact) unless context.flow_result&.literal_containers&.key?(fact)
-      if choices&.size&.between?(2, FlowInterpreter::MAX_ATOMS) && choices.all?(&:readable_container?)
-        values = choices.map { |choice| literal_argument_fact(choice, context, metadata) }.uniq
-        if values.any?
-          return values.first if values.one?
+      if choices&.size&.between?(2, FlowInterpreter::MAX_ATOMS) && choices.all? { |choice| choice.readable_container? || choice.kind == :nil }
+        values = choices.map { |choice| literal_argument_fact(choice, context, metadata) unless choice.kind == :nil }.uniq
+        return values.first if values.size == 1
 
-          return fact.to_h.merge('summary' => fact.summary.merge('collection_choices' => values))
-        end
+        summary = { 'collection_choices' => values }
+        return fact.to_h.merge('summary' => fact.summary.merge(summary)) if fact.readable_container?
+
+        return ValueFact.new(kind: :container, exact: false, nilable: choices.any?(&:nilable),
+                             origin: :possible_collection_input, summary: summary).to_h
       end
 
-      literal_argument_fact(fact, context, metadata)
+      literal_argument_fact(fact, context, metadata) if fact.readable_container?
     end
 
     def literal_argument_fact(fact, context, metadata)

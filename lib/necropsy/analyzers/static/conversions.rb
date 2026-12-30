@@ -111,7 +111,10 @@ module Necropsy
             end
             conversion_result(graph, producer, binding: receiver)
           end
-          return direct if pending
+          if pending
+            # A conditional expression can have just one identifiable producer and another unknown path.
+            return direct || (ValueFact.unknown(:possible_collection_input).to_h if id.is_a?(Array) && id.size == 1)
+          end
           return results.first unless id.is_a?(Array)
 
           ValueFact.possible_receivers(results << direct)
@@ -637,7 +640,7 @@ module Necropsy
 
           results = requests.map { |producer, owner| conversion_result(graph, producer, elements: false, binding: owner) }
           results << direct if direct
-          results.one? ? results.first : ValueFact.possible_receivers(results)
+          results.size == 1 ? results.first : ValueFact.possible_receivers(results)
         end
 
         def argument_element_reader(reader, producer, read)
@@ -735,15 +738,16 @@ module Necropsy
           key = value&.[]('argument_result')
           return value unless key
 
-          results = Array(ids&.[](key)).map do |id|
+          sources = ids&.[](key)
+          results = Array(sources).map do |id|
             producer = graph.unique_call_site(id)
             receiver = default_call && producer ? return_receiver_binding(graph, producer.caller_id, default_call) : binding
             conversion_result(graph, producer, elements: false, binding: receiver)
           end
-          uncertain = results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
+          uncertain = sources.is_a?(Array) || results.empty? || results.any? { |result| !result || result['origin'] == 'possible_collection_input' }
           yield if block_given? && uncertain
           results << value if value['exact'] || value.dig('summary', 'receiver_choices')
-          results.size == 1 ? results.first : ValueFact.possible_receivers(results)
+          results.size == 1 && !sources.is_a?(Array) ? results.first : ValueFact.possible_receivers(results)
         end
 
         def returned_array_element(graph, call, values, index)

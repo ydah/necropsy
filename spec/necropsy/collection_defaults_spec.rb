@@ -41,6 +41,19 @@ RSpec.describe 'element conversions through returned collection parameters' do
     ['items', 'Factory.wrap(ARGV.empty? ? { selected: First.new, other: Unused.new } : { selected: Second.new })[:selected]',
      %w[First Second]],
     ['items', 'Factory.wrap(ARGV.empty? ? [First.new, Unused.new] : [Second.new]).first', %w[First Second]],
+    ['items = (ARGV.empty? ? [first] : { ignored: unused })', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['items = (ARGV.empty? ? nil : [first])', 'Factory.wrap&.first', %w[First], 'items', :blocked],
+    ['item = (ARGV.empty? ? first : ENV.fetch("X", nil)), items = [item]', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['item = (ARGV.empty? ? ENV.fetch("X", nil) : first), items = [item]', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['items = [ARGV.empty? ? first : ENV.fetch("X", nil)]', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['item = (ARGV.empty? ? first : unknown), items = [item]', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['item = (ARGV.empty? ? unknown : first), items = [item]', 'Factory.wrap.first', %w[First], 'items', :blocked],
+    ['items = (ARGV.empty? ? [first, unused] : nil)', 'Factory.wrap&.first', %w[First], 'items', :blocked],
+    ['item = first, items = (ARGV.empty? ? [item, unused] : nil)', 'Factory.forward&.first', %w[First], 'items', :blocked],
+    ['items: (ARGV.empty? ? { selected: first } : nil)', 'ChildFactory.forward&.dig(:selected)', %w[Second], 'items', :blocked],
+    ['item = first, items = (ARGV.empty? ? [item, unused] : nil)', 'Factory.wrap', %w[First], 'inner(items)', :blocked],
+    ['items', 'Factory.wrap(ARGV.empty? ? [First.new] : nil)&.first', %w[First], 'items', :blocked],
+    ['items = (ARGV.empty? ? [first] : nil)', 'Factory.wrap([Second.new])&.first', %w[Second]],
     ['items = (ARGV.empty? ? [first, unused] : [second])', 'Factory.wrap.first', %w[First Second]]
   ].each do |parameters, expression, expected, body, status|
     it "tracks converters in String(#{expression}) with #{parameters}" do
@@ -58,6 +71,7 @@ RSpec.describe 'element conversions through returned collection parameters' do
           def self.first = First.new
           def self.second = Second.new
           def self.unused = Unused.new
+          def self.unknown = ENV['X']
           def self.wrap(#{parameters}) = #{body || 'items'}
           def self.inner((one, _)) = one
           def self.forward(...) = wrap(...)
