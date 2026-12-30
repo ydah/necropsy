@@ -401,6 +401,8 @@ module Necropsy
       return callable_result(receiver_fact) if lambda
 
       if @stored_lambdas && LAMBDA_CALLS.include?(node.name) && (stored = @stored_lambdas[receiver_fact])
+        return callable_result(receiver_fact) if @block_scopes.any? { |scope, _| scope.equal?(stored.first) }
+
         return stored_lambda_result(*stored, arguments, receiver_fact)
       end
 
@@ -841,6 +843,7 @@ module Necropsy
             ambiguous_mutation = true
           end
         end
+        (invocations ||= []) << node if block.is_a?(Prism::BlockNode) && invokes_stored_lambda?(node, depth)
         lambda = invoked_lambda(node)
         if lambda
           evaluate_body = true
@@ -877,6 +880,7 @@ module Necropsy
         return
       end
 
+      invocations&.reverse_each { |call| join_branch_results([implicit_branch, evaluate_branch(call)]) }
       if block.is_a?(Prism::BlockNode)
         if (ambiguous_mutation || mutation_receivers.any?) && (iterator == :tap || captures.any? { |_, fact| fact&.readable_container? })
           # A write through a nested reference can affect an alias outside the block.

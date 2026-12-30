@@ -25,12 +25,9 @@ module Necropsy
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                                summary: { 'return_fact' => value.to_h })
       if slots || updates
-        changes = locals.reject { |name, before| before.equal?(after[name]) || slots&.key?(name) }
         updates ||= {}.compare_by_identity
-        changes.each do |name, before|
-          updates[before] = after[name] if before&.readable_container? && after[name]&.origin == 'container_write'
-        end
-        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, updates] if slots && (node.parameters || changes.any?)
+        changed = capture_updates(locals, after, updates, slots)
+        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, !updates.empty?] if slots && (node.parameters || changed)
       end
       (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
       callable
@@ -41,11 +38,29 @@ module Necropsy
       @external_mutable_facts = previous_mutable_constants
     end
 
+    def capture_updates(locals, after, updates, slots = nil)
+      changed = false
+      locals.each do |name, before|
+        next if before.equal?(after[name]) || slots&.key?(name)
+
+        changed = true
+        updates[before] = after[name] if before&.readable_container? && after[name]&.origin == 'container_write'
+      end
+      changed
+    end
+
     def callable_result(receiver_fact)
       return @callable_returns[receiver_fact] if @callable_returns&.key?(receiver_fact)
 
       return_fact = receiver_fact.summary&.fetch('return_fact', nil)
       return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:call_result)
+    end
+
+    def invokes_stored_lambda?(node, depth)
+      return false unless @stored_lambdas && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.arguments && !node.block
+
+      receiver = node.receiver
+      receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth && @stored_lambdas.key?(@locals[receiver.name])
     end
 
     def invoked_lambda(node)
@@ -75,13 +90,19 @@ module Necropsy
       locals
     end
 
-    def stored_lambda_result(node, slots, updates, arguments, receiver)
+    def stored_lambda_result(node, slots, writes_containers, arguments, receiver)
       previous_returns = @return_facts
       @return_facts = []
       @block_scopes << [node, @locals]
       result = callable_result(receiver)
       overridden = @literal_overrides&.key?(receiver)
-      updates = include_unmodified_containers(updates.dup) if overridden
+      if writes_containers
+        inputs = @locals.merge(slots)
+        _, after = evaluate_branch(node.body, inputs)
+        updates = {}.compare_by_identity
+        capture_updates(inputs, after, updates, slots)
+        include_unmodified_containers(updates) if overridden
+      end
       writes = invalidate_block_effects(node, nil, arguments, updates: updates)
       locals = lambda_locals(node, arguments)
       slots.each do |name, slot|

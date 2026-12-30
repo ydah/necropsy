@@ -151,4 +151,25 @@ RSpec.describe 'conversions after lexical block writes' do
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
     end
   end
+
+  [
+    'candidate = value; edit = -> { items[0] = candidate }; candidate = Replacement.new; edit.call',
+    'edit = -> { items[0] = Replacement.new }; items = [value]; edit.call',
+    'edit = ->(item) { items[0] = item }; edit.call(value); edit.call(Replacement.new)',
+    'edit = -> { items << Replacement.new }; edit.call; items.shift; edit.call',
+    'edit = -> { items[0] = Replacement.new }; [value].each { |items| edit.call }',
+    'edit = -> { items[0] = Replacement.new }; value.tap { edit.call }'
+  ].each do |operation|
+    it "uses captured inputs at invocation in #{operation}" do
+      report = analyze("items = [value]; #{operation}", 'String(items[0])')
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  it 'bounds recursive updates to captured containers' do
+    report = analyze('items = [value]; edit = -> { items[0] = Replacement.new; edit.call if ARGV.any? }; edit.call', 'String(items[0])')
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#to_s')
+  end
 end
