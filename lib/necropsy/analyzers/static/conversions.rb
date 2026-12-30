@@ -462,9 +462,9 @@ module Necropsy
           slot = slot.merge('possible' => true) if site.metadata['possible_arguments']
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
           if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any? { |pos| !pos.is_a?(String) })
-            arities.each_size(site, requirement, id) do |call, projection, required, origins|
+            arities.each_size(site, requirement, id) do |call, projection, required, origins, keywords|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
-              operand = block_operand(graph, call, input, signature, projection)
+              operand = block_operand(graph, call, input, signature, projection, forwarded_keywords: keywords)
               yield(*operand, required, origins) if operand
             end
             return
@@ -476,17 +476,27 @@ module Necropsy
           yield(*operand) if operand
         end
 
-        def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil)
+        def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil)
           position = slot.fetch('position')
           array_path = slot['array_path']
+          keywords = site.metadata.dig('arguments', 'keywords')
+          excluded = site.metadata['forwarded_keywords_except']
           receiver = fact = source = forwarded = nil
           step = 0
           loop do
+            if (override = slot['keyword_overrides']&.[](position.to_s))
+              keyword, value = override
+              omitted = !excluded || excluded.include?(keyword) || (forwarded_keywords && !forwarded_keywords.include?(keyword))
+              if omitted && !keywords.include?(keyword)
+                receiver = "keyword_#{keyword}"
+                fact = value
+                break
+              end
+            end
             if position.is_a?(String)
               index = position
               receiver = "keyword_#{position}"
-              supplied = site.metadata.dig('arguments', 'keywords').include?(position)
-              excluded = site.metadata['forwarded_keywords_except']
+              supplied = keywords.include?(position)
               (forwarded ||= []) << position if excluded && !excluded.include?(position)
               fact = argument_result(graph, site, position, site.metadata.dig('keyword_value_facts', position), pending: pending) if supplied
             else
@@ -629,7 +639,7 @@ module Necropsy
             position = source.fetch('position')
             positions << (source['array_path'] ? [position, source['array_path']] : position)
             positions.concat(source.fetch('default_positions', []))
-            slot.merge!(source.slice('default', 'default_source', 'trailing', 'possible'))
+            slot.merge!(source.slice('default', 'default_source', 'keyword_overrides', 'trailing', 'possible'))
           elsif fact
             slot['default'] = fact
           end

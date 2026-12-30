@@ -50,7 +50,7 @@ module Necropsy
                 next if group && group != source
                 next if packed && keys && (keys - excluded).empty? != extra.zero?
 
-                yield call, projection, count && [count, source], @sources.fetch(source)
+                yield call, projection, count && [count, source], @sources.fetch(source), keys
               end
             end
           end

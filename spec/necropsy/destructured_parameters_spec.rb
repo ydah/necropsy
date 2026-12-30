@@ -96,6 +96,50 @@ RSpec.describe 'conversions of destructured method parameters' do
     RUBY
   end
 
+  ['take(value)', 'named(value: value)'].each do |operation|
+    it "uses a computed duplicate keyword default before #{operation}" do
+      expect_only_callback(<<~RUBY)
+        class Consumer
+          def self.take(value) = [1].map(&value)
+          def self.named(value:) = take(value)
+          def self.run(_callback, (_callback, _), _callback: Callback.new, value: _callback) = #{operation}
+        end
+        Consumer.run(Other.new, [Other.new, nil])
+      RUBY
+    end
+
+    it "retains the original binding when the duplicate keyword is supplied before #{operation}" do
+      expect_only_callback(<<~RUBY)
+        class Consumer
+          def self.take(value) = [1].map(&value)
+          def self.named(value:) = take(value)
+          def self.run(_callback, (_callback, _), _callback: Other.new, value: _callback) = #{operation}
+        end
+        Consumer.run(Callback.new, [Other.new, nil], _callback: Other.new)
+      RUBY
+    end
+  end
+
+  it 'uses the computed default when keyword forwarding omits the duplicate' do
+    expect_only_callback(<<~RUBY)
+      class Consumer
+        def self.take(value) = [1].map(&value)
+        def self.run(_callback, (_callback, _), _callback: Callback.new, value: _callback) = take(value)
+        def self.forward(**options) = run(Other.new, [Other.new, nil], **options)
+      end
+      Consumer.forward
+    RUBY
+  end
+
+  it 'uses the destructured binding in the method body after the keyword default' do
+    expect_only_callback(<<~RUBY)
+      class Consumer
+        def self.run(_callback, (_callback, _), _callback: Other.new, value: _callback) = [1].map(&_callback)
+      end
+      Consumer.run(Other.new, [Callback.new, nil])
+    RUBY
+  end
+
   it 'uses the last assignment to a repeated name in the pattern' do
     expect_only_callback(<<~RUBY)
       class Consumer
@@ -210,5 +254,22 @@ RSpec.describe 'conversions of destructured method parameters' do
       Consumer.run([Callback.new, nil])
     RUBY
     expect(statuses(report)).not_to have_key('Callback#to_proc')
+  end
+
+  [
+    ['_callback: Callback.new', '_callback', 'Other.new'],
+    ['_callback: Callback.new, chosen: _callback', 'chosen', 'Other.new'],
+    ['_callback: Other.new', '_callback', 'Callback.new, _callback: Other.new'],
+    ['_callback: :unused, chosen: _callback', 'chosen', 'Callback.new'],
+    ['chosen: _callback, _callback: Other.new', 'chosen', 'Callback.new']
+  ].each do |keywords, local, arguments|
+    it "resolves #{local} before or after #{keywords} with #{arguments}" do
+      expect_only_callback(<<~RUBY)
+        class Consumer
+          def self.run(_callback, #{keywords}) = [1].map(&#{local})
+        end
+        Consumer.run(#{arguments})
+      RUBY
+    end
   end
 end

@@ -508,6 +508,7 @@ module Necropsy
       position, array_path = position if position.is_a?(Array)
       slot = { 'position' => position }
       slot['array_path'] = array_path if array_path
+      record_keyword_override(slot, context, parameter, position) unless array_path
       while parameter.respond_to?(:value)
         trailing = context.method_parameters.posts.size
         slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
@@ -524,10 +525,29 @@ module Necropsy
         earlier, position = parameter_binding(context.method_parameters, default.summary.fetch('local').to_sym, before_destructuring: true)
         break unless earlier && earlier.location.start_offset < parameter.location.start_offset
 
+        record_keyword_override(slot, context, earlier, position, before: parameter)
         (slot['default_positions'] ||= []) << position
         parameter = earlier
       end
       slot
+    end
+
+    def record_keyword_override(slot, context, parameter, position, before: nil)
+      return unless position.is_a?(Integer) && parameter.respond_to?(:name) && parameter.name&.start_with?('_')
+
+      name = parameter.name
+      keyword = context.method_parameters.keywords.reverse_each.find do |entry|
+        next if before && entry.location.start_offset >= before.location.start_offset
+
+        entry.is_a?(Prism::OptionalKeywordParameterNode) && entry.name == name
+      end
+      return unless keyword
+
+      expression = keyword.value
+      # An omitted computed keyword default writes the first local for a repeated name.
+      fact = flow_result_for(expression, context.lexical_nesting, captures: context.method_captures).return_fact
+      value = argument_value_fact(expression, context, fact)
+      (slot['keyword_overrides'] ||= {})[position.to_s] = [name.to_s, value] if value
     end
 
     def parameter_name(operand, context, fact)
