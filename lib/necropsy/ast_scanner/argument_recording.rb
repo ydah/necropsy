@@ -419,6 +419,8 @@ module Necropsy
     end
 
     def record_string_keyword(metadata, context, name, value)
+      return unless name.valid_encoding? && (name.ascii_only? || name.encoding == Encoding::UTF_8)
+
       metadata['keyword_sources']&.push('string_key' => name)
       (metadata['keyword_string_value_facts'] ||= {})[name] = @collection_flow.element_value(value, context, metadata)
     end

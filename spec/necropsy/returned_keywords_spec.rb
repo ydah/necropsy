@@ -61,4 +61,24 @@ RSpec.describe 'element conversions through returned keyword hashes' do
       end
     end
   end
+
+  it 'preserves keyword packing without putting invalid key bytes in the scan cache or reports' do
+    files = {
+      'lib/data.rb' => 'class Data; def self.wrap(items) = items.size; end',
+      'bin/run.rb' => <<~'RUBY',
+        require_relative '../lib/data'
+        Data.wrap("\xff" => 1)
+      RUBY
+      '.necropsy.yml' => "cache:\n  enabled: true\n"
+    }
+    with_project(files: files) do |root|
+      %i[miss hit].each do |status|
+        report = Necropsy.analyze(root: root)
+        expect_valid_analysis(report)
+        expect(report.project.scan_cache_status).to eq(status)
+        expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Data.wrap').graph_id)
+        expect { JSON.parse(report.to_json(include_graph: true)) }.not_to raise_error
+      end
+    end
+  end
 end
