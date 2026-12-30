@@ -184,6 +184,44 @@ RSpec.describe 'conversions of factory return values' do
     expect_conversions(ids)
   end
 
+  {
+    'items[:key] = Factory.make' => ['{ key: Other.new }', 'items[:key]'],
+    'items.store(:key, Factory.pass(Callback.new))' => ['{ key: Other.new }', 'items.fetch(:key)'],
+    'items.update(key: Factory.make)' => ['{ key: Other.new }', 'items[:key]'],
+    'items.replace({ "key" => Factory.make })' => ['{ "key" => Other.new }', 'items["key"]'],
+    'items[0] = Factory.make' => ['[Other.new]', 'items.first'],
+    'items.unshift(Factory.pass(Callback.new))' => ['[Other.new]', 'items.first'],
+    'items.insert(0, Factory.make)' => ['[Other.new]', 'items.first'],
+    'items.replace([Factory.make])' => ['[Other.new]', 'items.first'],
+    'items << Factory.make' => ['[Other.new]', 'items.last']
+  }.each do |edit, (collection, read)|
+    it "uses the factory result written by #{edit}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{edit}; #{read}")
+        def self.items = #{collection}
+        def self.make = Callback.new
+        def self.pass(value) = value
+      RUBY
+      expect_conversions(ids)
+      expect(ids).to include('Other#to_s')
+      expect(ids).not_to include('Callback#to_s')
+    end
+  end
+
+  ['items[:key] && Callback.new', 'items[:key] || Factory.make', 'Callback.new.tap { |v| v }'].each do |rhs|
+    it "retains both possible entries for a write of #{rhs}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; items[:key] = (#{rhs}); items[:key]")
+        def self.items = { key: Other.new }
+        def self.make = Callback.new
+      RUBY
+      expect(ids & %w[Callback#to_proc Other#to_proc Callback#to_s Other#to_s]).to be_empty
+    end
+  end
+
+  it 'bounds a write whose source reads back from the same collection' do
+    ids = analyze('def self.items = [Callback.new]', 'items = Factory.items; read = -> { items.first }; items[0] = read.call; read.call')
+    expect_conversions(ids)
+  end
+
   it 'preserves possible converters when a write value may alias the selected element' do
     expression = 'items = Factory.items; items[0] = items.first.itself; items.first'
     ids = analyze('def self.items = [Callback.new]', expression)

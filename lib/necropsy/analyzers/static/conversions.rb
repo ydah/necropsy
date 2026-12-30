@@ -148,10 +148,10 @@ module Necropsy
           end
         end
 
-        def conversion_result(graph, site, constructors: true, binding: nil)
+        def conversion_result(graph, site, constructors: true, elements: true, binding: nil)
           return unless site
 
-          results = returned_values(graph, site, elements: true, constructors: constructors,
+          results = returned_values(graph, site, elements: elements, constructors: constructors,
                                                  binding: binding) do |signature, call, pending, parents, receiver|
             if signature&.fetch('relative_constructor_return', false)
               owners = call.metadata.dig('receiver_value_fact', 'summary', 'receiver_values')
@@ -526,6 +526,34 @@ module Necropsy
           [owner, reader ? ValueFact.possible_receivers([reader, value]) : value]
         end
 
+        def element_write(graph, site)
+          change = site.metadata['element_write']
+          ids = site.metadata['argument_result_ids']
+          return change unless change && ids
+
+          resolve = lambda do |value|
+            key = value&.[]('argument_result')
+            next value unless key
+
+            results = Array(ids[key]).map do |id|
+              conversion_result(graph, graph.unique_call_site(id), constructors: false, elements: false)
+            end
+            yield if results.empty? || results.include?(nil)
+            results << value if value['exact'] || value.dig('summary', 'receiver_choices')
+            results.size == 1 ? results.first : ValueFact.possible_receivers(results)
+          end
+          change.to_h do |operation, input|
+            output = case operation
+                     when 'hash_entries'
+                       input.map { |kind, names, value| [kind, names, resolve.call(value)] }
+                     when 'value' then resolve.call(input)
+                     when 'append', 'prepend', 'replace', 'values' then input.map(&resolve)
+                     else input
+                     end
+            [operation, output]
+          end
+        end
+
         def returned_array_element(graph, call, values, index)
           writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
           return values[index] unless writes || call.metadata['opaque_element_write']
@@ -535,7 +563,8 @@ module Necropsy
           new_values = []
           Array(writes).each do |id|
             site = graph.unique_call_site(id)
-            unless site && (change = site.metadata['element_write'])
+            change = site && element_write(graph, site) { possible = true }
+            unless change
               possible = true
               next
             end
@@ -579,7 +608,7 @@ module Necropsy
           kind, names = index
           Array(writes).each do |id|
             site = graph.unique_call_site(id)
-            change = site&.metadata&.[]('element_write')
+            change = site && element_write(graph, site) { possible = true }
             updates = change&.[]('hash_entries')
             updates = [] if site&.message == 'clear' && change
             unless updates

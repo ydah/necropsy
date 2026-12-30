@@ -349,7 +349,9 @@ module Necropsy
         name = site&.message&.to_sym || node.name
         return unless FlowInterpreter.mutating_method?(name) || FlowInterpreter::SEND_CALLS.include?(name)
 
-        edit = collection_edit(node, site, context) if site && !site.metadata['finite_dynamic_dispatch']
+        if site && !site.metadata['finite_dynamic_dispatch']
+          edit = collection_edit(node, site, context) { |arg| element_value(arg, context, site.metadata) }
+        end
         if edit
           possible = @conditional_flow.equal?(context.flow_result) || @joins&.key?(receiver)
           record_element_write(receiver, node, [site, edit, possible])
@@ -411,14 +413,14 @@ module Necropsy
         end
       end
 
-      def collection_edit(node, site, context)
+      def collection_edit(node, site, context, &)
         return if node.block && !%w[merge! update].include?(site.message)
 
         args = Array(node.arguments&.arguments)
         args = args.drop(1) if site.metadata['dynamic_dispatch']
         return if args.size > FlowInterpreter::MAX_ATOMS || args.any?(Prism::SplatNode)
 
-        hash_edit(args, site.message, context) || array_edit(args, site.message, context)
+        hash_edit(args, site.message, context, &) || array_edit(args, site.message, &)
       end
 
       def hash_edit(args, message, context)
@@ -426,7 +428,7 @@ module Necropsy
         when '[]=', 'store'
           return unless args.size == 2 && (key = hash_key(args.first, context))
 
-          { 'hash_entries' => [[*key, element_value(args.last, context)]] }
+          { 'hash_entries' => [[*key, yield(args.last)]] }
         when 'replace', 'merge!', 'update'
           return if message == 'replace' && !args.one?
           return unless args.all? { |arg| arg.is_a?(Prism::HashNode) || arg.is_a?(Prism::KeywordHashNode) }
@@ -437,14 +439,14 @@ module Necropsy
             arg.elements.each do |pair|
               return nil unless pair.is_a?(Prism::AssocNode) && (key = hash_key(pair.key, context))
 
-              entries << [*key, element_value(pair.value, context)]
+              entries << [*key, yield(pair.value)]
             end
           end
           { 'hash_entries' => entries }
         end
       end
 
-      def array_edit(args, message, context)
+      def array_edit(args, message, &)
         return if args.any?(Prism::KeywordHashNode)
 
         key = args.first.value if args.first.is_a?(Prism::IntegerNode)
@@ -452,33 +454,37 @@ module Necropsy
         when 'clear' then { 'replace' => [] } if args.empty?
         when 'reverse!' then { 'reverse' => true } if args.empty?
         when '[]='
-          { 'store' => key, 'value' => element_value(args.last, context) } if args.size == 2 && key && key.abs <= FlowInterpreter::MAX_ATOMS
+          { 'store' => key, 'value' => yield(args.last) } if args.size == 2 && key && key.abs <= FlowInterpreter::MAX_ATOMS
         when '<<', 'append', 'push'
-          { 'append' => args.map { |arg| element_value(arg, context) } } if message != '<<' || args.one?
+          { 'append' => args.map(&) } if message != '<<' || args.one?
         when 'prepend', 'unshift'
-          { 'prepend' => args.map { |arg| element_value(arg, context) } }
+          { 'prepend' => args.map(&) }
         when 'pop', 'shift', 'rotate!'
           count = args.empty? ? 1 : key
           { message => count } if args.size <= 1 && count && (count >= 0 || message == 'rotate!')
         when 'delete_at'
           { 'delete_at' => key } if args.one? && key
         when 'insert'
-          if key && key.abs <= FlowInterpreter::MAX_ATOMS && args.size > 1
-            { 'insert' => key, 'values' => args.drop(1).map { |arg| element_value(arg, context) } }
-          end
+          { 'insert' => key, 'values' => args.drop(1).map(&) } if key && key.abs <= FlowInterpreter::MAX_ATOMS && args.size > 1
         when 'replace', 'concat'
           if args.one? && args.first.is_a?(Prism::ArrayNode) && !args.first.contains_splat? && args.first.elements.size <= FlowInterpreter::MAX_ATOMS
             operation = message == 'replace' ? 'replace' : 'append'
-            { operation => args.first.elements.map { |arg| element_value(arg, context) } }
+            { operation => args.first.elements.map(&) }
           end
         end
       end
 
-      def element_value(node, context)
-        fact = context.argument_fact(node)
+      def element_value(node, context, metadata)
+        fact = context.argument_fact(node) || context.flow_result&.conversion_facts&.[](node)
         return fact.to_h if fact&.exact_instance_types? || fact&.exact_class_object?
+        return if fact&.exact
 
-        ValueFact.unknown(:element_write).to_h unless fact&.exact
+        value = possible_receivers(fact) || ValueFact.unknown(:element_write).to_h
+        if (source = source_key(node, fact))
+          key = metadata['argument_result_ids']&.find { |_, input| input.equal?(source) }&.first
+          value['argument_result'] = key || record_argument_source(metadata, "item:#{node.location.start_offset}", source)
+        end
+        value
       end
 
       def element_index(node, context)
