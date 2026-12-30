@@ -102,4 +102,41 @@ RSpec.describe 'conversions after copying literal containers' do
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s', 'Replacement#to_s')
     end
   end
+
+  [
+    'items = [[Original.new]]; def items.first = [Replacement.new]; items.first[0]',
+    'items = [[Original.new]]; items.define_singleton_method(:last) { [Replacement.new] }; items.last[0]',
+    'items = [[Original.new]]; 1.times { def items.[](index) = [Replacement.new] }; items[-1][0]',
+    'items = { a: [Original.new] }; def items.[](index) = [Replacement.new]; items[:b] = nil; items[:a][0]',
+    'items = [Original.new]; def items.tap = [Replacement.new]; items.tap {}[0]',
+    'items = [Original.new]; def items.tap = yield [Replacement.new]; items.tap { |row| row }[0]',
+    'items = [Original.new]; def items.tap = yield [Original.new]; items.tap { |row| [Replacement.new] }[0]',
+    'items = [Original.new]; items.define_singleton_method(:first, &-> { [Replacement.new] }); items.first[0]',
+    'items = [[Original.new]]; def items.dup = [[Replacement.new]]; items.dup[0][0]',
+    'items = [[Original.new]]; def items.initialize_clone(*) = replace([[Replacement.new]]); items.clone[0][0]'
+  ].each do |operation|
+    it "keeps converters selected from custom container results in #{operation}" do
+      report = analyze("item = (#{operation}); String(item); [1].map(&item)")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Replacement#to_s', 'Replacement#to_proc')
+    end
+  end
+
+  it 'does not apply a singleton override to other arrays' do
+    report = analyze(<<~RUBY)
+      items = [[Original.new]]
+      def items.first = [Replacement.new]
+      String([[Original.new]].first[0])
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_s')
+  end
+
+  it 'keeps the native copy when a singleton override is conditional' do
+    report = analyze(<<~RUBY)
+      items = [Original.new]
+      def items.dup = [Replacement.new] if ARGV.any?
+      String(items.dup[0])
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s', 'Replacement#to_s')
+  end
 end

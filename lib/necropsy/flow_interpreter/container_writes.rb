@@ -4,21 +4,60 @@ module Necropsy
   class FlowInterpreter
     private
 
-    def record_literal_override(receiver, name)
+    def record_literal_override(receiver, name, body = nil)
       return unless @literal_containers&.key?(receiver) || @stored_lambdas&.key?(receiver)
 
       @literal_overrides ||= {}.compare_by_identity
-      (@literal_overrides[receiver] ||= Set.new) << name
+      overrides = (@literal_overrides[receiver] ||= {})
+      values = (overrides[name] ||= [])
+      if body.is_a?(Prism::StatementsNode) && (value = body.body.last)
+        value = value.arguments&.arguments&.first if value.is_a?(Prism::ReturnNode)
+        if name == :initialize_clone && value.is_a?(Prism::CallNode) && value.name == :replace && !value.receiver
+          value = value.arguments&.arguments&.first
+        end
+        if value.is_a?(Prism::ArrayNode) || value.is_a?(Prism::HashNode) || (name == :tap && value.is_a?(Prism::YieldNode))
+          overrides[name] = values | [value]
+        end
+      end
+      true
     end
 
-    def container_read(receiver, name, result)
+    def literal_override_values(expressions, block = nil)
+      Array(expressions).filter_map do |expression|
+        if expression.is_a?(Prism::YieldNode)
+          next @value_facts[block.body] if block
+
+          expression = expression.arguments&.arguments&.first
+        end
+        evaluate(expression) if literal_result?(expression)
+      end
+    end
+
+    def literal_result?(node)
+      consume_step!
+      case node
+      when Prism::ArrayNode then node.elements.size <= MAX_ATOMS && node.elements.all? { |item| literal_result?(item) }
+      when Prism::HashNode
+        node.elements.size <= MAX_ATOMS && node.elements.all? do |pair|
+          pair.is_a?(Prism::AssocNode) && literal_key(pair.key) && literal_result?(pair.value)
+        end
+      when Prism::CallNode then node.name == :new && !node.block && !node.arguments && !constant_name(node.receiver).nil?
+      when Prism::NilNode, Prism::SymbolNode, Prism::StringNode, Prism::IntegerNode, Prism::ConstantReadNode then true
+      else false
+      end
+    end
+
+    def container_read(receiver, name, result, block: nil)
       return result unless receiver.readable_container?
 
       local = @literal_overrides&.[](receiver)
       core = @core_container_overrides&.[](receiver.summary['type'])
       return result unless core&.include?(name) || local&.include?(name) || local&.include?(nil)
 
-      uncertain_join(:call_result, [result])
+      values = literal_override_values(local&.[](name), block)
+      return join_facts([result, *values]) if result.readable_container? && values.any?
+
+      uncertain_join(:call_result, [result, *values])
     end
 
     def copy_literal_container(receiver, name)
@@ -41,16 +80,17 @@ module Necropsy
       singleton = @literal_overrides&.[](receiver)
       overrides = @core_container_overrides[type]
       selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
-      return if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name)
-
-      # A clone can inherit a singleton reader with behavior beyond the tracked entries.
-      return if name == :clone && singleton
+      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) || (name == :clone && singleton)
+        values = literal_override_values(singleton&.[](name))
+        values.concat(literal_override_values(singleton[:initialize_clone])) if name == :clone && singleton
+        return if values.empty?
+      end
 
       entries = @container_entries.fetch(receiver)
       members = type == 'hash' ? entries.values.flat_map(&:values) : entries.values
       copy = track_container(receiver.dup, literal, entries, members)
       @frozen_facts[copy] = true if name == :clone && @frozen_facts.key?(receiver)
-      copy
+      values ? join_facts([copy, *values]) : copy
     end
 
     def update_literal_container(receiver, node, arguments)

@@ -202,7 +202,7 @@ module Necropsy
         return value if transfer?(value)
 
         if node.is_a?(Prism::DefNode)
-          record_literal_override(value, node.name)
+          record_literal_override(value, node.name, node.body)
         elsif node.is_a?(Prism::SingletonClassNode)
           record_literal_override(value, nil)
         end
@@ -393,7 +393,7 @@ module Necropsy
         declaration = {} if generated_method_call?(node, arguments)
         updated = invalidate_block_effects(node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration)
         if iterator == :tap
-          return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact)) if receiver_fact.readable_container?
+          return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact), block: node.block) if receiver_fact.readable_container?
 
           return uncertain_join(:call_result, [updated || receiver_fact])
         end
@@ -432,9 +432,11 @@ module Necropsy
         return copied if copied
       end
 
-      if node.name == :define_singleton_method && (name = literal_key(arguments.first)&.last&.to_sym) &&
-         record_literal_override(receiver_fact, name) && mutating_method?(name)
-        return ValueFact.unknown(:call_result)
+      if node.name == :define_singleton_method && (name = literal_key(arguments.first)&.last&.to_sym)
+        body = node.block
+        body = body.expression if body.is_a?(Prism::BlockArgumentNode)
+        statements = body.body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
+        return ValueFact.unknown(:call_result) if record_literal_override(receiver_fact, name, statements)
       end
 
       if mutates
@@ -824,7 +826,7 @@ module Necropsy
           target = enclosing_scope_children(node).first
           if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
             name = node.is_a?(Prism::DefNode) ? node.name : nil
-            record_literal_override(@locals[target.name], name)
+            record_literal_override(@locals[target.name], name, node.body)
           end
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
