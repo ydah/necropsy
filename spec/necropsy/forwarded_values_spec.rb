@@ -36,6 +36,33 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     '[cb].each { |cb| take(cb) }',
     '[cb].each { take(_1) }',
     '[Other.new].each { |item| [cb].each { |inner| take(inner) } }',
+    'fn = ->(item) { take(item) }; fn.call(cb)',
+    'fn = ->(item) { [1].map(&item) }; copy = fn; copy[cb]',
+    'fn = ->(item:) { take(item) }; fn.call(item: cb)',
+    'fn = -> { take(_1) }; fn.yield(cb)',
+    'fn = ->(item) { item }; take(fn.call(cb))',
+    '->(item) { take(item) }.call(cb)',
+    '(->(cb) { [1].map(&cb) })[cb]',
+    '->(item) { named(cb: item) }.yield(cb)',
+    '-> { take(_1) } === cb',
+    '-> { take(_2) }.call(Other.new, cb)',
+    '->(first, second) { take(second) }.call(Other.new, cb)',
+    '->(item = Other.new) { take(item) }.call(cb)',
+    '->(item = cb) { take(item) }.call',
+    '->(*head, item) { take(item) }.call(Other.new, cb)',
+    '->(first = Other.new, item) { take(item) }.call(cb)',
+    '->(item: cb) { take(item) }.call',
+    '->(item:) { take(item) }.call(item: cb)',
+    '->(cb:) { take(cb) }.call(cb:)',
+    '->(item:) { take(item) }.call(**{item: cb})',
+    'named(cb:)',
+    'take(*nil, cb)',
+    'empty = nil; take(*empty, cb)',
+    '1.times { ->(item) { take(item) }.call(cb) }',
+    '->(first, item:) { take(item) }.call(Other.new, item: cb)',
+    '->(item) { take(item) }.call(*[cb])',
+    'take(->(item) { item }.call(cb))',
+    '->(item) { ->(copy) { take(copy) }.call(item) }.call(cb)',
     'take([cb, Other.new].first)',
     'take([Other.new, cb].last)',
     'send(*[:take, cb])', 'public_send(*[:take, cb])', '__send__(*[:take], cb)'
@@ -48,6 +75,7 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
   end
 
   [
+    'take(->(v) { ARGV.empty? ? v : nil }.call(cb))',
     'take(ARGV.empty? ? cb : nil)',
     '[1].map(&(ARGV.empty? ? cb : nil))',
     'value = ARGV.empty? ? cb : nil; take(value)',
@@ -92,7 +120,17 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     'unknown.each { |cb| [Other.new].each { |_item| take(cb) } }',
     'unknown.each { |cb| [Other.new].each { |_item| copy = cb; take(copy) } }',
     'unknown.each { |item; cb| take((cb)) }',
-    '->(cb) { take((cb)) }.call(Other.new)'
+    '->(cb) { take((cb)) }.call(Other.new)',
+    '->(first, second) { take(first) }.call(Other.new, cb)',
+    '->(cb:) { take(cb) }.call(cb: Other.new)',
+    '->(item = cb) { take(item) }.call(Other.new)',
+    '->(item: cb) { take(item) }.call(item: Other.new)',
+    '->(first = Other.new, item) { take(first) }.call(Other.new, cb)',
+    '->(item) { item = Other.new; take(item) }.call(cb)',
+    'fn = ->(cb) { take(cb) }; fn.call(Other.new)',
+    'fn = ->(obj) { obj }; fn.call(cb); take(fn.call(Other.new))',
+    'fn = ->(item) { take(item) }; fn = ->(item) { take(Other.new) }; fn.call(cb)',
+    '->(item) { take(item) }; cb'
   ].each do |operation|
     it "keeps unrelated outer arguments out of #{operation}" do
       findings = analyze("def start(cb); #{operation}; end")
@@ -231,6 +269,7 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
   end
 
   [
+    'take(-> { build }.call)',
     'take([build].first)',
     'take([Other.new, build].last)',
     'take([build].fetch(-1))',
@@ -263,5 +302,15 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
   it 'keeps a concrete input alongside a factory result' do
     body = 'def build = Callback.new; def start(cb) = take(ARGV.empty? ? build : Other.new)'
     expect(analyze(body)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
+  end
+
+  it 'keeps all arguments observed at different invocations of a stored lambda' do
+    body = 'def start(cb); fn = ->(v) { take(v) }; fn.call(cb); fn.call(Other.new); end'
+    expect(analyze(body)).to include('Callback#to_proc' => :blocked, 'Other#to_proc' => :blocked)
+  end
+
+  it 'handles a stored lambda that receives its own result as a splat' do
+    body = 'def start(cb); fn = ->(x) { x }; value = fn.call(nil); fn.call(value); take(*value, cb); end'
+    expect(analyze(body)['Callback#to_proc']).not_to eq(:unreachable)
   end
 end

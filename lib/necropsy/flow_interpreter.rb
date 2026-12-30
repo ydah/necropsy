@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'prism'
+require_relative 'flow_interpreter/callables'
 require_relative 'flow_interpreter/rest_arguments'
 
 module Necropsy
@@ -45,6 +46,7 @@ module Necropsy
                     end
       @rest_names&.each { |name| @locals[name] = unbound_local(name) }
       @rest_writes = @rest_reads = nil
+      @lambda_arguments = @stored_lambdas = @callable_returns = nil
       @rest_steps = 0
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
@@ -121,6 +123,8 @@ module Necropsy
                 assign_local(node)
               when Prism::LocalVariableReadNode
                 @locals.fetch(node.name) { read_local(node) }
+              when Prism::ImplicitNode
+                evaluate(node.value)
               when Prism::CallNode
                 evaluate_call(node)
               when Prism::ForwardingSuperNode
@@ -324,6 +328,7 @@ module Necropsy
       end
       if lambda
         invalidate_block_effects(lambda, nil, arguments)
+        (@lambda_arguments ||= {}.compare_by_identity)[lambda] = arguments
         receiver_fact = evaluate(node.receiver)
       end
       receiver_fact = current_fact(receiver_fact)
@@ -333,6 +338,10 @@ module Necropsy
         invalidate_block_effects(node.block, receiver_fact, arguments, array_iterator: iterator)
       end
       return callable_result(receiver_fact) if lambda
+
+      if @stored_lambdas && LAMBDA_CALLS.include?(node.name) && (stored = @stored_lambdas[receiver_fact])
+        return stored_lambda_result(*stored, arguments, callable_result(receiver_fact))
+      end
 
       mutates = mutating_call?(node, arguments.first, current_fact(@value_facts[arguments.first]))
       return receiver_fact if receiver_fact&.origin == 'rest_element' && node.name == :itself && arguments.empty?
@@ -527,25 +536,6 @@ module Necropsy
       (@super_locals ||= {}.compare_by_identity)[node] = locals.transform_values { |value| current_fact(value) }
     end
 
-    def evaluate_callable(node, locals: nil)
-      (@block_scopes ||= []) << [node, @locals]
-      previous_returns = @return_facts
-      previous_invalidations = @invalidated_facts
-      previous_mutable_constants = @external_mutable_facts
-      @invalidated_facts = previous_invalidations.dup
-      @return_facts = []
-      locals ||= node.locals.empty? ? @locals : @locals.except(*node.locals)
-      value, = evaluate_branch(node.body, locals)
-      value = return_fact(value)
-      ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
-                    summary: { 'return_fact' => value.to_h })
-    ensure
-      @block_scopes.pop
-      @return_facts = previous_returns
-      @invalidated_facts = previous_invalidations
-      @external_mutable_facts = previous_mutable_constants
-    end
-
     def container_lookup(receiver_fact, arguments)
       return ValueFact.unknown(:not_a_container) unless receiver_fact.kind == :container && receiver_fact.exact
 
@@ -606,13 +596,6 @@ module Necropsy
         entry.is_a?(Hash) ? ValueFact.from_h(entry) : entry
       end
       join_facts(entries) if entries.size == sources.size
-    end
-
-    def callable_result(receiver_fact)
-      return ValueFact.unknown(:not_callable) unless receiver_fact.kind == :callable_set
-
-      return_fact = receiver_fact.summary&.fetch('return_fact', nil)
-      return_fact.is_a?(Hash) ? ValueFact.from_h(return_fact) : ValueFact.unknown(:unknown_callable_return)
     end
 
     def reflective_callable(node, receiver_fact)
@@ -692,20 +675,6 @@ module Necropsy
       names.uniq
     end
 
-    def invoked_lambda(node)
-      return unless node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name)
-
-      receiver = node.receiver
-      while receiver.is_a?(Prism::ParenthesesNode)
-        consume_step!
-        body = receiver.body
-        return unless body.is_a?(Prism::StatementsNode) && body.body.one?
-
-        receiver = body.body.first
-      end
-      receiver if receiver.is_a?(Prism::LambdaNode)
-    end
-
     def iteration_parameter(block)
       case block.parameters&.type
       when :numbered_parameters_node
@@ -752,7 +721,10 @@ module Necropsy
           end
         end
         lambda = invoked_lambda(node)
-        pending << [lambda, depth, true] if lambda
+        if lambda
+          evaluate_body = true
+          pending << [lambda, depth, true]
+        end
         enclosing_scope_children(node).each do |child|
           pending << [child, depth] unless lambda && child.equal?(node.receiver)
         end

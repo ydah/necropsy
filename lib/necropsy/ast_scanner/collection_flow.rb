@@ -48,7 +48,12 @@ module Necropsy
           value.conversion_source? || value.exact_instance_types? || value.exact_class_object? || value.kind == :container || @joins&.key?(value)
         end
 
-        (@joins ||= {}.compare_by_identity)[result] = inputs
+        @joins ||= {}.compare_by_identity
+        if (previous = @joins[result])
+          previous.concat(inputs)
+        else
+          @joins[result] = inputs
+        end
       end
 
       def alternatives(fact)
@@ -139,7 +144,7 @@ module Necropsy
         variants = [{}]
         reads.each do |fact, operands|
           choices = alternatives(fact)
-          next if choices.size > FlowInterpreter::MAX_ATOMS
+          next if choices.empty? || choices.size > FlowInterpreter::MAX_ATOMS
           break if variants.size * choices.size > FlowInterpreter::MAX_ATOMS**2
 
           variants = variants.flat_map { |values| choices.map { |choice| values.merge(operands.to_h { |read| [read, choice] }) } }
@@ -314,6 +319,10 @@ module Necropsy
         arguments.flat_map do |argument|
           next argument unless argument.is_a?(Prism::SplatNode)
 
+          if context.argument_fact(argument.expression)&.kind == :nil
+            yield :positional
+            next []
+          end
           array = literal_container(argument.expression, context, Prism::ArrayNode)
           next argument unless array
 

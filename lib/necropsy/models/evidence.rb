@@ -137,7 +137,7 @@ module Necropsy
     end
 
     def conversion_source?
-      %w[unbound_local rest_element call_result].include?(origin)
+      %w[unbound_local rest_element lambda_parameter call_result].include?(origin)
     end
 
     def exact_instance_types?
