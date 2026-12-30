@@ -30,6 +30,35 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.return_fact).to have_attributes(kind: :instance_types, values: %w[Blue Red])
   end
 
+  it 'tracks a reversed array as a separate container with shared members' do
+    statements = Prism.parse('member = [Left.new]; source = [member, Right.new].freeze; copy = source.reverse; copy[1]').value.statements
+    flow = described_class.new(constant_resolver: ->(name) { name }).analyze(statements)
+
+    expect(flow.fact_for(statements.body[2])).not_to equal(flow.fact_for(statements.body[1]))
+    expect(flow.return_fact).to equal(flow.fact_for(statements.body.first))
+  end
+
+  it 'keeps identity for Array#itself' do
+    statements = Prism.parse('source = [Left.new]; source.itself').value.statements
+    flow = described_class.new(constant_resolver: ->(name) { name }).analyze(statements)
+
+    expect(flow.return_fact).to equal(flow.fact_for(statements.body.first))
+  end
+
+  [
+    'def source.%s = []',
+    'source.singleton_class.class_eval { def %s = []; end }',
+    'target = flag ? source : []; def target.%s = []',
+    'target = flag ? source : nil; def target.%s = []'
+  ].product(%w[reverse itself]).each do |setup, name|
+    it "widens the result after #{format(setup, name)}" do
+      statements = Prism.parse("source = [Left.new]; #{format(setup, name)}; source.#{name}").value.statements
+      flow = described_class.new(constant_resolver: ->(constant) { constant }).analyze(statements)
+
+      expect(flow.return_fact).to have_attributes(kind: :unknown, exact: false)
+    end
+  end
+
   it 'does not restore a precise type after merging an array with a mixed container' do
     source = Prism.parse('other = flag ? [1] : { id: 1 }; items = second ? [1] : other; items').value
     result = described_class.new(constant_resolver: ->(name) { name }).analyze(source.statements)

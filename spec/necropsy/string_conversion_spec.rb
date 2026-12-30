@@ -86,6 +86,19 @@ RSpec.describe 'Kernel String conversion' do
     expect(candidates).to include('Unused#to_s')
   end
 
+  it 'does not infer native array order when Array#reverse is overridden' do
+    report = analyze(<<~RUBY, 'String([Value.new].reverse[0])')
+      class Value
+        private def to_s = 'value'
+      end
+      class Array
+        def reverse = []
+      end
+    RUBY
+
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Value#to_s')
+  end
+
   it 'retains receiver-specific conversions beyond the flow step budget' do
     calls = +<<~RUBY
       stringified = Stringified.new

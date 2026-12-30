@@ -11,13 +11,41 @@ module Necropsy
         return record_callable_override(receiver, name, declaration, possible: possible)
       end
 
-      overrides = literal_override_table(receiver)
-      return unless overrides
+      targets = literal_container_targets(receiver)
+      return if targets.empty?
 
-      values = (overrides[name] ||= [])
       value = override_expression(name, declaration&.body)
-      overrides[name] = values | [value] if value
+      targets.each do |target|
+        overrides = literal_override_table(target)
+        values = (overrides[name] ||= [])
+        overrides[name] = values | [value] if value
+      end
       true
+    end
+
+    def literal_container_targets(receiver)
+      return [] unless @literal_containers
+      return [receiver] if @literal_containers.key?(receiver)
+
+      inputs = @joined_facts[receiver] || @receiver_choices&.[](receiver)
+      return [] unless inputs
+
+      pending = inputs.dup
+      seen = {}.compare_by_identity
+      targets = []
+      until pending.empty?
+        target = pending.pop
+        next if seen.key?(target)
+
+        consume_step!
+        seen[target] = true
+        if @literal_containers.key?(target)
+          targets << target
+        elsif (choices = @joined_facts[target] || @receiver_choices&.[](target))
+          pending.concat(choices)
+        end
+      end
+      targets
     end
 
     def override_expression(name, body)
@@ -158,6 +186,24 @@ module Necropsy
       return join_facts([result, *values]) if result.readable_container? && values.any? && values.all?(&:readable_container?)
 
       uncertain_join(:call_result, [result, *values])
+    end
+
+    def native_literal_array_method?(receiver, name)
+      return false unless @core_container_overrides && receiver&.readable_container?
+      return false unless @literal_containers&.[](receiver).is_a?(Prism::ArrayNode)
+      return false if @core_container_overrides['array']&.include?(name)
+
+      overrides = @literal_overrides&.[](receiver)
+      !overrides&.key?(name) && !overrides&.key?(nil)
+    end
+
+    def reverse_literal_array(receiver)
+      literal = @literal_containers.fetch(receiver)
+      members = @container_entries.fetch(receiver).values.reverse
+      entries = members.each_with_index.to_h { |fact, index| [index.to_s, fact] }
+      summary = receiver.summary
+      summary = summary.merge('entries' => entries.transform_values(&:to_h)) if summary.key?('entries')
+      track_container(receiver.with(summary: summary), literal.copy(elements: literal.elements.reverse), entries, members)
     end
 
     def copy_literal_container(receiver, name)

@@ -22,7 +22,10 @@ module Necropsy
     ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
     CONTAINER_COPY_HOOKS = { dup: :initialize_dup, clone: :initialize_clone }.freeze
     CONTAINER_READERS = %i[[] fetch dig values_at].freeze
-    CONTAINER_METHODS = [:tap, *CONTAINER_READERS, *CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
+    LITERAL_ARRAY_TRANSFORMS = %i[itself reverse].freeze
+    CONTAINER_METHODS = [
+      :tap, *CONTAINER_READERS, *CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy, *LITERAL_ARRAY_TRANSFORMS
+    ].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
@@ -572,11 +575,23 @@ module Necropsy
         return copied if copied
       end
 
-      if node.name == :singleton_class && arguments.empty? && receiver_fact&.readable_container?
-        table = ValueFact.new(kind: :singleton_class, exact: false, origin: :singleton_class)
-        (@literal_tables ||= {}.compare_by_identity)[table] = receiver_fact
-        container_sources(receiver_fact).each { |source| literal_override_table(source) } if receiver_fact.summary['type'] == 'hash'
-        return table
+      if arguments.empty? && !node.block && LITERAL_ARRAY_TRANSFORMS.include?(node.name) && native_literal_array_method?(receiver_fact, node.name)
+        return receiver_fact if node.name == :itself
+
+        return reverse_literal_array(receiver_fact)
+      end
+
+      if node.name == :singleton_class && arguments.empty?
+        literal_container_targets(receiver_fact).each do |source|
+          overrides = literal_override_table(source)
+          # An exposed singleton class can replace these methods through another receiver.
+          LITERAL_ARRAY_TRANSFORMS.each { |name| overrides[name] ||= [] } if source.summary['type'] == 'array'
+        end
+        if receiver_fact&.readable_container?
+          table = ValueFact.new(kind: :singleton_class, exact: false, origin: :singleton_class)
+          (@literal_tables ||= {}.compare_by_identity)[table] = receiver_fact
+          return table
+        end
       end
 
       target = @literal_tables&.[](receiver_fact) if node.name == :define_method
