@@ -75,21 +75,27 @@ module Necropsy
       def newly_unreachable(base, head, base_graph, head_graph)
         return [] unless @validation.fetch('comparable') && analysis_complete?(@head)
 
-        head.filter_map do |definition_id, finding|
-          next unless candidate?(finding)
-          next if candidate?(base[definition_id])
+        added = head.select { |id, finding| candidate?(finding) && !candidate?(base[id]) }
+        return [] if added.empty?
 
-          finding_with_witness(finding, base_graph, head_graph, definition_id)
+        ids = added.keys.to_set(&:to_s)
+        before = incoming_edges(base_graph, ids)
+        after = incoming_edges(head_graph, ids)
+        added.map do |id, finding|
+          finding_with_witness(finding, before.fetch(id.to_s, []), after.fetch(id.to_s, []))
         end.sort_by { |finding| sort_key(finding) }
       end
 
       def newly_reachable(base, head, graph)
         return [] unless @validation.fetch('comparable') && analysis_complete?(@head)
 
+        witnesses = nil
         base.filter_map do |definition_id, finding|
           next unless candidate?(finding)
           next if head.key?(definition_id)
-          next unless reachability_witness?(graph, definition_id)
+
+          witnesses ||= reachable_definitions(graph)
+          next unless witnesses.include?(definition_id.to_s)
 
           finding_identity(finding).merge('state' => 'newly_reachable')
         end.sort_by { |finding| sort_key(finding) }
@@ -117,11 +123,11 @@ module Necropsy
         end.sort_by { |finding| sort_key(finding) }
       end
 
-      def finding_with_witness(finding, base_graph, head_graph, definition_id)
-        base_incoming = incoming_edges(base_graph, definition_id)
-        head_incoming = incoming_edges(head_graph, definition_id)
-        removed_incoming = base_incoming.reject do |base_edge|
-          head_incoming.any? { |head_edge| edge_identity(base_edge) == edge_identity(head_edge) }
+      def finding_with_witness(finding, base_incoming, head_incoming)
+        removed_incoming = base_incoming.dup
+        if head_incoming.any? && base_incoming.any?
+          retained = head_incoming.to_set { |edge| edge_identity(edge) }
+          removed_incoming.reject! { |edge| retained.include?(edge_identity(edge)) }
         end
         current_incoming = head_incoming.empty? ? base_incoming : head_incoming
         finding_identity(finding).merge(
@@ -135,14 +141,13 @@ module Necropsy
         ).compact
       end
 
-      def incoming_edges(graph, definition_id)
-        edges = Array(graph['edges']).select do |edge|
-          edge['callee_id'].to_s == definition_id.to_s
+      def incoming_edges(graph, ids)
+        indexed = {}
+        Array(graph['edges']).each do |edge|
+          id = edge['callee_id']
+          (indexed[id] ||= []) << edge if ids.include?(id)
         end
-        edges.sort_by do |edge|
-          [edge['caller_id'].to_s, edge['callee_id'].to_s,
-           edge['call_site_id'].to_s]
-        end
+        indexed.each_value { |edges| edges.sort_by! { |edge| edge_identity(edge) } if edges.size > 1 }
       end
 
       def edge_identity(edge)
@@ -172,30 +177,21 @@ module Necropsy
           Array(finding['blockers']).empty?
       end
 
-      def graph_node(graph, definition_id)
-        Array(graph['nodes']).find { |node| node['definition_id'].to_s == definition_id.to_s }
-      end
+      def reachable_definitions(graph)
+        pending = entry_point_ids(graph)
+        reachable = pending.to_set
+        return reachable if pending.empty?
 
-      def reachability_witness?(graph, definition_id)
-        return false unless graph_node(graph, definition_id)
-
-        reachable = entry_point_ids(graph)
-        queue = reachable.dup
-        adjacency = Array(graph['edges']).each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |edge, result|
+        adjacency = {}
+        Array(graph['edges']).each do |edge|
           next unless edge_has_evidence?(edge)
 
-          result[edge['caller_id'].to_s] << edge['callee_id'].to_s
+          (adjacency[edge['caller_id']] ||= []) << edge['callee_id']
         end
-        until queue.empty?
-          caller = queue.shift
-          adjacency.fetch(caller, []).each do |callee|
-            next if reachable.include?(callee)
-
-            reachable << callee
-            queue << callee
-          end
+        while (caller = pending.pop)
+          adjacency[caller]&.each { |callee| pending << callee if reachable.add?(callee) }
         end
-        reachable.include?(definition_id.to_s)
+        Array(graph['nodes']).to_set { |node| node['definition_id'] } & reachable
       end
 
       def edge_has_evidence?(edge)

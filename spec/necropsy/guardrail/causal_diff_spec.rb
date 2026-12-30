@@ -229,4 +229,45 @@ RSpec.describe Necropsy::Guardrail::Diff do
       end.to raise_error(Necropsy::Error, /graph nodes require definition_id/)
     end
   end
+
+  it 'requires physical definitions and positive evidence through cycles on every comparison' do
+    common = {
+      'root' => '/project',
+      'artifact_provenance' => { 'inputs' => { 'configuration_sha256' => 'config-sha' } },
+      'analysis_health' => { 'status' => 'complete' },
+      'graph' => { 'nodes' => [], 'edges' => [], 'entry_points' => [], 'resolutions' => [] }
+    }
+    findings = %w[first second third missing].map do |id|
+      { 'node' => { 'definition_id' => id }, 'classification' => 'unreachable' }
+    end
+    edges = [
+      { 'caller_id' => 'entry', 'callee_id' => 'first', 'evidence_ids' => ['id'] },
+      { 'caller_id' => 'first', 'callee_id' => 'second', 'evidences' => ['flow'] },
+      { 'caller_id' => 'second', 'callee_id' => 'first', 'evidence_ids' => ['id'] },
+      { 'caller_id' => 'second', 'callee_id' => 'missing', 'evidence_ids' => ['id'] },
+      { 'caller_id' => 'second', 'callee_id' => 'third', 'evidence_ids' => [] }
+    ]
+    graph = common['graph'].merge('nodes' => findings.first(3).map { |finding| finding['node'] },
+                                  'edges' => edges, 'entry_points' => [{ 'node_id' => 'entry' }])
+    diff = described_class.new(base: common.merge('findings' => findings), head: common.merge('findings' => [], 'graph' => graph))
+
+    expect(diff.compare.fetch('newly_reachable').map { |finding| finding['definition_id'] }).to eq(%w[first second])
+    edges.last['evidence_ids'] << 'new-id'
+    expect(diff.compare.fetch('newly_reachable').map { |finding| finding['definition_id'] }).to eq(%w[first second third])
+  end
+
+  it 'compares reports without optional graph collections' do
+    common = {
+      'root' => '/project', 'graph' => {},
+      'artifact_provenance' => { 'inputs' => { 'configuration_sha256' => 'config-sha' } },
+      'analysis_health' => { 'status' => 'complete' }
+    }
+    finding = { 'classification' => 'unreachable', 'node' => { 'definition_id' => 'only' } }
+    empty = common.merge('findings' => [])
+    report = common.merge('findings' => [finding])
+
+    expect(described_class.new(base: empty, head: report).compare.fetch('newly_unreachable'))
+      .to contain_exactly(include('incoming_edges' => [], 'removed_incoming_edges' => []))
+    expect(described_class.new(base: report, head: empty).compare.fetch('newly_reachable')).to be_empty
+  end
 end
