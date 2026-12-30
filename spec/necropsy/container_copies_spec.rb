@@ -1,0 +1,85 @@
+# frozen_string_literal: true
+
+RSpec.describe 'conversions after copying literal containers' do
+  def analyze(operation, overrides: '')
+    source = <<~RUBY
+      class Original
+        private def to_s = 'original'
+        private def to_proc = ->(item) { item }
+      end
+      class Replacement
+        private def to_s = 'replacement'
+        private def to_proc = ->(item) { item }
+      end
+      #{overrides}
+      #{operation}
+    RUBY
+    with_project(files: { 'bin/run.rb' => source }) do |root|
+      Necropsy.analyze(root: root).tap { |report| expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true) }
+    end
+  end
+
+  %w[dup clone].product([['[Original.new]', '0'], ['{ item: Original.new }', ':item']]).each do |operation, (literal, key)|
+    it "uses the replacement in a #{operation} of #{literal} for String conversion" do
+      report = analyze("source = #{literal}; copy = source.#{operation}; copy[#{key}] = Replacement.new; String(copy[#{key}])")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Original#to_s')
+      expect(ids).not_to include('Replacement#to_s')
+    end
+
+    it "retains a write made before the #{operation} of #{literal}" do
+      report = analyze("source = #{literal}; source[#{key}] = Replacement.new; copy = source.#{operation}; String(copy[#{key}])")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).to include('Original#to_s')
+      expect(ids).not_to include('Replacement#to_s')
+    end
+
+    it "keeps the original separate from the #{operation} of #{literal} for block conversion" do
+      report = analyze("source = #{literal}; copy = source.#{operation}; source[#{key}] = Replacement.new; item = copy[#{key}]; [1].map(&item)")
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Replacement#to_proc')
+      expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Original#to_proc').graph_id)
+    end
+  end
+
+  it 'reaches the replacement block converter after a copy write' do
+    report = analyze('a = [Original.new]; v = a.dup; v[0] = Replacement.new; v = v[0]; [1].map(&v)')
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Replacement#to_proc').graph_id)
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).to include('Original#to_proc')
+  end
+
+  [
+    ['def source.dup = []', '[Original.new]', 'dup', '0'],
+    ['class << source; def dup = []; end', '[Original.new]', 'dup', '0'],
+    ['1.times { def source.dup = []; end }', '[Original.new]', 'dup', '0'],
+    ['def source.[](index) = Replacement.new', '[Original.new]', 'clone', '0'],
+    ['', '[Original.new]', 'dup', '0', 'class Array; def dup = []; end'],
+    ['', '{ item: Original.new }', 'clone', ':item', 'class Hash; def initialize_copy(*) = clear; end'],
+    ['', '[Original.new]', 'clone', '0', 'class Object; def initialize_clone(*) = clear; end'],
+    ['', '[Original.new]', 'dup', '0', 'List = Array; List.define_method(:dup) { [] }']
+  ].each do |setup, literal, operation, key, overrides|
+    it "does not claim the original converter with #{overrides || setup}" do
+      report = analyze("source = #{literal}; #{setup}; String(source.#{operation}[#{key}])", overrides: overrides)
+      expect(report.reachability.runtime_paths).not_to have_key(report.graph.nodes.fetch('Original#to_s').graph_id)
+    end
+  end
+
+  it 'keeps nested member identity in a shallow copy of a frozen array' do
+    statements = Prism.parse('member = [Original.new]; source = [member].freeze; copy = source.clone; copy[0]').value.statements
+    flow = Necropsy::FlowInterpreter.new(constant_resolver: ->(name) { name }).analyze(statements)
+
+    expect(flow.fact_for(statements.body[2])).not_to equal(flow.fact_for(statements.body[1]))
+    expect(flow.return_fact).to equal(flow.fact_for(statements.body.first))
+  end
+
+  it 'keeps a frozen clone unchanged when a write is attempted' do
+    statements = Prism.parse('copy = [Original.new].freeze.clone; copy[0] = Replacement.new; copy[0]').value.statements
+    flow = Necropsy::FlowInterpreter.new(constant_resolver: ->(name) { name }).analyze(statements)
+
+    expect(flow.return_fact).to have_attributes(values: ['Original'])
+  end
+
+  it 'can write to a dup of a frozen literal' do
+    report = analyze('copy = [Original.new].freeze.dup; copy[0] = Replacement.new; item = copy[0]; [1].map(&item)')
+    expect(report.reachability.runtime_paths).to have_key(report.graph.nodes.fetch('Replacement#to_proc').graph_id)
+  end
+end

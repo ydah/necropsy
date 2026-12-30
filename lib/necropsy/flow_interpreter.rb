@@ -18,6 +18,8 @@ module Necropsy
     ARRAY_ITERATORS = %i[each map collect filter filter_map reject select flat_map reverse_each].freeze
     ARRAY_READERS = %i[first last].freeze
     ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
+    CONTAINER_COPY_HOOKS = { dup: :initialize_dup, clone: :initialize_clone }.freeze
+    CONTAINER_COPY_SELECTORS = [*CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
@@ -29,12 +31,14 @@ module Necropsy
     ControlTransfer = Data.define(:kind, :fact)
 
     def initialize(constant_resolver:, max_steps: DEFAULT_MAX_STEPS, constant_facts: {}, allow_constant_writes: true,
-                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true)
+                   constant_lookup: nil, const_get_lookup: nil, on_uncertain_join: nil, native_array_iterators: ARRAY_METHODS, native_raise: true,
+                   container_copy_overrides: {})
       @constant_resolver = constant_resolver
       @constant_lookup = constant_lookup
       @const_get_lookup = const_get_lookup
       @on_uncertain_join = on_uncertain_join
       @native_array_methods = native_array_iterators
+      @container_copy_overrides = container_copy_overrides
       @native_raise = native_raise
       @max_steps = Integer(max_steps)
       @initial_constant_facts = constant_facts.transform_keys(&:to_s)
@@ -196,7 +200,11 @@ module Necropsy
         value = evaluate(expression)
         return value if transfer?(value)
 
-        record_container_override(value, node.name) if node.is_a?(Prism::DefNode)
+        if node.is_a?(Prism::DefNode)
+          record_container_override(value, node.name)
+        elsif node.is_a?(Prism::SingletonClassNode)
+          record_container_override(value, nil)
+        end
       end
       invalidate_namespace_constants(node) unless node.is_a?(Prism::DefNode)
       ValueFact.unknown(node.type)
@@ -405,7 +413,13 @@ module Necropsy
         return uncertain_join(:call_result, [receiver_fact])
       end
 
-      if node.name == :define_singleton_method && record_container_override(receiver_fact, literal_key(arguments.first)&.last&.to_sym)
+      if arguments.empty? && !node.block && CONTAINER_COPY_HOOKS.key?(node.name)
+        copied = copy_literal_container(receiver_fact, node.name)
+        return copied if copied
+      end
+
+      if node.name == :define_singleton_method && (name = literal_key(arguments.first)&.last&.to_sym) &&
+         record_container_override(receiver_fact, name) && mutating_method?(name)
         return ValueFact.unknown(:call_result)
       end
 
@@ -778,6 +792,12 @@ module Necropsy
         elsif LOCAL_WRITE.match?(node.type)
           (writes[node.name] ||= []) << node if node.depth >= depth
           evaluate_body = true if node.depth.zero?
+        elsif node.is_a?(Prism::DefNode) || node.is_a?(Prism::SingletonClassNode)
+          target = enclosing_scope_children(node).first
+          if target.is_a?(Prism::LocalVariableReadNode) && target.depth >= depth
+            name = node.is_a?(Prism::DefNode) ? node.name : nil
+            record_container_override(@locals[target.name], name)
+          end
         elsif node.is_a?(Prism::LocalVariableReadNode) && node.depth >= depth
           fact = captures[node.name] = @locals[node.name]
           record_definition_capture(node, depth, current_fact(fact), declaration) if declaration

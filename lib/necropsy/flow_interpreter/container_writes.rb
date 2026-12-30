@@ -5,10 +5,33 @@ module Necropsy
     private
 
     def record_container_override(receiver, name)
-      return unless @literal_containers&.key?(receiver) && name && mutating_method?(name)
+      return unless @literal_containers&.key?(receiver)
 
       @container_overrides ||= {}.compare_by_identity
       (@container_overrides[receiver] ||= Set.new) << name
+    end
+
+    def copy_literal_container(receiver, name)
+      return unless @container_copy_overrides && (literal = @literal_containers&.[](receiver)) && receiver.readable_container?
+
+      type = receiver.summary.fetch('type')
+      singleton = @container_overrides&.[](receiver)
+      overrides = @container_copy_overrides[type]
+      selectors = [name, CONTAINER_COPY_HOOKS.fetch(name), :initialize_copy]
+      if overrides&.intersect?(selectors) || singleton&.include?(nil) || singleton&.include?(name) ||
+         (name == :clone && singleton&.intersect?(selectors))
+        invalidate_yielded_facts([receiver])
+        return
+      end
+
+      # A clone can inherit a singleton reader with behavior beyond the tracked entries.
+      return if name == :clone && singleton
+
+      entries = @container_entries.fetch(receiver)
+      members = type == 'hash' ? entries.values.flat_map(&:values) : entries.values
+      copy = track_container(receiver.dup, literal, entries, members)
+      @frozen_facts[copy] = true if name == :clone && @frozen_facts.key?(receiver)
+      copy
     end
 
     def update_literal_container(receiver, node, arguments)
