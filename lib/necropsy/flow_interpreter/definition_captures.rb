@@ -54,6 +54,7 @@ module Necropsy
 
     def definition_capture_fact(inputs)
       values = inputs.compact.flat_map { |fact| @receiver_choices&.[](fact) || [fact] }
+      values.uniq!(&:object_id)
       values.reject! do |fact|
         fact.origin == 'rest_element' || (fact.origin == 'unbound_local' && !fact.summary['parameter_owner'])
       end
@@ -83,6 +84,7 @@ module Necropsy
 
       if ARRAY_READERS.include?(node.name) && arguments.empty? && receivers
         values = receivers.flat_map do |fact|
+          consume_step!
           fact.readable_container? && fact.summary['type'] == 'array' ? array_endpoint_values(node.name, fact) : []
         end
         return captured ? definition_capture_fact(values) : uncertain_join(:call_result, values)

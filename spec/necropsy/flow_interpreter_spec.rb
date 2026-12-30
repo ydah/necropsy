@@ -37,6 +37,21 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.return_fact.summary).to be_nil
   end
 
+  ['row = [row]; ', 'row = [row, row, row, row]; '].each do |row|
+    it "keeps shared choices bounded for #{row} with overridden array readers" do
+      source = "row = [Item.new]; #{row * 6} a = flag ? row : nil; a#{'.first' * 7}"
+      joins = []
+      flow = described_class.new(
+        constant_resolver: ->(name) { name }, native_array_iterators: [],
+        on_uncertain_join: ->(_result, values) { joins << values }
+      ).analyze(Prism.parse(source).value.statements)
+
+      expect(flow.issues).to be_empty
+      expect(joins.last.map(&:values)).to include(['Item'])
+      expect(joins.map(&:size).max).to be <= 4
+    end
+  end
+
   it 'records exact literal array element types and call block presence for protocol summaries' do
     source = <<~RUBY
       class Item

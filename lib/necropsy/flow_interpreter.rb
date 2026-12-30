@@ -1134,7 +1134,10 @@ module Necropsy
 
     def uncertain_join(reason, facts)
       value = ValueFact.unknown(reason)
-      (@receiver_choices ||= {}.compare_by_identity)[value] = facts if facts.size > 1 && facts.any?(&:readable_container?)
+      if facts.any?(&:readable_container?)
+        facts = facts.uniq(&:object_id) if facts.size > 1
+        (@receiver_choices ||= {}.compare_by_identity)[value] = facts
+      end
       @on_uncertain_join&.call(value, facts)
       value
     end
