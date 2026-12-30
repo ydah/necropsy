@@ -7,6 +7,8 @@ module Necropsy
     def evaluate_callable(node, locals: nil, updates: nil)
       (@block_scopes ||= []) << [node, @locals]
       previous_returns = @return_facts
+      previous_reads = @reads_capture
+      @reads_capture = false
       previous_invalidations = @invalidated_facts
       previous_writes = @rescue_writes
       previous_mutable_constants = @external_mutable_facts
@@ -30,10 +32,15 @@ module Necropsy
       value = return_fact(value)
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
                                summary: { 'return_fact' => value.to_h })
-      if slots || updates
-        updates ||= {}.compare_by_identity
-        changed = capture_updates(locals, after, updates, slots)
-        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, !updates.empty?] if slots && (node.parameters || changed)
+      if slots
+        dynamic = @reads_capture || locals.any? { |name, before| !slots.key?(name) && !before.equal?(after[name]) }
+        (@stored_lambdas ||= {}.compare_by_identity)[callable] = [node, slots, dynamic] if node.parameters || dynamic
+      elsif updates
+        locals.each do |name, before|
+          next if before.equal?(after[name]) || !before&.readable_container?
+
+          updates[before] = after[name] if after[name]&.origin == 'container_write'
+        end
       end
       (@callable_returns ||= {}.compare_by_identity)[callable] = value unless value.exact
       callable
@@ -41,19 +48,9 @@ module Necropsy
       @block_scopes.pop
       @return_facts = previous_returns
       @invalidated_facts = previous_invalidations
+      @reads_capture ||= previous_reads
       @rescue_writes = previous_writes
       @external_mutable_facts = previous_mutable_constants
-    end
-
-    def capture_updates(locals, after, updates, slots = nil)
-      changed = false
-      locals.each do |name, before|
-        next if before.equal?(after[name]) || slots&.key?(name)
-
-        changed = true
-        updates[before] = after[name] if before&.readable_container? && after[name]&.origin == 'container_write'
-      end
-      changed
     end
 
     def callable_result(receiver_fact)
@@ -64,7 +61,7 @@ module Necropsy
     end
 
     def invokes_stored_lambda?(node, depth)
-      return false unless @stored_lambdas && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.arguments && !node.block
+      return false unless @stored_lambdas && node.is_a?(Prism::CallNode) && LAMBDA_CALLS.include?(node.name) && !node.block
 
       receiver = node.receiver
       receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth && @stored_lambdas.key?(@locals[receiver.name])
@@ -97,21 +94,13 @@ module Necropsy
       locals
     end
 
-    def stored_lambda_result(node, slots, writes_containers, arguments, receiver)
+    def stored_lambda_result(node, slots, dynamic, arguments, receiver)
       previous_returns = @return_facts
+      previous_replay = @replaying
       @return_facts = []
       @block_scopes << [node, @locals]
-      result = callable_result(receiver)
-      overridden = @literal_overrides&.key?(receiver)
-      if writes_containers
-        inputs = @locals.merge(slots)
-        _, after = evaluate_branch(node.body, inputs)
-        updates = {}.compare_by_identity
-        capture_updates(inputs, after, updates, slots)
-        include_unmodified_containers(updates) if overridden
-      end
-      writes = invalidate_block_effects(node, nil, arguments, updates: updates)
       locals = lambda_locals(node, arguments)
+      result = callable_result(receiver)
       slots.each do |name, slot|
         value = locals[name]
         next unless value
@@ -119,7 +108,24 @@ module Necropsy
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
-      apply_block_writes(writes, bindings: locals)
+      overridden = @literal_overrides&.key?(receiver)
+      if dynamic
+        @replaying = true
+        @invocation_values ||= {}.compare_by_identity
+        @invocation_receivers ||= {}.compare_by_identity
+        value, after = evaluate_branch(node.body, slots.merge(locals))
+        result = return_fact(value)
+        @locals.each do |name, before|
+          next if slots.key?(name) || before.equal?(after[name]) || !after.key?(name)
+
+          written = after[name]
+          @locals[name] = if !overridden && before.readable_container? && written.origin == 'container_write'
+                            written
+                          else
+                            possible_assignment(:block_write, [before, written])
+                          end
+        end
+      end
       return result unless node.parameters || overridden
       return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
 
@@ -127,6 +133,19 @@ module Necropsy
     ensure
       @block_scopes.pop
       @return_facts = previous_returns
+      @replaying = previous_replay
+    end
+
+    # Evaluation needs each invocation's bindings, while the scanner visits the body only once.
+    def merge_invocation_facts(table, observations)
+      observations.each do |node, values|
+        next if values.one?
+
+        merged = table[node] = join_facts(values)
+        next unless merged.readable_container? && (literal = @literal_containers&.[](values.first))
+
+        @literal_containers[merged] = literal if values.all? { |value| literal.equal?(@literal_containers[value]) }
+      end
     end
 
     def each_lambda_argument(node, arguments)

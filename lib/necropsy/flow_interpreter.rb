@@ -60,7 +60,8 @@ module Necropsy
                     end
       @rest_names&.each { |name| @locals[name] = unbound_local(name) }
       @rest_writes = @rest_reads = nil
-      @lambda_arguments = @stored_lambdas = @callable_returns = nil
+      @lambda_arguments = @stored_lambdas = @callable_returns = @yielded_arguments = nil
+      @reads_capture = @replaying = @invocation_values = @invocation_receivers = nil
       @rest_steps = 0
       @invalidated_facts = {}.compare_by_identity
       @frozen_facts = {}.compare_by_identity
@@ -76,7 +77,14 @@ module Necropsy
       @constant_facts = @initial_constant_facts.dup
       @external_mutable_facts = {}.compare_by_identity
       @steps = 0
-      value = evaluate(body)
+      begin
+        result = return_fact(evaluate(body))
+      rescue StepBudgetExceeded
+        result = ValueFact.unknown(:step_budget)
+        @issues << 'step_budget'
+      end
+      merge_invocation_facts(@value_facts, @invocation_values) if @invocation_values
+      merge_invocation_facts(@receiver_facts, @invocation_receivers) if @invocation_receivers
       FlowResult.new(
         receiver_facts: @receiver_facts,
         value_facts: @value_facts,
@@ -84,21 +92,8 @@ module Necropsy
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
         definition_captures: definition_captures,
-        return_fact: return_fact(value),
+        return_fact: result,
         issues: @issues,
-        steps: @steps,
-        constant_facts: @constant_facts
-      )
-    rescue StepBudgetExceeded
-      FlowResult.new(
-        receiver_facts: @receiver_facts,
-        value_facts: @value_facts,
-        super_locals: @super_locals,
-        rest_writes: @rest_writes,
-        literal_containers: @literal_containers,
-        definition_captures: definition_captures,
-        return_fact: ValueFact.unknown(:step_budget),
-        issues: [*@issues, 'step_budget'],
         steps: @steps,
         constant_facts: @constant_facts
       )
@@ -151,6 +146,7 @@ module Necropsy
               when Prism::LocalVariableWriteNode
                 assign_local(node)
               when Prism::LocalVariableReadNode
+                @reads_capture = true if node.depth.positive?
                 @locals.fetch(node.name) { read_local(node) }
               when Prism::ImplicitNode
                 evaluate(node.value)
@@ -190,6 +186,7 @@ module Necropsy
               end
       value = current_fact(value)
       @value_facts[node] = transfer?(value) ? value.fact : value
+      (@invocation_values[node] ||= []) << @value_facts[node] if @replaying
       value
     end
 
@@ -423,8 +420,13 @@ module Necropsy
       return receiver_fact if node.safe_navigation? && receiver_fact&.kind == :nil && receiver_fact.exact
 
       arguments = Array(node.arguments&.arguments)
+      bindings = @yielded_arguments&.delete(node)
       arguments.each do |argument|
-        argument_fact = evaluate(argument)
+        if bindings
+          argument_fact, bindings = evaluate_branch(argument, bindings)
+        else
+          argument_fact = evaluate(argument)
+        end
         return argument_fact if transfer?(argument_fact)
       end
       if node.block.is_a?(Prism::BlockArgumentNode) && node.block.expression
@@ -439,7 +441,10 @@ module Necropsy
         apply_block_writes(writes)
       end
       receiver_fact = current_fact(receiver_fact)
-      @receiver_facts[node.receiver] = receiver_fact if node.receiver
+      if node.receiver
+        @receiver_facts[node.receiver] = receiver_fact
+        (@invocation_receivers[node.receiver] ||= []) << receiver_fact if @replaying
+      end
       if node.block.is_a?(Prism::BlockNode)
         if arguments.empty?
           iterator = node.name if node.receiver.is_a?(Prism::ArrayNode) && ARRAY_ITERATORS.include?(node.name)
@@ -940,7 +945,11 @@ module Necropsy
         return
       end
 
-      invocations&.reverse_each { |call| join_branch_results([implicit_branch, evaluate_branch(call)]) }
+      invocations&.reverse_each do |call|
+        # Only arguments see block parameters. The lambda itself closes over its defining scope.
+        (@yielded_arguments ||= {}.compare_by_identity)[call] = @locals.merge(locals.slice(*block.locals)) if call.arguments
+        join_branch_results([implicit_branch, evaluate_branch(call)])
+      end
       if block.is_a?(Prism::BlockNode)
         if (ambiguous_mutation || mutation_receivers.any?) && (iterator == :tap || captures.any? { |_, fact| fact&.readable_container? })
           # A write through a nested reference can affect an alias outside the block.
@@ -981,15 +990,9 @@ module Necropsy
       updates.each { |before, after| updates[before] = join_facts([before, after]) }
     end
 
-    def apply_block_writes(writes, captures: nil, bindings: nil)
+    def apply_block_writes(writes, captures: nil)
       writes.each do |name, assignments|
         facts = @value_facts.values_at(*assignments).compact.map { |fact| current_fact(fact) }
-        if bindings
-          assignments.each do |write|
-            read = write.value if write.respond_to?(:value)
-            facts << current_fact(bindings[read.name]) if read.is_a?(Prism::LocalVariableReadNode) && bindings[read.name]
-          end
-        end
         capture = captures&.[](name)
         # A later yield can read a value written by an earlier one.
         @on_uncertain_join&.call(capture, facts) if capture&.origin == 'block_capture'

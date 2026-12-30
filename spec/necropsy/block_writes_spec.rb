@@ -172,4 +172,63 @@ RSpec.describe 'conversions after lexical block writes' do
     report = analyze('items = [value]; edit = -> { items[0] = Replacement.new; edit.call if ARGV.any? }; edit.call', 'String(items[0])')
     expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#to_s')
   end
+
+  [
+    'items = []; read = -> { items << value; String(value) }; read.call; value = Replacement.new; read.call',
+    'items = [value]; read = -> { String(items.first); items[0] = Replacement.new }; read.call; read.call',
+    'read = -> { String(value) }; read.call; value = Replacement.new; read.call',
+    'items = [value]; read = -> { items[0] = value; value }; String(read.call); value = Replacement.new; String(read.call)'
+  ].each do |operation|
+    it "keeps every observed receiver in #{operation}" do
+      ids = analyze(operation, '').actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Original#to_s', 'Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  [
+    'items = nil; edit = -> { items[0] = Replacement.new }; items = [value]; edit.call',
+    'items = [value]; edit = ->(item) { items[0] = item }; 1.times { edit.call(Replacement.new) }',
+    'items = [value]; edit = ->(item) { items[0] = item }; Replacement.new.tap { |r| edit.call(r) }'
+  ].each do |operation|
+    it "binds the current array and arguments in #{operation}" do
+      ids = analyze(operation, 'String(items[0])').actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  it 'keeps the flow budget for subsequent calls after repeated lambda writes' do
+    operation = "items = [value]; write = -> { items[0] = Replacement.new; 1 + 2 + 3 + 4 + 5 }\n#{'write.call;' * 15}"
+    ids = analyze(operation, 'String(value)').actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Original#to_s')
+  end
+
+  it 'merges call receivers and destructured arguments from distinct invocations' do
+    report = analyze(<<~RUBY, '')
+      class Original
+        def hit = true
+        def to_proc = ->(item) { item }
+      end
+      class Replacement
+        def hit = true
+        def to_proc = ->(item) { item }
+      end
+      class Worker
+        def self.accept((item, _)) = [1].map(&item)
+      end
+      read = -> { value.hit; Worker.accept([value, nil]) }
+      read.call
+      value = Replacement.new
+      read.call
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids & %w[Original#hit Original#to_proc Replacement#hit Replacement#to_proc]).to be_empty
+  end
+
+  it 'binds the argument independently of a shadowed container captured by the lambda' do
+    operation = 'items = [value]; edit = ->(item) { items[0] = item }; [Replacement.new].each { |items| edit.call(items) }'
+    ids = analyze(operation, 'String(items[0])').actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Replacement#to_s')
+  end
 end
