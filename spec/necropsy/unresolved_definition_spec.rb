@@ -144,4 +144,29 @@ RSpec.describe 'method definitions on unresolved receivers' do
       expect(graph.matching_blockers('Job#spare')).to be_empty
     end
   end
+
+  [
+    ['[1].map(&converter)', 'to_proc', '->(v) { v }'],
+    ['Array(converter)', 'to_ary', '[]'],
+    ['for value in converter; value; end', 'each', 'yield(1)'],
+    ['[*converter]', 'to_a', '[]'],
+    ['{**converter}', 'to_hash', '{}']
+  ].each do |operation, method, implementation|
+    it "retains #{method} in a singleton method with a dynamic name" do
+      report = analyze(<<~RUBY, file: 'bin/run.rb')
+        class Job
+          def #{method} = #{implementation}
+        end
+        name = :hook
+        Job.define_singleton_method(:"new_\#{name}") do
+          converter = Job.new
+          #{operation}
+        end
+        Job.new_hook
+      RUBY
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include("Job##{method}")
+      expect(report.graph.matching_blockers('Job#spare')).to be_empty
+    end
+  end
 end

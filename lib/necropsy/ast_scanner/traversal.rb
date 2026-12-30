@@ -668,7 +668,13 @@ module Necropsy
       body_context.current_method_name = method_name
       body_context.current_kind = purpose == :dynamic_define_method ? :instance_method : :block_entry
       body_context.static_ancestry = false
-      body_context.flow_result = purpose == :dynamic_singleton_method ? flow_result_for(body, context.lexical_nesting) : nil
+      body_context.flow_result = nil
+      if %i[dynamic_singleton_method dynamic_define_method dynamic_define_singleton_method].include?(purpose)
+        captures = context.flow_result unless purpose == :dynamic_singleton_method
+        body_context.method_parameters = parameters
+        body_context.method_captures = captures
+        body_context.flow_result = flow_result_for(body, context.lexical_nesting, parameters: parameters, captures: captures)
+      end
       visit_default_parameters(parameters, body_context)
       visit(body, body_context)
       synthetic
