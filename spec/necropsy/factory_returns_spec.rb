@@ -954,6 +954,65 @@ RSpec.describe 'conversions of factory return values' do
     end
   end
 
+  [
+    'if ARGV.empty?; super(Callback.new); else; super(Other.new); end',
+    'return super(Callback.new) if ARGV.empty?; super(Other.new)',
+    '1.times { return super(Callback.new) if ARGV.empty? }; super(Other.new)'
+  ].each do |branches|
+    it "keeps both values when delegation branches meet at one super call in #{branches}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new')
+        class Parent
+          def self.new(item) = item
+        end
+        class Middle < Parent
+          def self.new(...) = super
+        end
+        class Child < Middle
+          def self.new
+            #{branches}
+          end
+        end
+        def self.owner = Child
+      RUBY
+      expect(ids & %w[Callback#to_s Callback#to_proc Other#to_s Other#to_proc]).to be_empty
+    end
+  end
+
+  it 'distinguishes the returned super call from an earlier invocation' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Parent
+        def self.new(item) = item
+      end
+      class Child < Parent
+        def self.new
+          result = super(Callback.new)
+          super(Other.new)
+          result
+        end
+      end
+      def self.owner = Child
+    RUBY
+    expect_conversions(ids)
+  end
+
+  it 'keeps the argument counts of each branch paired with their own forwarded values' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Parent
+        def self.new(*args) = args.last
+      end
+      class Middle < Parent
+        def self.new(...) = super(...)
+      end
+      class Child < Middle
+        def self.new
+          ARGV.empty? ? super(Other.new, Callback.new) : super(Callback.new)
+        end
+      end
+      def self.owner = Child
+    RUBY
+    expect_conversions(ids)
+  end
+
   it 'uses the new argument count after reordering arguments before super' do
     ids = analyze(<<~RUBY, 'Factory.owner.new(Callback.new)')
       class Parent

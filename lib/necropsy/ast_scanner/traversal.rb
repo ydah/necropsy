@@ -467,7 +467,7 @@ module Necropsy
         signature['conversion_return'] = result.to_h
       elsif (slot = parameter_slot(nil, method_context, result))
         signature['returned_parameter'] = slot
-      elsif method_context.current_method_name == 'new' && %w[super_node forwarding_super_node].include?(result.origin)
+      elsif %w[new allocate].include?(method_context.current_method_name) && %w[super_node forwarding_super_node].include?(result.origin)
         signature['returns_super'] = true
       elsif result.readable_container?
         record_returned_arguments(signature, method_context.flow_result, result)
@@ -836,6 +836,11 @@ module Necropsy
         record_macro_super(node, context, method_name.to_sym) if context.current_kind == :singleton_method
         zsuper = node.is_a?(Prism::ForwardingSuperNode)
         metadata = { 'super' => true, 'zsuper' => zsuper }
+        if %w[new allocate].include?(method_name) && (fact = context.flow_result&.fact_for(node))
+          result = context.flow_result.return_fact
+          returns = @collection_flow.alternatives(result) || [result]
+          metadata['discarded_super'] = true unless returns.any? { |value| value.equal?(fact) }
+        end
         if zsuper
           metadata['arguments'] = incomplete_arguments
           metadata['conversion_arguments'] = implicit_super_arguments(node, context) if method_signatures.key?(context.current_caller_id)

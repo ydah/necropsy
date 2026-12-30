@@ -168,54 +168,38 @@ module Necropsy
           ValueFact.possible_receivers(results)
         end
 
-        def returned_parameter(graph, site, slot, signature, pending, parents, binding)
-          path = [[site, signature]]
-          while parents
-            signature = graph.method_signatures[site.caller_id]
-            site, parents = parents
-            path << [site, signature]
-          end
-
-          slots = [slot]
+        def returned_parameter(graph, site, slot, signature, pending, delegation, binding)
           facts = []
-          return_bindings(graph, path).reverse_each do |calls|
-            forwarded = []
-            calls.each do |call, signature, projection|
-              slots.each do |input|
-                _, value, source = block_operand(graph, call, input, signature, projection, pending: pending, binding: binding)
-                facts << value if value
-                forwarded.concat(source['alternatives'] || [source]) if source
-              end
-            end
-            break if forwarded.empty?
-
-            slots = forwarded.uniq
-          end
-          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
-        end
-
-        def return_bindings(graph, path)
-          widths = nil
-          path.reverse_each.map do |site, signature|
-            calls = []
+          unless delegation
             each_conversion_call(graph, site) do |call|
               rest = call.metadata['forwarded_rest']
-              if rest && (widths || rest['writes'])
-                (widths || [0]).each do |count|
-                  size = [count - rest.fetch('leading') - rest.fetch('trailing'), 0].max
-                  calls << [call, signature, ForwardedRest.new(rest, size)]
-                end
-              else
-                calls << [call, signature]
+              projection = rest && rest['writes'] ? ForwardedRest.new(rest, 0) : nil
+              _, value = block_operand(graph, call, slot, signature, projection, pending: pending, binding: binding)
+              facts << value if value
+            end
+            return facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
+          end
+
+          id, callers = delegation
+          arities = ForwardedArities.new(graph, Hash.new(callers)) { |call| conversion_targets(graph, call) }
+          requests = []
+          each_conversion_call(graph, site) { |call| requests << [call, id, slot] }
+          seen = {}.compare_by_identity
+          options = { pending: pending, binding: binding }
+          requests.each do |call, target, input, requirement|
+            next unless (seen[call] ||= Set.new).add?([target, input, requirement])
+
+            defaults = graph.method_signatures.dig(target, 'argument_result_ids')
+            each_block_operand(graph, arities, call, input, target, requirement, defaults, **options) do |_, value, source, required|
+              facts << value if value
+              next unless source && call.receiver_kind == :super
+
+              callers[call.caller_id]&.each do |parent|
+                (source['alternatives'] || [source]).each { |arg| requests << [parent, call.caller_id, arg, required] }
               end
             end
-            unless site.equal?(path.first.first)
-              widths = calls.map do |call, callee, projection|
-                ForwardedArities.positional_count(call, callee) + (projection&.size_delta || 0)
-              end.uniq
-            end
-            calls
           end
+          facts.size == 1 ? facts.first : ValueFact.possible_receivers(facts)
         end
 
         def result_conversions(graph, site)
@@ -686,11 +670,12 @@ module Necropsy
         end
 
         def constructor_returns(graph, typed, calls, allocations)
-          pending = [[typed, nil]]
+          pending = [typed]
+          callers = {}
           seen = {}.compare_by_identity
           native = false
           until pending.empty?
-            site, parents = pending.pop
+            site = pending.pop
             next if seen[site]
 
             seen[site] = true
@@ -703,11 +688,14 @@ module Necropsy
             resolved.each do |target|
               signature = graph.method_signatures[target.graph_id] || {}
               native = true if signature['conditional_definition']
-              calls << [site, [target], parents, typed.receiver_name] unless signature['returns_super']
+              delegation = [target.graph_id, callers] if site.receiver_kind == :super
+              calls << [site, [target], delegation, typed.receiver_name] unless signature['returns_super']
               next unless signature['returns_super'] || signature['return_choices']&.any? { |choice| choice['returns_super'] }
 
+              incoming = (callers[target.graph_id] ||= [])
+              each_conversion_call(graph, site) { |call| incoming << call }
               graph.call_sites_for_caller(target.graph_id).each do |inner|
-                pending << [inner, [site, parents]] if inner.receiver_kind == :super && inner.message == typed.message
+                pending << inner if inner.receiver_kind == :super && inner.message == typed.message && !inner.metadata['discarded_super']
               end
             end
           end
@@ -826,14 +814,15 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, arities, site, slot, id, requirement, default_results)
+        def each_block_operand(graph, arities, site, slot, id, requirement, default_results, **options)
           signature = graph.method_signatures[id]
           slot = slot.merge('possible' => true) if site.metadata['possible_arguments']
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
           if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any? { |pos| !pos.is_a?(String) })
             arities.each_size(site, requirement, id) do |call, projection, required, origins, keywords|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
-              operand = block_operand(graph, call, input, signature, projection, forwarded_keywords: keywords, default_results: default_results)
+              operand = block_operand(graph, call, input, signature, projection,
+                                      forwarded_keywords: keywords, default_results: default_results, **options)
               yield(*operand, required, origins) if operand
             end
             return
@@ -841,7 +830,7 @@ module Necropsy
 
           return unless arities.matches?(site, requirement)
 
-          operand = block_operand(graph, site, slot, signature, default_results: default_results)
+          operand = block_operand(graph, site, slot, signature, default_results: default_results, **options)
           yield(*operand) if operand
         end
 
