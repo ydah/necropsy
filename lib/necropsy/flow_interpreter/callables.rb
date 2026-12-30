@@ -12,11 +12,7 @@ module Necropsy
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
       if (arguments = @lambda_arguments&.delete(node))
-        locals = @locals.except(*node.locals)
-        each_lambda_argument(node, arguments) do |name, value, parameter|
-          value, = evaluate_branch(parameter.value, locals) if !value && parameter.respond_to?(:value)
-          locals[name] ||= value if value && !transfer?(value)
-        end
+        locals = lambda_locals(node, arguments)
       elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode) && node.parameters
         names = node.parameters.type == :it_parameters_node ? [:it] : node.locals
         slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
@@ -60,20 +56,42 @@ module Necropsy
       receiver if receiver.is_a?(Prism::LambdaNode)
     end
 
+    def lambda_locals(node, arguments)
+      locals = @locals.except(*node.locals)
+      each_lambda_argument(node, arguments) do |name, value, parameter|
+        value, locals = evaluate_branch(parameter.value, locals) if !value && parameter.respond_to?(:value)
+        locals[name] ||= value if value && !transfer?(value)
+      end
+      locals
+    end
+
     def stored_lambda_result(node, slots, arguments, result)
-      each_lambda_argument(node, arguments) do |name, value|
+      previous_returns = @return_facts
+      @return_facts = []
+      @block_scopes << [node, @locals]
+      invalidate_block_effects(node, nil, arguments)
+      locals = lambda_locals(node, arguments)
+      slots.each do |name, slot|
+        value = locals[name]
         next unless value
 
-        slot = slots.fetch(name)
         @on_uncertain_join.call(slot, [value]) unless slot.equal?(value)
         result = value if slot.equal?(result)
       end
+      return uncertain_join(:call_result, [result]) if result.exact_instance_types? || result.exact_class_object?
+
       result
+    ensure
+      @block_scopes.pop
+      @return_facts = previous_returns
     end
 
     def each_lambda_argument(node, arguments)
-      arguments = expand_rest_literals(arguments) if arguments.any?(Prism::SplatNode)
-      return if arguments.any?(Prism::SplatNode)
+      if arguments.any?(Prism::SplatNode)
+        arguments = expand_rest_literals(arguments)
+        arguments.reject! { |arg| arg.is_a?(Prism::SplatNode) && @value_facts[arg.expression]&.kind == :nil }
+        return if arguments.any?(Prism::SplatNode)
+      end
 
       case node.parameters&.type
       when :it_parameters_node
@@ -87,15 +105,23 @@ module Necropsy
         return unless parameters
 
         keywords = {}
-        if parameters.keywords.any? && arguments.last.is_a?(Prism::KeywordHashNode)
+        if arguments.last.is_a?(Prism::KeywordHashNode)
           keywords = lambda_keywords(arguments.last)
-          arguments = arguments[0...-1]
+          if parameters.keywords.any? || parameters.keyword_rest || keywords&.empty?
+            arguments = arguments[0...-1]
+          elsif !keywords && arguments.last.elements.all?(Prism::AssocSplatNode)
+            return
+          end
         end
         values = @value_facts.values_at(*arguments)
         posts = values.pop(parameters.posts.size)
         positionals = parameters.requireds + parameters.optionals
         positionals.zip(values).concat(parameters.posts.zip(posts)).each do |parameter, value|
-          yield parameter.name, value, parameter if parameter.respond_to?(:name)
+          if parameter.is_a?(Prism::MultiTargetNode) && value&.origin == 'literal_array' && (entries = @container_entries[value])
+            parameter.lefts.zip(entries.values) { |part, entry| yield part.name, entry if part.respond_to?(:name) }
+          elsif parameter.respond_to?(:name)
+            yield parameter.name, value, parameter
+          end
         end
         return unless keywords
 
@@ -107,6 +133,7 @@ module Necropsy
       node.elements.each_with_object({}) do |pair, values|
         if pair.is_a?(Prism::AssocSplatNode)
           hash = current_fact(@value_facts[pair.value])
+          next if hash&.kind == :nil
           break unless hash&.exact && (entries = @container_entries.dig(hash, 'symbol'))
 
           values.merge!(entries)

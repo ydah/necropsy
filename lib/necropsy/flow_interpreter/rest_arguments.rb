@@ -171,7 +171,8 @@ module Necropsy
       elements.flat_map do |element|
         next element unless element.is_a?(Prism::SplatNode) && element.expression.is_a?(Prism::ArrayNode)
 
-        element.expression.elements
+        nested = element.expression.elements
+        element.expression.contains_splat? ? expand_rest_literals(nested) : nested
       end
     end
 

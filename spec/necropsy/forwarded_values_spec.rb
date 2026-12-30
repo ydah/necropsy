@@ -325,4 +325,41 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
       expect([nil, :blocked]).to include(findings['Callback#to_proc'])
     end
   end
+
+  [
+    ['*head, value, tail, **opts', 'cb, Other.new, k: 1'],
+    ['*head, value, tail, **', 'cb, Other.new, **{k: 1}'],
+    ['value = cb, tail, **opts', 'Other.new, k: 1'],
+    ['*head, value, tail', 'cb, Other.new, **{}'],
+    ['*head, value, tail', 'cb, Other.new, **nil'],
+    ['value = cb, tail', 'Other.new, **{}'],
+    ['value: cb', '**nil'],
+    ['item = cb, value = item', ''],
+    ['value = Other.new, tail = cb', 'cb, Other.new'],
+    ['value', '*[*[cb]]'],
+    ['ignored = Other.new, value', '*nil, cb'],
+    ['(value, ignored)', '[cb, Other.new]']
+  ].each do |parameters, args|
+    ['fn = LAMBDA; fn.call', 'LAMBDA.call'].each do |invoke|
+      it "binds #{parameters} in #{invoke} with #{args}" do
+        op = invoke.sub('LAMBDA', "->(#{parameters}) { take(value) }")
+        findings = analyze("def start(cb); #{op}(#{args}); end")
+        expect([nil, :blocked]).to include(findings['Callback#to_proc'])
+        expect(findings).to include('Other#to_proc' => :unreachable)
+      end
+    end
+  end
+
+  [
+    'fn = ->(x) { x }; def fn.call(x) = Callback.new; fn.call(Other.new).fire',
+    'fn = ->(x) { x }; fn.define_singleton_method(:call) { |x| Callback.new }; fn.call(Other.new).fire',
+    '->(*xs, value, tail, **keys) { value.fire }.call(Callback.new, Other.new, k: true)',
+    '->(*xs, value, tail) { value.fire }.call(Callback.new, Other.new, **empty)'
+  ].each do |operation|
+    it "does not narrow the receiver incorrectly in #{operation}" do
+      body = "def empty = {}; def start(cb); #{operation}; end"
+      findings = analyze(body, prelude: 'class Callback; def fire = 1; end; class Other; def fire = 2; end')
+      expect([nil, :blocked]).to include(findings['Callback#fire'])
+    end
+  end
 end
