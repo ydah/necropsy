@@ -1,6 +1,31 @@
 # frozen_string_literal: true
 
 RSpec.describe Necropsy::AstScanner do
+  it 'scans and caches files with deep calls and parentheses' do
+    depth = 100
+    files = {
+      'bin/wrapped.rb' => <<~RUBY,
+        class A; end
+        class F; def self.wrap(value) = value; end
+        String(#{'F.wrap(' * depth}A.new#{')' * depth})
+      RUBY
+      'bin/parenthesized.rb' => "String(#{'(' * depth}A.new#{')' * depth})"
+    }
+    with_project(files: files) do |root|
+      first = project_for(root)
+      cached = project_for(root)
+      result = first.scan_result
+
+      expect(result.file_statuses).to eq('bin/parenthesized.rb' => :complete, 'bin/wrapped.rb' => :complete)
+      expect(result.source_errors).to be_empty
+      expect(result.call_sites.count { |site| site.message == 'wrap' }).to eq(depth)
+      expect(result.call_sites.select { |site| site.message == 'String' }.map(&:file)).to match_array(files.keys)
+      expect(first.scan_cache_status).to eq(:miss)
+      expect(cached.scan_result.call_sites.map(&:call_site_id)).to eq(result.call_sites.map(&:call_site_id))
+      expect(cached.scan_cache_status).to eq(:hit)
+    end
+  end
+
   describe '#scan' do
     subject(:scan) { scan_project(project_root) }
 

@@ -110,7 +110,9 @@ module Necropsy
         output.write(',') if index.positive?
         output.write("[#{json_string(checked_string(key))},")
         stack << [:process_node_field, node, fields, index + 1, depth, output]
-        stack << [:process_value, value, depth + 1, output]
+        # Prism field lists share the node's depth so their elements are one AST level below it.
+        child_depth = value.is_a?(Array) ? depth : depth + 1
+        stack << [:process_value, value, child_depth, output]
       end
 
       def start_array(stack, value, depth, output)

@@ -75,6 +75,21 @@ RSpec.describe Necropsy::DefinitionIdentity do
     expect(described_class.body_digest(second)).not_to eq(described_class.body_digest(first))
   end
 
+  it 'measures Prism child lists by AST depth' do
+    call = parse_definition('run(run(:leaf))')
+
+    expect(described_class.body_digest(call, max_depth: 5)).to eq(described_class.body_digest(call))
+    expect do
+      described_class.body_digest(call, max_depth: 4)
+    end.to raise_error(described_class::LimitExceeded, /maximum depth 4/)
+  end
+
+  it 'enforces the depth of ordinary nested payload containers' do
+    expect do
+      described_class::CanonicalDigest.new(max_depth: 2).hexdigest([[[:leaf]]])
+    end.to raise_error(described_class::LimitExceeded, /maximum depth 2/)
+  end
+
   it 'fingerprints malformed string bytes without merging distinct payloads' do
     first = parse_definition("def call; \"\xFF\"; end".b)
     second = parse_definition("def call; \"\xFE\"; end".b)
