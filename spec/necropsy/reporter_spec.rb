@@ -538,6 +538,16 @@ RSpec.describe Necropsy::Reporter do
         expect(output.string).to eq("#{report.to_json(include_graph: true)}\n")
       end
 
+      it 'keeps multibyte characters intact when the destination transcodes the JSON' do
+        report.graph.observation['label'] = Array.new(2_000) { |index| "#{'字' * 43}#{index}" }
+        output = StringIO.new(''.b)
+        output.set_encoding('Windows-31J')
+
+        described_class.new(report).write_json(output, include_graph: true)
+
+        expect(output.string).to eq("#{report.to_json(include_graph: true)}\n".encode('Windows-31J'))
+      end
+
       it 'also writes to streams with no flush method' do
         output = String.new
         stream = double

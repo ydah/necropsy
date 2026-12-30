@@ -47,10 +47,10 @@ module Necropsy
     def write_json(io, include_graph: false)
       generator = JSON::State.new(indent: '  ', space: ' ', object_nl: "\n", array_nl: "\n", buffer_initial_length: 64 * 1024)
       payload = report.to_h(include_graph: include_graph)
-      if generator.method(:generate).arity == 1 || !io.respond_to?(:flush)
-        io.write(generator.generate(payload))
-      else
+      if generator.method(:generate).arity != 1 && accepts_json_chunks?(io)
         generator.generate(payload, io)
+      else
+        io.write(generator.generate(payload))
       end
       io.write("\n")
     end
@@ -64,5 +64,12 @@ module Necropsy
     private
 
     attr_reader :report
+
+    def accepts_json_chunks?(io)
+      return false unless io.respond_to?(:flush) && io.respond_to?(:external_encoding)
+
+      # JSON can split a UTF-8 character between writes to a transcoding stream.
+      [nil, Encoding::UTF_8, Encoding::BINARY].include?(io.external_encoding)
+    end
   end
 end
