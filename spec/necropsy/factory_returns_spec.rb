@@ -285,4 +285,30 @@ RSpec.describe 'conversions of factory return values' do
     ids = analyze('def self.items; items = [Callback.new]; def items.first = Other.new; items; end', 'Factory.items.last')
     expect_conversions(ids)
   end
+
+  [
+    'flag = true; flag ||= items.reverse!',
+    'flag = false; flag &&= items.reverse!',
+    '@flag = true; @flag ||= items.reverse!',
+    'flags = [false]; flags[0] &&= items.reverse!',
+    'Factory.none&.call(items.reverse!)',
+    'Factory.none&.value = items.reverse!',
+    'Factory.none&.value ||= items.reverse!',
+    'Factory.none&.value += items.reverse!'
+  ].each do |operation|
+    it "keeps the original array if Ruby skips #{operation}" do
+      ids = analyze(<<~RUBY, "items = Factory.items; #{operation}; items.first")
+        def self.items = [Callback.new, Other.new]
+        def self.none = nil
+      RUBY
+      expect(ids & %w[Callback#to_proc Callback#to_ary Callback#to_hash Callback#to_s]).to be_empty
+    end
+  end
+
+  ['items.reverse!&.size', 'flags = [false]; flags[(items.reverse!; 0)] ||= true'].each do |operation|
+    it "always evaluates the receiver and index of #{operation}" do
+      ids = analyze('def self.items = [Other.new, Callback.new]', "items = Factory.items; #{operation}; items.first")
+      expect_conversions(ids)
+    end
+  end
 end

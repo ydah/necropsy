@@ -128,6 +128,10 @@ module Necropsy
 
     def visit_generic_node(node, context)
       unless ANCESTRY_CONTROL_FLOW_TYPES.include?(node.type)
+        if node.type.end_with?('_and_write_node', '_or_write_node') || (node.is_a?(Prism::CallOperatorWriteNode) && node.safe_navigation?)
+          node.compact_child_nodes.each { |child| visit(child, context) unless child.equal?(node.value) }
+          return @collection_flow.conditional_flow(context.flow_result) { visit(node.value, context) }
+        end
         if node.is_a?(Prism::BeginNode) && node.rescue_clause
           return @collection_flow.conditional_flow(context.flow_result) { visit_children(node, context) }
         end
@@ -709,6 +713,12 @@ module Necropsy
 
     def visit_call_children(node, context, visit_receiver: true, visit_arguments: true, visit_block: true, site: nil)
       visit(node.receiver, context) if visit_receiver && node.receiver
+      return visit_call_operands(node, context, visit_arguments, visit_block, site) unless node.safe_navigation?
+
+      @collection_flow.conditional_flow(context.flow_result) { visit_call_operands(node, context, visit_arguments, visit_block, site) }
+    end
+
+    def visit_call_operands(node, context, visit_arguments, visit_block, site)
       arguments(node).each { |argument| visit(argument, context) } if visit_arguments
       return if visit_block && node.name == :each && visit_definition_loop(node, context)
 
