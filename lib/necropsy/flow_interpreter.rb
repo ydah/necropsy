@@ -72,7 +72,7 @@ module Necropsy
       @fact_dependents = {}.compare_by_identity
       @joined_facts = {}.compare_by_identity
       @container_entries = {}.compare_by_identity
-      @literal_containers = @literal_overrides = nil
+      @literal_containers = @literal_overrides = @literal_tables = nil
       @receiver_facts = {}.compare_by_identity
       @value_facts = {}.compare_by_identity
       @super_locals = nil
@@ -83,6 +83,7 @@ module Necropsy
       @steps = 0
       begin
         result = return_fact(evaluate(body))
+        readers = returned_reader_values(result) if @literal_overrides
       rescue StepBudgetExceeded
         result = ValueFact.unknown(:step_budget)
         @issues << 'step_budget'
@@ -96,6 +97,7 @@ module Necropsy
         rest_writes: @rest_writes,
         literal_containers: @literal_containers,
         definition_captures: definition_captures,
+        returned_readers: readers,
         return_fact: result,
         issues: @issues,
         steps: @steps,
@@ -496,11 +498,18 @@ module Necropsy
         return copied if copied
       end
 
-      if node.name == :define_singleton_method && (name = literal_key(arguments.first)&.last&.to_sym)
+      if node.name == :singleton_class && arguments.empty? && receiver_fact&.readable_container?
+        table = ValueFact.new(kind: :singleton_class, exact: false, origin: :singleton_class)
+        (@literal_tables ||= {}.compare_by_identity)[table] = receiver_fact
+        return table
+      end
+
+      target = @literal_tables&.[](receiver_fact) if node.name == :define_method
+      if (target || node.name == :define_singleton_method) && (name = literal_key(arguments.first)&.last&.to_sym)
         body = node.block
         body = body.expression if body.is_a?(Prism::BlockArgumentNode)
         statements = body.body if body.is_a?(Prism::BlockNode) || body.is_a?(Prism::LambdaNode)
-        return ValueFact.unknown(:call_result) if record_literal_override(receiver_fact, name, statements)
+        return ValueFact.unknown(:call_result) if record_literal_override(target || receiver_fact, name, statements)
       end
 
       if mutates

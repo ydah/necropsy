@@ -240,6 +240,7 @@ module Necropsy
 
     def record_returned_arguments(signature, flow)
       result = flow.return_fact
+      signature['returned_readers'] = flow.returned_readers if flow.returned_readers
       sources = @collection_flow.alternatives(result) || [result]
       choices = sources.map { |source| returned_entries(flow, source) }
       return if choices.empty? || choices.include?(nil)

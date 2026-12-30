@@ -220,7 +220,7 @@ module Necropsy
           end
         end
 
-        def returned_arguments(graph, site, key)
+        def returned_arguments(graph, site, key, readers: nil)
           id = site.metadata.dig('argument_result_ids', key)
           return if id.is_a?(Array)
 
@@ -228,6 +228,8 @@ module Necropsy
           return unless source
 
           results = returned_values(graph, source) do |signature, _call|
+            override = signature&.dig('returned_readers', site.message) if readers
+            readers << override if override
             [signature&.[]('returned_arguments'), signature&.[]('returns_non_symbol_keywords')]
           end.uniq
           return [] if results.empty? && source.message == 'to_a' && source.receiver_kind == :instance && source.receiver_name == 'NilClass'
@@ -386,14 +388,21 @@ module Necropsy
         end
 
         def returned_element(graph, call, index)
-          values = returned_arguments(graph, call, 'receiver:element')
-          writes = call.metadata.dig('argument_result_ids', 'receiver:element:writes')
-          changed = writes || call.metadata['opaque_element_write']
-          if values.is_a?(Array) && index.is_a?(Integer) && (changed || index.between?(-values.size, values.size - 1))
-            ['Array', returned_array_element(graph, call, values, index)]
-          elsif values.is_a?(Hash) && index.is_a?(String) && values.key?(index)
-            ['Hash', changed ? ValueFact.possible_receivers(values.values) : values[index]]
+          readers = []
+          values = returned_arguments(graph, call, 'receiver:element', readers: readers)
+          changed = call.metadata.dig('argument_result_ids', 'receiver:element:writes') || call.metadata['opaque_element_write']
+          if values.is_a?(Array) && index.is_a?(Integer)
+            owner = 'Array'
+            present = changed || index.between?(-values.size, values.size - 1)
+            value = returned_array_element(graph, call, values, index) if present
+          elsif values.is_a?(Hash) && index.is_a?(String)
+            owner = 'Hash'
+            present = values.key?(index)
+            value = changed ? ValueFact.possible_receivers(values.values) : values[index]
           end
+          return unless owner && (present || readers.any?)
+
+          [owner, readers.empty? ? value : ValueFact.possible_receivers(readers << value)]
         end
 
         def returned_array_element(graph, call, values, index)

@@ -22,6 +22,21 @@ module Necropsy
       true
     end
 
+    def returned_reader_values(result)
+      return unless result.readable_container?
+
+      readers = {}
+      container_sources(result).each do |source|
+        @literal_overrides[source]&.each do |name, bodies|
+          next unless %i[[] at dig fetch first last].include?(name)
+
+          values = literal_override_values(bodies).map(&:to_h)
+          (readers[name.to_s] ||= []).concat(values) unless values.empty?
+        end
+      end
+      readers.transform_values { |values| ValueFact.possible_receivers(values) }.compact unless readers.empty?
+    end
+
     def literal_override_values(expressions, block = nil)
       Array(expressions).filter_map do |expression|
         if expression.is_a?(Prism::YieldNode)

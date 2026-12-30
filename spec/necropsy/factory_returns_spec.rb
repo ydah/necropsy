@@ -31,6 +31,7 @@ RSpec.describe 'conversions of factory return values' do
     RUBY
     with_project(files: { 'lib/factory.rb' => library, 'bin/run.rb' => main }) do |root|
       report = Necropsy.analyze(root: root)
+      expect(report.graph.blockers.map(&:kind)).not_to include(:analyzer_failure)
       expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
       report.actionable_candidates.map { |finding| finding.node.symbol_id }
     end
@@ -259,5 +260,23 @@ RSpec.describe 'conversions of factory return values' do
   it 'retains the original and changed entries of a conditionally updated factory array' do
     ids = analyze('def self.items; items = [Other.new]; items.tap { |a| a[0] = Callback.new }; items; end', 'Factory.items.first')
     expect(ids & %w[Callback#to_proc Callback#to_s Other#to_proc Other#to_s]).to be_empty
+  end
+
+  [
+    ['def items.first = Callback.new', 'Factory.items.first'],
+    ['def items.[](i) = Callback.new', 'Factory.items[0]'],
+    ['items.define_singleton_method(:last) { Callback.new }', 'Factory.items.last'],
+    ['items.singleton_class.define_method(:fetch) { |key| Callback.new }', 'Factory.items.fetch(0)'],
+    ['class << items; def at(i) = Callback.new; end', 'Factory.items.at(0)']
+  ].each do |definition, expression|
+    it "retains the converter returned by #{definition} in the factory" do
+      ids = analyze("def self.items; items = [Other.new]; #{definition}; items; end", expression)
+      expect(ids & %w[Callback#to_proc Callback#to_ary Callback#to_hash Callback#to_s]).to be_empty
+    end
+  end
+
+  it 'keeps a custom result local to its selector' do
+    ids = analyze('def self.items; items = [Callback.new]; def items.first = Other.new; items; end', 'Factory.items.last')
+    expect_conversions(ids)
   end
 end
