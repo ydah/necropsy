@@ -420,6 +420,17 @@ module Necropsy
     end
 
     def join_locals(branches, uncertain:)
+      if branches.size > 2
+        # A large case can introduce a different local in every arm.
+        inputs = {}
+        branches.each { |branch| branch.each { |name, value| (inputs[name] ||= []) << value } }
+        inputs.each do |name, values|
+          values << missing_local(name) if values.size < branches.size
+          inputs[name] = join_local_values(values, uncertain)
+        end
+        return inputs
+      end
+
       joined = branches.first.dup
       branches.drop(1).each { |locals| joined.merge!(locals) }
       joined.each do |name, value|
@@ -429,10 +440,14 @@ module Necropsy
         end
 
         inputs = branches.map { |locals| locals.fetch(name) { missing_local(name) } }
-        changed = uncertain && inputs.any? { |input| !input.equal?(inputs.first) }
-        joined[name] = changed ? possible_assignment(:rescue_write, inputs) : join_facts(inputs)
+        joined[name] = join_local_values(inputs, uncertain)
       end
       joined
+    end
+
+    def join_local_values(inputs, uncertain)
+      changed = uncertain && inputs.any? { |input| !input.equal?(inputs.first) }
+      changed ? possible_assignment(:rescue_write, inputs) : join_facts(inputs)
     end
 
     def evaluate_logical(node)

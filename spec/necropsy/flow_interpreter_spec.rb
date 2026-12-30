@@ -147,6 +147,22 @@ RSpec.describe Necropsy::FlowInterpreter do
     expect(result.issues).to include('step_budget')
   end
 
+  it 'uses a single absent alternative for each local assigned in just one case arm' do
+    count = described_class::DEFAULT_MAX_STEPS + 1
+    arms = Array.new(count) { |i| "when #{i}; x#{i} = First.new" }
+    source = Prism.parse("case n\n#{arms.join("\n")}\nend\nx0; Last.new").value
+    missing = 0
+    result = described_class.new(
+      constant_resolver: ->(name) { name },
+      on_uncertain_join: ->(_, inputs) { missing += inputs.count { |input| input.origin == 'branch_unbound' } }
+    ).analyze(source)
+
+    expect(result.issues).to be_empty
+    expect(result.fact_for(source.statements.body[-2]).exact).to be(false)
+    expect(result.return_fact.values).to eq(['Last'])
+    expect(missing).to eq(count)
+  end
+
   it 'keeps both method returns through deeply nested blocks' do
     depth = 30
     source = Prism.parse("#{'1.times {' * depth} return Early.new if flag #{'}' * depth}; Normal.new").value
