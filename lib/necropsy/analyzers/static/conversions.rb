@@ -99,7 +99,7 @@ module Necropsy
             producer = graph.unique_call_site(source)
             next unless producer
 
-            receiver = default_call ? default_receiver_binding(graph, producer.caller_id, default_call) : binding
+            receiver = default_call ? return_receiver_binding(graph, producer.caller_id, default_call) : binding
             if pending
               pending << (receiver ? [producer, receiver] : producer)
               next
@@ -112,7 +112,7 @@ module Necropsy
           ValueFact.possible_receivers(results << direct)
         end
 
-        def default_receiver_binding(graph, caller_id, call)
+        def return_receiver_binding(graph, caller_id, call)
           kind = call.receiver_kind
           fact = call.metadata['receiver_value_fact']
           if %i[implicit self super].include?(kind)
@@ -128,7 +128,7 @@ module Necropsy
           [caller_id, kind, owner, fact, call.test]
         end
 
-        def each_default_receiver_call(call, binding)
+        def each_bound_return_call(call, binding)
           return yield(call) unless binding && binding.first == call.caller_id
 
           _, kind, owner, fact, test = binding
@@ -625,17 +625,25 @@ module Necropsy
           return unless fact
 
           calls = []
+          aliases = []
           native = fact.fetch('values').select do |name|
             kind, owner, metadata = receiver_from_fact(fact.merge('values' => [name]))
             typed = call.with(receiver_kind: kind, receiver_name: owner, metadata: call.metadata.merge(metadata))
-            constructor_returns(graph, typed, calls)
+            constructor_returns(graph, typed, calls, aliases)
           end
           calls << [call, conversion_targets(graph, call)] if choices.size > 1
-          value = ValueFact.instance_types(native).to_h if native.any?
-          [calls, value]
+          [calls, constructed_types(native, aliases)]
         end
 
-        def constructor_returns(graph, typed, calls)
+        def constructed_types(owners, aliases)
+          return if owners.empty?
+
+          fact = ValueFact.instance_types(owners)
+          fact = fact.with(summary: { 'native_alias_receivers' => aliases.uniq }) if aliases.any?
+          fact.to_h
+        end
+
+        def constructor_returns(graph, typed, calls, aliases)
           pending = [[typed, nil]]
           seen = {}.compare_by_identity
           native = false
@@ -646,10 +654,14 @@ module Necropsy
             seen[site] = true
             targets = graph.method_lookup(site).targets
             native = true if targets.empty?
-            targets.each do |target|
+            resolved = resolve_return_aliases(graph, targets) do
+              aliases << typed.receiver_name
+              native = true
+            end
+            resolved.each do |target|
               signature = graph.method_signatures[target.graph_id] || {}
               native = true if signature['conditional_definition']
-              calls << [site, [target], parents] unless signature['returns_super']
+              calls << [site, [target], parents, typed.receiver_name] unless signature['returns_super']
               next unless signature['returns_super'] || signature['return_choices']&.any? { |choice| choice['returns_super'] }
 
               graph.call_sites_for_caller(target.graph_id).each do |inner|
@@ -670,12 +682,12 @@ module Necropsy
             next if seen[source]
 
             seen[source] = true
-            each_default_receiver_call(source, receiver) do |call|
+            each_bound_return_call(source, receiver) do |call|
               if constructors && call.message == 'new' && (constructor = returned_constructor(graph, call, receiver))
                 calls, value = constructor
                 results << value if value
-                calls.each do |effective, matches, parents|
-                  collect_returns(graph, effective, matches, pending, results, parents, binding: receiver, &)
+                calls.each do |effective, matches, parents, owner|
+                  collect_returns(graph, effective, matches, pending, results, parents, binding: receiver, constructor_owner: owner, &)
                 end
                 next
               end
@@ -698,10 +710,19 @@ module Necropsy
           results
         end
 
-        def collect_returns(graph, call, targets, pending, results, parents = nil, binding: nil)
-          resolve_return_aliases(graph, targets).each do |target|
+        def collect_returns(graph, call, targets, pending, results, parents = nil, binding: nil, constructor_owner: nil)
+          resolved = resolve_return_aliases(graph, targets) do
+            owner = call.receiver_name if call.receiver_kind == :constant
+            results << constructed_types([owner], [owner]) if owner
+          end
+          resolved.each do |target|
             direct = false
-            receiver = binding && default_receiver_binding(graph, target.graph_id, call)
+            receiver = if constructor_owner
+                         fact = ValueFact.new(kind: :class_object, values: [constructor_owner]).to_h
+                         [target.graph_id, :constant, constructor_owner, fact, call.test]
+                       elsif binding
+                         return_receiver_binding(graph, target.graph_id, call)
+                       end
             graph.call_sites_for_caller(target.graph_id).each do |inner|
               next unless (mode = inner.metadata['returned_value'])
 
@@ -732,7 +753,13 @@ module Necropsy
             seen[target.graph_id] = true
             if target.defined_via == :alias_method
               original = graph.call_sites_for_caller(target.graph_id).find { |call| call.metadata['alias_method'] }
-              pending.concat(conversion_targets(graph, original)) if original
+              next unless original
+
+              if original.metadata['constructor_alias'] && graph.method_lookup(original).reason == 'builtin_constructor_alias'
+                yield
+              else
+                pending.concat(conversion_targets(graph, original))
+              end
             else
               resolved << target
             end

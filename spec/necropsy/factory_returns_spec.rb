@@ -609,6 +609,108 @@ RSpec.describe 'conversions of factory return values' do
     expect(ids).to include('Factory::Child#to_s')
   end
 
+  ['def new = native_new', 'def new; return native_new; end', 'alias new native_new'].each do |definition|
+    it "converts the native constructor result through #{definition}" do
+      ids = analyze(<<~RUBY, 'Factory.owner.new')
+        class ::Callback
+          class << self
+            alias native_new new
+            #{definition}
+          end
+        end
+        def self.owner = Callback
+      RUBY
+      expect_conversions(ids)
+      expect(ids).not_to include('Callback#to_s')
+      expect(ids).to include('Other#to_s')
+    end
+  end
+
+  it 'keeps the actual receiver when the native constructor alias is inherited' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class ::Other
+        class << self
+          alias native_new new
+          def new = native_new
+        end
+      end
+      class Child < Other
+        private def to_proc = ->(input) { input }
+        private def to_s = 'child'
+      end
+      def self.owner = Child
+    RUBY
+    expect(ids & %w[Factory::Child#to_proc Factory::Child#to_s]).to be_empty
+    expect(ids).to include('Callback#to_proc', 'Callback#to_s', 'Other#to_proc', 'Other#to_s')
+  end
+
+  it 'keeps an aliased native result among alternative constructor results' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class ::Callback
+        class << self
+          alias native_new new
+          def new = native_new
+        end
+      end
+      class Alternate
+        private def to_proc = ->(input) { input }
+        private def to_s = 'alternate'
+      end
+      def self.owner = ARGV.empty? ? Callback : Alternate
+    RUBY
+    expect(ids & %w[Callback#to_proc Callback#to_s Factory::Alternate#to_proc Factory::Alternate#to_s]).to be_empty
+    expect(ids).to include('Other#to_proc', 'Other#to_s')
+  end
+
+  it 'uses an override of an inherited alias when the wrapper dispatches to it' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class Parent
+        class << self
+          alias native_new new
+          def new = native_new
+        end
+      end
+      class Child < Parent
+        def self.native_new = Callback.new
+        private def to_proc = ->(input) { input }
+        private def to_s = 'unused'
+      end
+      def self.owner = Child
+    RUBY
+    expect_conversions(ids)
+    expect(ids).not_to include('Callback#to_s')
+    expect(ids).to include('Factory::Child#to_proc', 'Factory::Child#to_s')
+  end
+
+  it 'uses the captured custom constructor body through a returned alias' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class ::Other
+        class << self
+          def new = Callback.new
+          alias build new
+          alias new build
+        end
+      end
+      def self.owner = Other
+    RUBY
+    expect_conversions(ids)
+    expect(ids).not_to include('Callback#to_s')
+    expect(ids).to include('Other#to_s')
+  end
+
+  it 'terminates when a constructor returns a call to an alias of itself' do
+    ids = analyze(<<~RUBY, 'Factory.owner.new')
+      class ::Callback
+        class << self
+          def new = again
+          alias again new
+        end
+      end
+      def self.owner = Callback
+    RUBY
+    expect(ids).to include('Callback#to_proc', 'Other#to_proc')
+  end
+
   it 'keeps the native result when only the other branch overrides new' do
     ids = analyze(<<~RUBY, 'Factory.owner.new')
       class Indirect

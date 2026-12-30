@@ -476,7 +476,13 @@ module Necropsy
       end
 
       def unproven_constructor_receiver?(site, owners)
-        owners&.any? { |owner| !constructor_dispatch_exact?(owner, site) }
+        return false unless owners
+
+        if site.metadata['derived_via'] == 'rta_implicit'
+          proven = ValueFact.native_alias_receivers(site.metadata['receiver_value_fact'])
+          owners -= proven if proven
+        end
+        owners.any? { |owner| !constructor_dispatch_exact?(owner, site) }
       end
 
       def initialize_method_lookup(site)
