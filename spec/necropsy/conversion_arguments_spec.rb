@@ -288,4 +288,98 @@ RSpec.describe 'arguments that trigger implicit Ruby conversions' do
       Consumer.new.run(Other.new)
     RUBY
   end
+
+  it 'follows a local alias through nested wrappers and a reflected send' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(value) = [1].map(&value)
+        def first(value) = send(:run, value)
+        def second(ignore, input)
+          copy = input
+          first(copy)
+        end
+      end
+      Consumer.new.second(Other.new, Callback.new)
+    RUBY
+  end
+
+  it 'translates keywords and swapped positional arguments at each method boundary' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def self.run(value:) = [1].map(&value)
+        def self.middle(value, other) = run(value: other)
+        def self.start(a:, b:) = middle(b, a)
+      end
+      Consumer.start(a: Callback.new, b: Other.new)
+    RUBY
+  end
+
+  it 'stops at a reassignment or a different receiver with the same method name' do
+    report = analyze(<<~RUBY)
+      class Runner
+        def self.run(x) = nil
+      end
+      class Consumer
+        def self.run(x) = [1].map(&x)
+        def self.start(x)
+          Runner.run(x)
+          x = Other.new
+          run(x)
+        end
+      end
+      Consumer.start(Callback.new)
+    RUBY
+    expect(statuses(report)).to include('Callback#to_proc' => :unreachable)
+    expect(statuses(report)).not_to have_key('Other#to_proc')
+  end
+
+  it 'uses the default in the caller when forwarding a missing value' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Consumer
+        def run(value = Other.new) = [1].map(&value)
+        def start(input = Callback.new) = run(input)
+      end
+      Consumer.new.start
+    RUBY
+  end
+
+  it 'handles recursive forwarding once at each input position' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def run(value) = [1].map(&value)
+        def start(value, ready = false)
+          return start(value, true) unless ready
+          run(value)
+          run(value)
+        end
+      end
+      Consumer.new.start(Callback.new)
+    RUBY
+    expect_only_callback(report)
+    expect(report.graph.call_sites.count { |site| site.message == 'to_proc' }).to eq(1)
+  end
+
+  it 'passes inputs through explicit super and an alias in a subclass' do
+    expect_only_callback(analyze(<<~RUBY))
+      class Parent
+        def run(value) = [1].map(&value)
+      end
+      class Consumer < Parent
+        def run(value) = super(value)
+        alias start run
+      end
+      Consumer.new.start(Callback.new)
+    RUBY
+  end
+
+  it 'leaves a conversion behind an uncalled class method in the removal queue' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run(value) = [1].map(&value)
+        def self.start(value) = run(value)
+        def self.unused = start(Callback.new)
+      end
+    RUBY
+    expect(statuses(report)).to include('Consumer.unused' => :unreachable, 'Callback#to_proc' => :unreachable)
+  end
 end

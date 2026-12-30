@@ -88,9 +88,12 @@ module Necropsy
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || site.metadata['zsuper']
                 pending << [site.caller_id, slot]
-              elsif (operand = block_operand(site, slot))
-                (inputs[site.call_site_id] ||= [site, []]).last << operand
+                next
               end
+
+              receiver, fact, source = block_operand(site, slot)
+              pending << [site.caller_id, source] if source
+              (inputs[site.call_site_id] ||= [site, []]).last << [receiver, fact] if fact
             end
           end
           inputs.values.flat_map do |site, operands|
@@ -142,6 +145,7 @@ module Necropsy
           position = slot.fetch('position')
           arguments = site.metadata.fetch('arguments')
           if position.is_a?(String)
+            index = position
             receiver = "keyword_#{position}"
             supplied = arguments.fetch('keywords').include?(position)
             fact = site.metadata.dig('keyword_value_facts', position)
@@ -154,9 +158,16 @@ module Necropsy
             receiver = [:argument, index]
             fact = site.metadata.dig('argument_value_facts', index) if supplied
           end
-          fact = slot['default'] unless supplied
-          fact = fact.merge('origin' => 'possible_collection_input') if fact && slot['possible']
-          [receiver, fact] if fact
+          if supplied
+            source = site.metadata['forwarded_parameters']&.[](index.to_s)
+          else
+            fact = slot['default']
+          end
+          if slot['possible']
+            fact = fact.merge('origin' => 'possible_collection_input') if fact
+            source = source.merge('possible' => true) if source
+          end
+          [receiver, fact, source]
         end
 
         def block_conversion(graph, site, receiver, fact, index)

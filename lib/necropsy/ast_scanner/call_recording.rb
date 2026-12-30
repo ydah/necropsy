@@ -89,12 +89,14 @@ module Necropsy
       metadata['arguments'] = call_arguments(values, offset: offset)
       return if values.empty?
 
-      facts = values.map do |argument|
+      facts = []
+      values.each do |argument|
         if argument.is_a?(Prism::KeywordHashNode)
           record_keyword_arguments(metadata, argument, context)
-          next
+          facts << nil
+        else
+          facts << call_argument_fact(argument, context, metadata, facts.size)
         end
-        argument_value_fact(argument, context)
       end
       metadata['argument_value_facts'] = facts if facts.any?
     end
@@ -104,10 +106,21 @@ module Necropsy
       argument.elements.each do |pair|
         next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode)
 
-        keywords[pair.key.unescaped] = argument_value_fact(pair.value, context)
+        name = pair.key.unescaped
+        metadata['forwarded_parameters']&.delete(name)
+        keywords[name] = call_argument_fact(pair.value, context, metadata, name)
       end
       keywords.compact!
       metadata['keyword_value_facts'] = keywords unless keywords.empty?
+    end
+
+    def call_argument_fact(argument, context, metadata, position)
+      fact = context.flow_result&.fact_for(argument)
+      if context.method_parameters && argument.is_a?(Prism::LocalVariableReadNode) && (slot = parameter_slot(argument, context, fact))
+        (metadata['forwarded_parameters'] ||= {})[position.to_s] = slot
+        return
+      end
+      argument_value_fact(argument, context, fact)
     end
 
     def argument_value_fact(argument, context, fact = context.flow_result&.fact_for(argument))
@@ -261,7 +274,7 @@ module Necropsy
     def record_initialize_call(node, context, receiver, site)
       return unless node.name == :new
 
-      metadata = site.metadata.slice('arguments', 'argument_value_facts', 'keyword_value_facts').merge(
+      metadata = site.metadata.slice('arguments', 'argument_value_facts', 'keyword_value_facts', 'forwarded_parameters').merge(
         'original_message' => 'new', 'receiver_candidates' => receiver[:candidates],
         'implicit_from' => 'new', 'implicit_private_dispatch' => true
       )
