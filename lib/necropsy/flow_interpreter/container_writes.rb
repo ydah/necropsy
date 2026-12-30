@@ -32,7 +32,7 @@ module Necropsy
         updated = join_facts([receiver, updated]) if overrides.include?(node.name)
         @container_overrides[updated] = overrides
       end
-      if @capture_changes
+      if @capture_changes || @generated_definition_depth
         @locals.each do |name, value|
           record_captured_assignment(name, capture_depth(name), updated) if value.equal?(receiver)
         end

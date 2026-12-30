@@ -18,7 +18,7 @@ module Necropsy
       binding = capture_binding(node.name, node.depth - depth)
       # Generated methods close over bindings, so later writes also contribute possible values.
       values = declarations[binding] ||= begin
-        captured = [fact].compact
+        captured = [fact, *@generated_capture_writes&.[](binding)].compact
         ((@capture_changes ||= {})[binding] ||= []) << captured
         captured
       end
@@ -26,9 +26,28 @@ module Necropsy
     end
 
     def record_captured_assignment(name, depth, value)
-      return unless @capture_changes
+      return unless @capture_changes || @generated_definition_depth
 
-      @capture_changes[capture_binding(name, depth)]&.each { |values| values << value }
+      binding = capture_binding(name, depth)
+      if @generated_definition_depth && @block_scopes.length - depth < @generated_definition_depth
+        ((@generated_capture_writes ||= {})[binding] ||= []) << value
+      end
+      @capture_changes&.[](binding)&.each { |values| values << value }
+    end
+
+    def evaluate_generated_block(block)
+      previous_depth = @generated_definition_depth
+      previous_constants = @constant_facts
+      previous_overrides = @container_overrides
+      # The declaration records possible writes without applying the body to the enclosing flow.
+      @generated_definition_depth = (@block_scopes&.length || 0) + 1
+      @constant_facts = previous_constants.dup
+      @container_overrides = previous_overrides&.transform_values(&:dup)
+      evaluate_callable(block, locals: @locals.except(*block.locals))
+    ensure
+      @generated_definition_depth = previous_depth
+      @constant_facts = previous_constants
+      @container_overrides = previous_overrides
     end
 
     def definition_capture_fact(inputs)

@@ -43,6 +43,7 @@ module Necropsy
       @definition_capture_input = captures&.definition_captures
       @locals = {}
       @capture_changes = @definition_capture_reads = @definition_capture_choices = nil
+      @generated_capture_writes = @generated_definition_depth = nil
       @unbound_locals = nil
       @parameters = parameters
       @rest_names = if parameters&.rest || parameters&.keyword_rest
@@ -785,6 +786,12 @@ module Necropsy
           evaluate_body = true
         end
       end
+      if declaration
+        evaluate_generated_block(block) if evaluate_body || !writes.empty? || !mutation_receivers.empty?
+        captured_results.each { |read| @value_facts[read] ||= locals.fetch(read.name) }
+        return
+      end
+
       evaluate_callable(block, locals: locals) if evaluate_body && block.is_a?(Prism::BlockNode)
       if ambiguous_mutation || mutation_receivers.any? { |name| writes.key?(name) }
         # A block-local receiver can alias a captured value or a yielded argument.
