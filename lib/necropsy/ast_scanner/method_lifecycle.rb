@@ -76,18 +76,21 @@ module Necropsy
         next unless declarations
 
         local_key = [*key, file]
-        if event.eager && (local = index.eager[local_key])
-          active = active_method_lifecycle_hook(local, event.order, targets)
-          return targets if active && active != :remove_method
-          next if active == :remove_method
+        local = index.eager[local_key] if event.eager
+        # A require or deferred call can replace the local hook between two declarations.
+        if local&.size != declarations.size
+          optional = index.optional[[local_key, test, event.eager]] ||= declarations.filter_map do |definition|
+            definition.definition_id if (test || !definition.location.fetch(:test)) &&
+                                        (!event.eager || !definition.eager || definition.location.fetch(:file) != file)
+          end
+          targets.merge(optional)
         end
+        next unless local
 
-        # Different files and calls within method bodies may execute in either order.
-        optional = index.optional[[local_key, test, event.eager]] ||= declarations.filter_map do |definition|
-          definition.definition_id if (test || !definition.location.fetch(:test)) &&
-                                      (!event.eager || !definition.eager || definition.location.fetch(:file) != file)
-        end
-        targets.merge(optional)
+        active = active_method_lifecycle_hook(local, event.order, targets)
+        next if !active || active == :remove_method || relations&.any? { |source, _| source != file }
+
+        return targets
       end
       targets
     end

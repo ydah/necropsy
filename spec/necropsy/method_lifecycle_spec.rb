@@ -111,6 +111,64 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
   end
 
+  it 'keeps callbacks that run before another file prepends a hook' do
+    report = analyze(
+      'bin/run.rb' => <<~RUBY,
+        module Hooks
+          def method_added(name) = :later
+        end
+        class Host
+          def self.method_added(name) = register(name)
+          private_class_method def self.register(name) = name
+          def work = 1
+        end
+        require_relative '../lib/patch'
+      RUBY
+      'lib/patch.rb' => 'class << Host; prepend Hooks; end'
+    )
+    expect(findings(report).keys).not_to include('Host.method_added', 'Host.register')
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'considers a hook replaced by a required file before the next definition' do
+    report = analyze(
+      'bin/run.rb' => <<~RUBY,
+        class Host
+          def self.method_added(name) = :original
+        end
+        require_relative '../lib/patch'
+        class Host
+          def work = 1
+        end
+      RUBY
+      'lib/patch.rb' => <<~RUBY
+        class Host
+          def self.method_added(name) = register(name)
+          private_class_method def self.register(name) = name
+        end
+      RUBY
+    )
+    expect(findings(report)).not_to have_key('Host.register')
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'keeps the original hook when a conditional prepend may not have run' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      module Hooks
+        def method_added(name) = :override
+      end
+      class Host
+        def self.method_added(name) = :original
+        class << self
+          prepend Hooks if ENV['OVERRIDE']
+        end
+        def run = 1
+      end
+    RUBY
+    expect(findings(report)).not_to have_key('Host.method_added')
+    expect(findings(report)).to include('Hooks#method_added' => :blocked)
+  end
+
   it 'uses the exact order of redefinitions on the same line' do
     report = analyze('bin/run.rb' => <<~RUBY)
       class Host; def self.method_added(name) = first; def run = :yes; def self.method_added(name) = last; end
