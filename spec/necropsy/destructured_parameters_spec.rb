@@ -115,4 +115,29 @@ RSpec.describe 'conversions of destructured method parameters' do
       Consumer.new.run([Other.new, Callback.new], callback: Callback.new)
     RUBY
   end
+
+  it 'bounds recursive projections while retaining a callback inside a nested input' do
+    visits = 0
+    allow_any_instance_of(Necropsy::Analyzers::Static::RTA).to receive(:block_operand).and_wrap_original do |method, *args|
+      visits += 1
+      raise 'excessive array projection' if visits > 256
+
+      method.call(*args)
+    end
+    findings = statuses(analyze(<<~RUBY))
+      class Consumer
+        def self.run((a, b, c))
+          [0].map(&a) if a.is_a?(Callback)
+          run(a) if a.is_a?(Array)
+          run(b) if b.is_a?(Array)
+          run(c) if c.is_a?(Array)
+        end
+      end
+      Consumer.run([nil, nil, [nil, nil, [Callback.new]]])
+    RUBY
+
+    expect(visits).to be_between(1, 256)
+    expect(findings).not_to include('Callback#to_proc' => :unreachable)
+    expect(findings).to include('Other#to_proc' => :unreachable)
+  end
 end

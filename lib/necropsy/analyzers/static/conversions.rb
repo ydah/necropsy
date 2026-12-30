@@ -124,11 +124,21 @@ module Necropsy
           callers = conversion_callers(graph, sites)
           arities = ForwardedArities.new(graph, callers) { |site| conversion_targets(graph, site) }
           seen = Set.new
+          projection_counts = nil
           inputs = {}
           pending.each do |request|
             next unless seen.add?(request)
 
             id, slot, requirement, consumer_id = request
+            if slot['array_path'].is_a?(Array)
+              # Recursive forwarding can request exponentially many different paths through the same argument.
+              key = [id, slot.except('array_path'), requirement, consumer_id]
+              projection_counts ||= Hash.new(0)
+              if (projection_counts[key] += 1) > FlowInterpreter::MAX_ATOMS
+                pending << [id, slot.merge('array_path' => :any), requirement, consumer_id]
+                next
+              end
+            end
             if (owner = slot['parameter_owner'])
               consumer_id ||= slot['capture_use_site'] || graph.call_sites_for_caller(id).first&.call_site_id
               pending << [owner, slot.except('parameter_owner', 'capture_use_site'), nil, consumer_id] if consumer_id
@@ -472,7 +482,7 @@ module Necropsy
             end
             if position.is_a?(Array)
               position, fallback_path = position
-              array_path = [*fallback_path, *array_path]
+              array_path = combined_path(fallback_path, array_path)
             end
             step += 1
           end
@@ -494,6 +504,8 @@ module Necropsy
         end
 
         def destructured_argument(fact, path)
+          return nested_receivers(fact) if path == :any
+
           path.each do |index|
             return nil unless fact&.fetch('exact') && fact.dig('summary', 'type') == 'array'
 
@@ -509,6 +521,29 @@ module Necropsy
           fact
         end
 
+        def nested_receivers(fact)
+          return unless fact&.dig('summary', 'type') == 'array'
+
+          pending = [fact]
+          seen = {}.compare_by_identity
+          while (item = pending.pop)
+            next if seen[item]
+
+            seen[item] = true
+            if item.dig('summary', 'type') == 'array' && (entries = item.dig('summary', 'entries'))
+              pending.concat(entries.values.compact)
+            end
+          end
+          ValueFact.possible_receivers(seen.keys)
+        end
+
+        def combined_path(prefix, suffix)
+          return :any if prefix == :any || suffix == :any
+
+          path = [*prefix, *suffix]
+          path.size > FlowInterpreter::MAX_ATOMS ? :any : path
+        end
+
         def destructured_source(source, path)
           if (alternatives = source['alternatives'])
             projected = alternatives.filter_map { |input| destructured_source(input, path) }
@@ -517,8 +552,7 @@ module Necropsy
             return
           end
 
-          indices = [*source['array_path'], *path]
-          source.merge('array_path' => indices) if indices.size <= FlowInterpreter::MAX_ATOMS
+          source.merge('array_path' => combined_path(source['array_path'], path))
         end
 
         def forwarded_keyword_slot(positions, source, fact)
