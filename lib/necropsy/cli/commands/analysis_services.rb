@@ -46,16 +46,7 @@ module Necropsy
         end
 
         def with_findings(report, findings)
-          Report.new(
-            root: report.root,
-            graph: report.graph,
-            findings: findings,
-            reachability: report.reachability,
-            project: report.project,
-            source_snapshot: report.source_snapshot,
-            performance_profile: report.performance_profile,
-            analysis_health: report.analysis_health
-          )
+          report.with_findings(findings)
         end
       end
 

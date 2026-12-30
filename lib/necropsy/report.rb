@@ -22,7 +22,7 @@ module Necropsy
     end
 
     def initialize(root:, graph:, findings:, reachability: nil, report_include_paths: [], report_exclude_paths: [],
-                   project: nil, source_snapshot: nil, performance_profile: nil, analysis_health: nil)
+                   project: nil, source_snapshot: nil, performance_profile: nil, analysis_health: nil, findings_partial: false)
       @root = root
       @graph = graph
       @findings = findings.sort_by do |finding|
@@ -35,6 +35,15 @@ module Necropsy
       @analysis_health = analysis_health || AnalysisHealth.complete
       @report_include_paths = report_include_paths
       @report_exclude_paths = report_exclude_paths
+      @findings_partial = findings_partial
+    end
+
+    def with_findings(findings)
+      Report.new(
+        root: root, graph: graph, findings: findings, reachability: reachability, project: project,
+        source_snapshot: source_snapshot, performance_profile: performance_profile, analysis_health: analysis_health,
+        report_include_paths: report_include_paths, report_exclude_paths: report_exclude_paths, findings_partial: true
+      )
     end
 
     def dead_methods(min_confidence: :low)
@@ -148,6 +157,13 @@ module Necropsy
     attr_reader :report_include_paths, :report_exclude_paths
 
     def artifact_provenance
+      inputs = { 'configuration_sha256' => configuration_digest }
+      inputs['findings_partial'] = true if @findings_partial
+      unless report_include_paths.empty? && report_exclude_paths.empty?
+        patterns = [report_include_paths.uniq.sort, report_exclude_paths.uniq.sort]
+        inputs['report_paths_sha256'] = Digest::SHA256.hexdigest(JSON.generate(patterns))
+      end
+
       {
         'producer' => { 'name' => 'necropsy', 'version' => Necropsy::VERSION },
         'runtime' => {
@@ -159,9 +175,7 @@ module Necropsy
           'definition' => DefinitionIdentity::VERSION,
           'call_site' => CallSiteIdentity::VERSION
         },
-        'inputs' => {
-          'configuration_sha256' => configuration_digest
-        }
+        'inputs' => inputs
       }
     end
 

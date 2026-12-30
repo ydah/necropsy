@@ -37,7 +37,10 @@ module Necropsy
         validate_report!(head, 'Head diff report')
         @base = base
         @head = head
-        @validation = report_comparability
+        base_inputs = base.dig('artifact_provenance', 'inputs') || {}
+        head_inputs = head.dig('artifact_provenance', 'inputs') || {}
+        @finding_scope_reason = finding_scope_reason(base_inputs, head_inputs)
+        @validation = report_comparability(base_inputs['configuration_sha256'], head_inputs['configuration_sha256'])
       end
 
       def compare
@@ -102,6 +105,8 @@ module Necropsy
       end
 
       def state_changes(base, head, state)
+        return [] if @finding_scope_reason
+
         head.filter_map do |definition_id, finding|
           next unless finding['classification'].to_s == state
 
@@ -113,6 +118,8 @@ module Necropsy
       end
 
       def blocker_removed(base, head)
+        return [] if @finding_scope_reason
+
         base.filter_map do |definition_id, finding|
           next unless finding['classification'].to_s == 'blocked'
 
@@ -277,11 +284,22 @@ module Necropsy
         end
 
         provenance = report['artifact_provenance']
-        raise Error, "#{label} artifact_provenance.inputs must be a mapping" if
-          provenance&.key?('inputs') && !provenance['inputs'].is_a?(Hash)
+        validate_provenance_inputs!(provenance['inputs'], label) if provenance&.key?('inputs')
       end
 
-      def report_comparability
+      def validate_provenance_inputs!(inputs, label)
+        raise Error, "#{label} artifact_provenance.inputs must be a mapping" unless inputs.is_a?(Hash)
+
+        scope = inputs['report_paths_sha256']
+        if inputs.key?('report_paths_sha256') && !(scope.is_a?(String) && scope.match?(/\A[0-9a-f]{64}\z/))
+          raise Error, "#{label} report_paths_sha256 must be a SHA-256 digest"
+        end
+        return unless inputs.key?('findings_partial') && ![true, false].include?(inputs['findings_partial'])
+
+        raise Error, "#{label} findings_partial must be a boolean"
+      end
+
+      def report_comparability(base_configuration, head_configuration)
         reasons = []
         roots = [@base['root'], @head['root']].compact
         if roots.length != 2 || roots.any? { |root| !root.is_a?(String) || root.empty? }
@@ -289,21 +307,22 @@ module Necropsy
         elsif roots.uniq.length > 1
           reasons << 'root_mismatch'
         end
-        base_configuration = configuration_sha256(@base)
-        head_configuration = configuration_sha256(@head)
-        configurations = [base_configuration, head_configuration].compact
-        if configurations.length != 2 || configurations.any? { |configuration| !configuration.is_a?(String) || configuration.empty? }
+        configurations = [base_configuration, head_configuration]
+        if configurations.any? { |configuration| !configuration.is_a?(String) || configuration.empty? || configuration == 'unavailable' }
           reasons << 'configuration_missing'
         elsif configurations.uniq.length > 1
           reasons << 'configuration_mismatch'
         end
+        reasons << @finding_scope_reason if @finding_scope_reason
         { 'comparable' => reasons.empty?, 'reasons' => reasons }
       end
 
-      def configuration_sha256(report)
-        provenance = report['artifact_provenance']
-        inputs = provenance.is_a?(Hash) ? provenance['inputs'] : nil
-        inputs.is_a?(Hash) ? inputs['configuration_sha256'] : nil
+      def finding_scope_reason(base_inputs, head_inputs)
+        if base_inputs['findings_partial'] || head_inputs['findings_partial']
+          'partial_findings'
+        elsif base_inputs['report_paths_sha256'] != head_inputs['report_paths_sha256']
+          'report_scope_mismatch'
+        end
       end
 
       def analysis_complete?(report)

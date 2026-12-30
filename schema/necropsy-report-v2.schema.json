@@ -75,6 +75,14 @@
                 { "$ref": "#/$defs/sha256" },
                 { "const": "unavailable" }
               ]
+            },
+            "report_paths_sha256": {
+              "$ref": "#/$defs/sha256",
+              "description": "Digest of the include and exclude patterns that filter reported findings."
+            },
+            "findings_partial": {
+              "type": "boolean",
+              "description": "True when the report contains a selected subset of findings, such as a CI check."
             }
           },
           "additionalProperties": true

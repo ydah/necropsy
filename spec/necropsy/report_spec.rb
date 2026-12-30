@@ -64,6 +64,12 @@ RSpec.describe Necropsy::Report do
     expect(report.reportable_findings.map(&:node)).to eq([included.node])
     expect(report.summary['findings']).to eq(1)
     expect(report.to_h['findings'].map { |finding| finding.dig('node', 'id') }).to eq([included.node.id])
+
+    subset = report.with_findings([included, excluded, ignored])
+    expect(subset.reportable_findings).to eq([included])
+    expect(subset.to_h.dig('artifact_provenance', 'inputs')).to eq(
+      report.to_h.dig('artifact_provenance', 'inputs').merge('findings_partial' => true)
+    )
   end
 
   it 'serializes findings deterministically regardless of insertion order' do
