@@ -35,6 +35,8 @@ module Necropsy
           call_sites.concat(copies)
 
           ids = copies.to_h { |site| [site.metadata['derived_from_call_site_id'], site.call_site_id] }
+          signature = method_signatures[copy_id]
+          method_signatures[copy_id] = remap_argument_sources(signature.dup, ids) if signature&.key?('argument_result_ids')
           copies.each do |site|
             receiver_id = site.metadata['receiver_call_site_id']
             site.metadata['receiver_call_site_id'] = ids.fetch(receiver_id, receiver_id) if receiver_id
@@ -421,6 +423,7 @@ module Necropsy
         body, method_context.lexical_nesting, parameters: parameters, captures: captures, parameter_owner: parameters && definition.graph_id
       )
       signature = method_signatures.fetch(definition.graph_id)
+      visit_default_parameters(parameters, method_context)
       result = method_context.flow_result.return_fact
       if result.exact_instance_types? || result.exact_class_object?
         signature['conversion_return'] = result.to_h
@@ -440,7 +443,6 @@ module Necropsy
       method_context.flow_result.issues.each do |issue|
         uncertainties[definition.graph_id] << "Forward value analysis stopped at #{issue}; affected calls use conservative lookup"
       end
-      visit_default_parameters(parameters, method_context)
       visit(body, method_context)
       return if signature['relative_constructor_return'] || signature['returned_arguments']
 
@@ -456,12 +458,14 @@ module Necropsy
         parameter.value if parameter.respond_to?(:value)
       end
       defaults.each do |default|
-        parameter_context = context
-        if context.method_captures
-          parameter_context = context.dup
-          parameter_context.flow_result = flow_result_for(default, context.lexical_nesting, captures: context.method_captures)
-        end
+        parameter_context = context.dup
+        parameter_context.flow_result = flow_result_for(default, context.lexical_nesting, captures: context.method_captures)
         visit(default, parameter_context)
+        fact = parameter_context.flow_result.return_fact
+        # Each binding owns the mutable summary it emits as metadata.
+        next if fact.summary && (fact.exact || fact.readable_container?)
+
+        (@parameter_default_facts ||= {})[[context.current_caller_id, default.location.start_offset]] = fact
       end
     end
 

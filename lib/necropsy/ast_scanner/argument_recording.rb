@@ -512,10 +512,11 @@ module Necropsy
       while parameter.respond_to?(:value)
         trailing = context.method_parameters.posts.size
         slot['trailing'] = trailing if trailing.positive? && position.is_a?(Integer)
-        default = flow_result_for(parameter.value, context.lexical_nesting, captures: context.method_captures).return_fact
+        default = parameter_default_fact(parameter.value, context)
         unless default.origin == 'unbound_local'
-          value = argument_value_fact(parameter.value, context, default)
+          value, result = parameter_default_value(parameter.value, context, default)
           slot['default'] = value if value
+          slot['default_result'] = result if result
           if default.origin == 'definition_capture' && (sources = parameter_alternatives(parameter.value, context, default))
             slot['default_source'] = sources
           end
@@ -532,6 +533,17 @@ module Necropsy
       slot
     end
 
+    def parameter_default_fact(expression, context)
+      @parameter_default_facts&.[]([context.current_caller_id, expression.location.start_offset]) ||
+        flow_result_for(expression, context.lexical_nesting, captures: context.method_captures).return_fact
+    end
+
+    def parameter_default_value(expression, context, fact)
+      signature = method_signatures[context.current_caller_id]
+      result = @collection_flow.record_argument_result(signature, expression.location.start_offset.to_s, expression, fact) if signature && !fact.exact
+      [argument_value_fact(expression, context, fact), result]
+    end
+
     def record_keyword_override(slot, context, parameter, position, before: nil)
       return unless position.is_a?(Integer) && parameter.respond_to?(:name) && parameter.name&.start_with?('_')
 
@@ -545,9 +557,11 @@ module Necropsy
 
       expression = keyword.value
       # An omitted computed keyword default writes the first local for a repeated name.
-      fact = flow_result_for(expression, context.lexical_nesting, captures: context.method_captures).return_fact
-      value = argument_value_fact(expression, context, fact)
-      (slot['keyword_overrides'] ||= {})[position.to_s] = [name.to_s, value] if value
+      fact = parameter_default_fact(expression, context)
+      value, result = parameter_default_value(expression, context, fact)
+      return unless value || result
+
+      (slot['keyword_overrides'] ||= {})[position.to_s] = result ? [name.to_s, value, result] : [name.to_s, value]
     end
 
     def parameter_name(operand, context, fact)

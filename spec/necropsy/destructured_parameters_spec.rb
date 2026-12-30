@@ -162,11 +162,11 @@ RSpec.describe 'conversions of destructured method parameters' do
 
   it 'bounds recursive projections while retaining a callback inside a nested input' do
     visits = 0
-    allow_any_instance_of(Necropsy::Analyzers::Static::RTA).to receive(:block_operand).and_wrap_original do |method, *args|
+    allow_any_instance_of(Necropsy::Analyzers::Static::RTA).to receive(:block_operand).and_wrap_original do |method, *args, **kwargs|
       visits += 1
       raise 'excessive array projection' if visits > 256
 
-      method.call(*args)
+      method.call(*args, **kwargs)
     end
     findings = statuses(analyze(<<~RUBY))
       class Consumer
@@ -229,6 +229,75 @@ RSpec.describe 'conversions of destructured method parameters' do
       expect(ids).not_to include('Callback#to_proc')
       expect(ids).to include('Other#to_proc')
     end
+  end
+
+  {
+    'positional' => ['callback = build', 'Other.new'],
+    'keyword' => ['callback: build', 'callback: Other.new']
+  }.each do |kind, (parameter, override)|
+    it "uses a factory result for an omitted #{kind} argument" do
+      expect_only_callback(<<~RUBY)
+        class Consumer
+          def self.build = Callback.new
+          def self.run((target, _)) = [1].map(&target)
+          def self.forward(#{parameter}) = run([callback, nil])
+        end
+        Consumer.forward
+      RUBY
+    end
+
+    it "does not use a factory default for a supplied #{kind} argument" do
+      findings = statuses(analyze(<<~RUBY))
+        class Consumer
+          def self.build = Callback.new
+          def self.run((target, _)) = [1].map(&target)
+          def self.forward(#{parameter}) = run([callback, nil])
+        end
+        Consumer.forward(#{override})
+      RUBY
+      expect(findings).to include('Callback#to_proc' => :unreachable)
+      expect(findings).not_to have_key('Other#to_proc')
+    end
+  end
+
+  it 'uses a factory result from an omitted duplicate keyword' do
+    expect_only_callback(<<~RUBY)
+      class Consumer
+        def self.build = Callback.new
+        def self.forward(_callback, _callback: build, selected: _callback) = [1].map(&selected)
+      end
+      Consumer.forward(Other.new)
+    RUBY
+  end
+
+  it 'uses the factory in an aliased module function default' do
+    expect_only_callback(<<~RUBY)
+      module Consumer
+        def build = Other.new
+        def self.build = Callback.new
+        def self.run((target, _)) = [1].map(&target)
+
+        module_function
+        def forward(callback = build) = Consumer.run([callback, nil])
+
+        class << self
+          alias dispatch forward
+        end
+      end
+      Consumer.dispatch
+    RUBY
+  end
+
+  it 'follows a recursive factory default on a returned parameter' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.choose(callback: choose(callback: Callback.new)) = callback
+      end
+      [1].map(&Consumer.choose)
+    RUBY
+    ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+    expect(ids).not_to include('Callback#to_proc')
+    expect(ids).to include('Other#to_proc')
   end
 
   it 'projects the rest of a nested pattern onto a forwarded array' do

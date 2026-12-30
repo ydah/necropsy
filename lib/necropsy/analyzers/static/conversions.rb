@@ -89,6 +89,10 @@ module Necropsy
 
         def argument_result(graph, site, index, direct = nil, pending: nil)
           id = site.metadata['argument_result_ids']&.[](index.to_s)
+          result_from_producers(graph, id, direct, pending: pending)
+        end
+
+        def result_from_producers(graph, id, direct, pending: nil)
           return direct if !id || (direct && !id.is_a?(Array))
 
           if pending
@@ -160,13 +164,13 @@ module Necropsy
           pending.each do |request|
             next unless seen.add?(request)
 
-            id, slot, requirement, consumer_id = request
+            id, slot, requirement, consumer_id, defaults_id = request
             if slot['array_path'].is_a?(Array)
               # Recursive forwarding can request exponentially many different paths through the same argument.
-              key = [id, slot.except('array_path'), requirement, consumer_id]
+              key = [id, slot.except('array_path'), requirement, consumer_id, defaults_id]
               projection_counts ||= Hash.new(0)
               if (projection_counts[key] += 1) > FlowInterpreter::MAX_ATOMS
-                pending << [id, slot.merge('array_path' => :any), requirement, consumer_id]
+                pending << [id, slot.merge('array_path' => :any), requirement, consumer_id, defaults_id]
                 next
               end
             end
@@ -182,18 +186,22 @@ module Necropsy
             consumer = graph.unique_call_site(consumer_id) if consumer_id
             next if consumer_id && !consumer
 
-            if slot['default'] && arities.entry?(id) && (entry = graph.call_sites_for_caller(id).first)
-              receiver = slot['position'].is_a?(String) ? "keyword_#{slot['position']}" : [:argument, slot['position']]
-              anchor = consumer || entry
-              (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, slot['default'].merge('origin' => 'possible_collection_input')]
+            default_results = graph.method_signatures.dig(defaults_id || id, 'argument_result_ids')
+            if (slot['default'] || slot['default_result']) && arities.entry?(id) && (entry = graph.call_sites_for_caller(id).first)
+              fact = result_from_producers(graph, default_results&.[](slot['default_result']), slot['default'])
+              if fact
+                receiver = slot['position'].is_a?(String) ? "keyword_#{slot['position']}" : [:argument, slot['position']]
+                anchor = consumer || entry
+                (inputs[anchor.call_site_id] ||= [anchor, []]).last << [receiver, fact.merge('origin' => 'possible_collection_input')]
+              end
             end
             callers[target.name].fetch(id, []).each do |site|
               if site.metadata['alias_method'] || (site.metadata['zsuper'] && !site.metadata['conversion_arguments'])
-                pending << [site.caller_id, slot, requirement, consumer_id]
+                pending << [site.caller_id, slot, requirement, consumer_id, defaults_id || id]
                 next
               end
 
-              each_block_operand(graph, arities, site, slot, id, requirement) do |receiver, fact, source, required, origins|
+              each_block_operand(graph, arities, site, slot, id, requirement, default_results) do |receiver, fact, source, required, origins|
                 if source
                   (source['alternatives'] || [source]).each do |input|
                     use_id = consumer_id || (site.call_site_id if input['parameter_owner'])
@@ -537,14 +545,14 @@ module Necropsy
           end
         end
 
-        def each_block_operand(graph, arities, site, slot, id, requirement)
+        def each_block_operand(graph, arities, site, slot, id, requirement, default_results)
           signature = graph.method_signatures[id]
           slot = slot.merge('possible' => true) if site.metadata['possible_arguments']
           forwarding = site.metadata['forwarded_rest'] || site.metadata['forwarded_keywords_except']
           if forwarding && (requirement || slot.fetch('position').is_a?(Integer) || slot['default_positions']&.any? { |pos| !pos.is_a?(String) })
             arities.each_size(site, requirement, id) do |call, projection, required, origins, keywords|
               input = required && !site.metadata['uncertain_super_rest'] ? slot : slot.merge('possible' => true)
-              operand = block_operand(graph, call, input, signature, projection, forwarded_keywords: keywords)
+              operand = block_operand(graph, call, input, signature, projection, forwarded_keywords: keywords, default_results: default_results)
               yield(*operand, required, origins) if operand
             end
             return
@@ -552,11 +560,12 @@ module Necropsy
 
           return unless arities.matches?(site, requirement)
 
-          operand = block_operand(graph, site, slot, signature)
+          operand = block_operand(graph, site, slot, signature, default_results: default_results)
           yield(*operand) if operand
         end
 
-        def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil)
+        def block_operand(graph, site, slot, signature = nil, projection = nil, pending: nil, forwarded_keywords: nil,
+                          default_results: signature&.[]('argument_result_ids'))
           position = slot.fetch('position')
           array_path = slot['array_path']
           keywords = site.metadata.dig('arguments', 'keywords')
@@ -565,13 +574,13 @@ module Necropsy
           step = 0
           loop do
             if (override = slot['keyword_overrides']&.[](position.to_s))
-              keyword, value = override
+              keyword, value, default_result = override
               omitted = !excluded || excluded.include?(keyword) || (forwarded_keywords && !forwarded_keywords.include?(keyword))
               if !keywords.include?(keyword) && (site.metadata['uncertain_keyword_splat'] || site.metadata['uncertain_keyword_writes'])
-                possible_default = value
+                possible_default = result_from_producers(graph, default_results&.[](default_result), value, pending: pending)
               elsif omitted && !keywords.include?(keyword)
                 receiver = "keyword_#{keyword}"
-                fact = value
+                fact = result_from_producers(graph, default_results&.[](default_result), value, pending: pending)
                 break
               end
             end
@@ -608,7 +617,7 @@ module Necropsy
 
             position = slot['default_positions']&.[](step)
             unless position
-              fact = slot['default']
+              fact = result_from_producers(graph, default_results&.[](slot['default_result']), slot['default'], pending: pending)
               source = slot['default_source']
               break
             end
@@ -722,7 +731,7 @@ module Necropsy
             position = source.fetch('position')
             positions << (source['array_path'] ? [position, source['array_path']] : position)
             positions.concat(source.fetch('default_positions', []))
-            slot.merge!(source.slice('default', 'default_source', 'keyword_overrides', 'trailing', 'possible'))
+            slot.merge!(source.slice('default', 'default_result', 'default_source', 'keyword_overrides', 'trailing', 'possible'))
           elsif fact
             slot['default'] = fact
           end

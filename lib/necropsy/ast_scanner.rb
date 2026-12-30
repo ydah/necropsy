@@ -350,6 +350,7 @@ module Necropsy
     ensure
       @collection_flow = nil
       @parameter_bindings = nil
+      @parameter_default_facts = nil
     end
 
     def index_constants(node, nesting, writes, file, conditional: false, owner: nesting.first)
