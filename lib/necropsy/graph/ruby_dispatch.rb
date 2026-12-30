@@ -517,7 +517,7 @@ module Necropsy
 
       def constructor_alias_target_lookup(site)
         owner = resolved_receiver_owner(site)
-        entries = constructor_lookup_entries(owner, site)
+        entries = constructor_lookup_entries(owner, site, message: site.message)
         return self_method_lookup(site) unless entries
 
         if builtin_constructor_alias?(site, owner, entries)
@@ -557,11 +557,12 @@ module Necropsy
       end
 
       def builtin_constructor_alias?(site, owner, entries)
-        !constructor_mutation_blocker?(owner, entries, site) && captured_constructor_definitions(site, entries).empty?
+        !constructor_mutation_blocker?(owner, entries, site, message: site.message) && captured_constructor_definitions(site, entries).empty?
       end
 
       def constructor_alias_definitions(site, owner, separator)
-        targets = definitions_for("#{owner}#{separator}new")
+        message = site.synthetic_initialize? ? 'new' : site.message
+        targets = definitions_for("#{owner}#{separator}#{message}")
         own_singleton = owner == site.receiver_name && separator == '.'
         targets.reject { |target| target.file == site.file && (own_singleton || target.line > site.line) }
       end
@@ -646,12 +647,12 @@ module Necropsy
         definitions.reject { |definition| method_signatures.dig(definition.graph_id, 'returns_super') }
       end
 
-      def constructor_lookup_entries(owner, site)
+      def constructor_lookup_entries(owner, site, message: 'new')
         info = class_info(owner)
         return unless info&.kind == :class
         return if dynamic_ancestry_uncertain?(site, owners: [owner])
 
-        entries = singleton_dispatch_entries(owner, 'new')
+        entries = singleton_dispatch_entries(owner, message)
         entries unless entries.any? do |name, separator|
           next false unless class_info(name)&.dynamic
 
@@ -659,8 +660,8 @@ module Necropsy
         end
       end
 
-      def constructor_mutation_blocker?(owner, entries, site)
-        graph.possibly_unavailable?(site, entries, message: 'new') ||
+      def constructor_mutation_blocker?(owner, entries, site, message: 'new')
+        graph.possibly_unavailable?(site, entries, message: message) ||
           graph.send(:dispatch_blocked?, [owner, *entries.map(&:first)], test: site.test)
       end
 

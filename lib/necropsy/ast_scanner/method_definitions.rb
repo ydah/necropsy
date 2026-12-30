@@ -685,7 +685,7 @@ module Necropsy
       kind = context.singleton_scope ? :singleton_method : :instance_method
       separator = kind == :singleton_method ? '.' : '#'
       id = "#{context.owner}#{separator}#{new_name}"
-      constructor = kind == :singleton_method && old_name == 'new'
+      constructor = kind == :singleton_method && %w[new allocate].include?(old_name)
       physical_source = physical_alias_source(context, source_node, old_name, kind, constructor: constructor)
       definition = add_definition(
         symbol_id: id,
@@ -712,7 +712,7 @@ module Necropsy
         dynamic: false,
         metadata: metadata
       )
-      return unless constructor
+      return unless constructor && old_name == 'new'
 
       initialize_metadata = {
         'original_message' => 'new', 'implicit_from' => 'new', 'implicit_private_dispatch' => true, 'constructor_alias' => true
