@@ -20,7 +20,7 @@ module Necropsy
     ARRAY_METHODS = (ARRAY_ITERATORS + ARRAY_READERS).freeze
     CONTAINER_COPY_HOOKS = { dup: :initialize_dup, clone: :initialize_clone }.freeze
     CONTAINER_READERS = %i[[] fetch dig values_at].freeze
-    CONTAINER_METHODS = [*CONTAINER_READERS, *CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
+    CONTAINER_METHODS = [:tap, *CONTAINER_READERS, *CONTAINER_COPY_HOOKS.keys, *CONTAINER_COPY_HOOKS.values, :initialize_copy].freeze
     MUTATING_CALLS = %i[
       []= << append bytesplice clear compare_by_identity concat default= default_proc= delete delete_at
       define_singleton_method delete_if extend fill force_encoding insert instance_eval instance_exec keep_if
@@ -386,9 +386,17 @@ module Necropsy
       receiver_fact = current_fact(receiver_fact)
       @receiver_facts[node.receiver] = receiver_fact if node.receiver
       if node.block.is_a?(Prism::BlockNode)
-        iterator = node.name if node.receiver.is_a?(Prism::ArrayNode) && arguments.empty? && ARRAY_ITERATORS.include?(node.name)
+        if arguments.empty?
+          iterator = node.name if node.receiver.is_a?(Prism::ArrayNode) && ARRAY_ITERATORS.include?(node.name)
+          iterator = :tap if node.name == :tap && receiver_fact
+        end
         declaration = {} if generated_method_call?(node, arguments)
-        invalidate_block_effects(node.block, receiver_fact, arguments, array_iterator: iterator, declaration: declaration)
+        updated = invalidate_block_effects(node.block, receiver_fact, arguments, iterator: iterator, declaration: declaration)
+        if iterator == :tap
+          return container_read(receiver_fact, :tap, updated || current_fact(receiver_fact)) if receiver_fact.readable_container?
+
+          return uncertain_join(:call_result, [receiver_fact])
+        end
       end
       return callable_result(receiver_fact) if lambda
 
@@ -788,7 +796,7 @@ module Necropsy
       end
     end
 
-    def invalidate_block_effects(block, call_receiver, arguments, array_iterator: nil, declaration: nil, updates: nil)
+    def invalidate_block_effects(block, call_receiver, arguments, iterator: nil, declaration: nil, updates: nil)
       pending = [[block, 0, true]]
       captures = {}
       captured_results = []
@@ -821,6 +829,9 @@ module Necropsy
 
         if mutating_node?(node) && node.receiver
           receiver = node.receiver
+          while receiver.is_a?(Prism::CallNode) && (CONTAINER_READERS.include?(receiver.name) || ARRAY_READERS.include?(receiver.name))
+            receiver = receiver.receiver
+          end
           if receiver.is_a?(Prism::LocalVariableReadNode) && receiver.depth >= depth
             mutation_receivers << receiver.name
           else
@@ -843,10 +854,17 @@ module Necropsy
         fact = captures[read.name]
         locals[read.name] ||= fact.origin == 'call_result' && !writes.key?(read.name) ? fact : uncertain_join(:block_capture, [fact])
       end
-      if array_iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
+      if iterator == :tap && (parameter = iteration_parameter(block))
+        locals[parameter] = if call_receiver.readable_container?
+                              container_read(call_receiver, :tap, call_receiver)
+                            else
+                              uncertain_join(:block_capture, [call_receiver])
+                            end
+        evaluate_body = true
+      elsif iterator && (entries = @container_entries[call_receiver]) && (parameter = iteration_parameter(block))
         element = join_facts(entries.values)
         if !entries.empty? && %i[instance_types class_object container unknown].include?(element.kind)
-          locals[parameter] = @native_array_methods.include?(array_iterator) ? element : uncertain_join(:custom_iterator, [element])
+          locals[parameter] = @native_array_methods.include?(iterator) ? element : uncertain_join(:custom_iterator, [element])
           evaluate_body = true
         end
       end
@@ -857,7 +875,7 @@ module Necropsy
       end
 
       if block.is_a?(Prism::BlockNode)
-        if (ambiguous_mutation || mutation_receivers.any?) && captures.any? { |_, fact| fact&.readable_container? }
+        if (ambiguous_mutation || mutation_receivers.any?) && (iterator == :tap || captures.any? { |_, fact| fact&.readable_container? })
           # A write through a nested reference can affect an alias outside the block.
           @locals.each do |name, fact|
             locals[name] = fact if fact&.readable_container? && !block.locals.include?(name) && !writes.key?(name)
@@ -886,6 +904,7 @@ module Necropsy
       return writes if block.is_a?(Prism::LambdaNode)
 
       apply_block_writes(writes, captures: locals)
+      updates&.[](call_receiver)
     end
 
     def apply_block_writes(writes, captures: nil, bindings: nil)
@@ -900,7 +919,8 @@ module Necropsy
         capture = captures&.[](name)
         # A later yield can read a value written by an earlier one.
         @on_uncertain_join&.call(capture, facts) if capture&.origin == 'block_capture'
-        @locals[name] = uncertain_join(:block_write, [current_fact(@locals[name]), *facts].compact)
+        inputs = [current_fact(@locals[name]), *facts].compact
+        @locals[name] = inputs.any? && inputs.all?(&:readable_container?) ? join_facts(inputs) : uncertain_join(:block_write, inputs)
       end
     end
 

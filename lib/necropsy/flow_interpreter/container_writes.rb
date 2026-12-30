@@ -22,7 +22,20 @@ module Necropsy
     end
 
     def copy_literal_container(receiver, name)
-      return unless @core_container_overrides && (literal = @literal_containers&.[](receiver)) && receiver.readable_container?
+      return unless @core_container_overrides && receiver&.readable_container?
+
+      if (sources = @joined_facts[receiver])
+        copies = sources.map do |source|
+          consume_step!
+          copy_literal_container(source, name)
+        end
+        return if copies.include?(nil)
+
+        return join_facts(copies)
+      end
+
+      literal = @literal_containers&.[](receiver)
+      return unless literal
 
       type = receiver.summary.fetch('type')
       singleton = @container_overrides&.[](receiver)

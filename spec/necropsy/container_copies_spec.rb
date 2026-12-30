@@ -88,5 +88,18 @@ RSpec.describe 'conversions after copying literal containers' do
       report = analyze("source = [Original.new]; def source.#{operation} = super; source.#{operation}; String(source[0])")
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s')
     end
+
+    it "preserves both possible origins for a #{operation} after a branch" do
+      report = analyze(<<~RUBY)
+        original = [Original.new]
+        rows = [original]
+        source = ARGV.empty? ? rows : [original.dup]
+        rows[0] = source[0].#{operation}
+        source[0] << Replacement.new
+        String(rows.first.first)
+        String(source.last.last)
+      RUBY
+      expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Original#to_s', 'Replacement#to_s')
+    end
   end
 end

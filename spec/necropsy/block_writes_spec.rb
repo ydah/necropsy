@@ -104,4 +104,33 @@ RSpec.describe 'conversions after lexical block writes' do
       expect(ids).to include('Unused#to_s')
     end
   end
+
+  [
+    ['rows = [value]; 1.times { rows = [Replacement.new] }', 'rows.first'],
+    ['rows = { key: value }; 1.times { rows = { key: Replacement.new } }', 'rows[:key]'],
+    ['rows = [[value]]; 1.times { rows = [[Replacement.new]] }', 'rows[0][0]'],
+    ['rows = [value]; rows.tap { |row| row[0] = Replacement.new }', 'rows.first'],
+    ['rows = [[value]]; rows[0].tap { _1[0] = Replacement.new }', 'rows[0][0]'],
+    ['rows = [[value]]; [value].each { |item| rows[0][0] = Replacement.new }', 'rows[0][0]']
+  ].each do |operation, expression|
+    it "retains possible inputs after #{operation}" do
+      report = analyze(operation, "String(#{expression})")
+      ids = report.actionable_candidates.map { |finding| finding.node.symbol_id }
+      expect(ids).not_to include('Original#to_s', 'Replacement#to_s')
+      expect(ids).to include('Unused#to_s')
+    end
+  end
+
+  it 'keeps custom tap yields open when resolving the block parameter' do
+    report = analyze(<<~RUBY, 'value.tap { |item| item.run }')
+      class Original
+        def run = nil
+        def tap = yield Replacement.new
+      end
+      class Replacement
+        def run = nil
+      end
+    RUBY
+    expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Replacement#run')
+  end
 end
