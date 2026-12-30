@@ -11,14 +11,14 @@ module Necropsy
       previous_mutable_constants = @external_mutable_facts
       @invalidated_facts = previous_invalidations.dup
       @return_facts = []
+      names = block_local_names(node)
       if (arguments = @lambda_arguments&.delete(node))
         locals = lambda_locals(node, arguments)
       elsif @on_uncertain_join && node.is_a?(Prism::LambdaNode) && node.parameters
-        names = node.parameters.type == :it_parameters_node ? [:it] : node.locals
         slots = names.to_h { |name| [name, ValueFact.unknown(:lambda_parameter)] }
         locals = @locals.merge(slots)
       end
-      locals ||= node.locals.empty? ? @locals : @locals.except(*node.locals)
+      locals ||= names.empty? ? @locals : @locals.except(*names)
       value, = evaluate_branch(node.body, locals)
       value = return_fact(value)
       callable = ValueFact.new(kind: :callable_set, values: ['block'], exact: true, origin: :literal_callable,
@@ -54,8 +54,12 @@ module Necropsy
       receiver if receiver.is_a?(Prism::LambdaNode)
     end
 
+    def block_local_names(node)
+      node.parameters&.type == :it_parameters_node ? node.locals + [IT_PARAMETER] : node.locals
+    end
+
     def lambda_locals(node, arguments)
-      locals = @locals.except(*node.locals)
+      locals = @locals.except(*block_local_names(node))
       each_lambda_argument(node, arguments) do |name, value, parameter|
         value, locals = evaluate_branch(parameter.value, locals) if !value && parameter.respond_to?(:value)
         locals[name] ||= value if value && !transfer?(value)
@@ -93,7 +97,7 @@ module Necropsy
 
       case node.parameters&.type
       when :it_parameters_node
-        yield :it, @value_facts[arguments.first] if arguments.one?
+        yield IT_PARAMETER, @value_facts[arguments.first] if arguments.one?
       when :numbered_parameters_node
         node.parameters.maximum.times do |index|
           yield :"_#{index + 1}", @value_facts[arguments[index]] if arguments[index]

@@ -83,7 +83,7 @@ module Necropsy
         visit_children(node, context)
       when Prism::LambdaNode
         @collection_flow.record_block_result(node, context)
-        visit_children(node, context)
+        visit_children(node, block_parameter_context(node, context.dup))
       when Prism::AliasMethodNode
         visit_alias_method_node(node, context)
       when Prism::UndefNode
@@ -130,10 +130,19 @@ module Necropsy
       end
       nested_context = context.dup
       nested_context.static_ancestry = false
-      if context.method_parameters && (node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)) && node.locals.any?
-        nested_context.shadowed_parameters = Array(context.shadowed_parameters) | node.locals
-      end
+      nested_context = block_parameter_context(node, nested_context) if node.is_a?(Prism::BlockNode)
       visit_children(node, nested_context)
+    end
+
+    def block_parameter_context(node, context)
+      return context unless context.method_parameters
+
+      names = node.locals
+      names += [FlowInterpreter::IT_PARAMETER] if node.parameters&.type == :it_parameters_node
+      return context if names.empty?
+
+      context.shadowed_parameters = Array(context.shadowed_parameters) | names
+      context
     end
 
     def record_syntax_call(operand, context, message, operation, fact = context.flow_result&.fact_for(operand))
@@ -354,7 +363,7 @@ module Necropsy
     end
 
     def visit_default_parameters(parameters, context)
-      return unless parameters
+      return unless parameters.is_a?(Prism::ParametersNode)
 
       defaults = [*Array(parameters.optionals), *Array(parameters.keywords)].filter_map do |parameter|
         parameter.value if parameter.respond_to?(:value)

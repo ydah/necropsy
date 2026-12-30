@@ -300,7 +300,8 @@ module Necropsy
     def visit_definition_block(block, context, definition)
       return unless block.is_a?(Prism::BlockNode)
 
-      parameters = block.parameters.parameters if block.parameters.is_a?(Prism::BlockParametersNode)
+      parameters = block.parameters
+      parameters = parameters.parameters if parameters.is_a?(Prism::BlockParametersNode)
       signature = method_signature(parameters)
       signature['complete'] = false if block.parameters && !parameters
       method_signatures[definition.graph_id] = signature

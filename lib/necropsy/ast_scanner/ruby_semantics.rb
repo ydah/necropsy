@@ -84,6 +84,12 @@ module Necropsy
       end
 
       def method_signature(parameters)
+        arity = case parameters&.type
+                when :numbered_parameters_node then parameters.maximum
+                when :it_parameters_node then 1
+                end
+        return method_signature(nil).merge('minimum_positionals' => arity, 'maximum_positionals' => arity) if arity
+
         forwarding = parameters && parameters.child_nodes.compact.any? { |parameter| parameter.type == :forwarding_parameter_node }
         keywords = Array(parameters&.keywords)
         keyword_rest = parameters&.keyword_rest

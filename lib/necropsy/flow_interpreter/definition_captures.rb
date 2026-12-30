@@ -43,7 +43,7 @@ module Necropsy
       @generated_definition_depth = (@block_scopes&.length || 0) + 1
       @constant_facts = previous_constants.dup
       @container_overrides = previous_overrides&.transform_values(&:dup)
-      evaluate_callable(block, locals: @locals.except(*block.locals))
+      evaluate_callable(block, locals: @locals.except(*block_local_names(block)))
     ensure
       @generated_definition_depth = previous_depth
       @constant_facts = previous_constants

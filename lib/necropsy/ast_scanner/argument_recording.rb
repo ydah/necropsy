@@ -40,7 +40,7 @@ module Necropsy
 
     def implicit_super_arguments(node, context)
       parameters = context.method_parameters
-      return [{ 'arguments' => call_arguments([]) }] unless parameters
+      return [{ 'arguments' => call_arguments([]) }] unless parameters.is_a?(Prism::ParametersNode)
 
       variants = [context.flow_result&.super_locals&.[](node) || {}]
       [parameters.rest, parameters.keyword_rest].each do |rest|
@@ -192,7 +192,7 @@ module Necropsy
         @collection_flow.record_splat_result(metadata, "splat:#{index}", operand, context.argument_fact(operand))
       end
       parameters = context.method_parameters
-      return unless parameters
+      return unless parameters.is_a?(Prism::ParametersNode)
 
       if argument.is_a?(Prism::ForwardingArgumentsNode)
         metadata['forwarded_keywords_except'] = []
@@ -378,11 +378,13 @@ module Necropsy
 
     def record_keyword_arguments(metadata, argument, context)
       keywords = {}
+      parameters = context.method_parameters
+      keyword_rest = parameters.keyword_rest if parameters.is_a?(Prism::ParametersNode)
       argument.elements.each do |pair|
         if pair.is_a?(Prism::AssocSplatNode)
           fact = context.argument_fact(pair.value)
-          if forwarded_rest?(context.method_parameters&.keyword_rest, pair.value, context)
-            excluded = context.method_parameters.keywords.map { |parameter| parameter.name.to_s }
+          if forwarded_rest?(keyword_rest, pair.value, context)
+            excluded = parameters.keywords.map { |parameter| parameter.name.to_s }
             record_forwarded_keywords(metadata, context, fact, keywords, excluded)
           elsif fact&.origin == 'container_write' && (entries = context.flow_result&.literal_containers&.[](fact)).is_a?(Hash)
             entries.each do |(kind, name), value|
@@ -470,9 +472,13 @@ module Necropsy
 
     def parameter_name(operand, context, fact)
       return fact.summary.fetch('local').to_sym if fact&.origin == 'unbound_local'
-      return if fact || !operand.is_a?(Prism::LocalVariableReadNode) || context.shadowed_parameters&.include?(operand.name)
+      return if fact
 
-      operand.name
+      name = case operand&.type
+             when :local_variable_read_node then operand.name
+             when :it_local_variable_read_node then FlowInterpreter::IT_PARAMETER
+             end
+      name unless context.shadowed_parameters&.include?(name)
     end
 
     def argument_parameter(operand, context, fact)
@@ -488,6 +494,13 @@ module Necropsy
     end
 
     def index_parameter_bindings(parameters)
+      case parameters.type
+      when :it_parameters_node
+        return { FlowInterpreter::IT_PARAMETER => [parameters, 0] }
+      when :numbered_parameters_node
+        return parameters.maximum.times.to_h { |index| [:"_#{index + 1}", [parameters, index]] }
+      end
+
       bindings = {}
       parameters.requireds.each_with_index do |parameter, index|
         bindings[parameter.name] ||= [parameter, index] if parameter.is_a?(Prism::RequiredParameterNode)

@@ -10,6 +10,8 @@ module Necropsy
   class FlowInterpreter
     DEFAULT_MAX_STEPS = 512
     MAX_ATOMS = 8
+    # Prism distinguishes implicit it reads from an ordinary local named it.
+    IT_PARAMETER = :'<it>'
     REFLECTIVE_CALLS = %i[method public_method instance_method public_instance_method].freeze
     SEND_CALLS = %i[send public_send __send__].freeze
     LAMBDA_CALLS = %i[call [] === yield].freeze
@@ -46,7 +48,7 @@ module Necropsy
       @generated_capture_writes = @generated_definition_depth = nil
       @unbound_locals = nil
       @parameters = parameters
-      @rest_names = if parameters&.rest || parameters&.keyword_rest
+      @rest_names = if parameters.is_a?(Prism::ParametersNode) && (parameters.rest || parameters.keyword_rest)
                       [parameters.rest, parameters.keyword_rest].filter_map { |rest| rest.name if rest.respond_to?(:name) }
                     end
       @rest_names&.each { |name| @locals[name] = unbound_local(name) }
@@ -313,6 +315,12 @@ module Necropsy
 
       fact = @captures.fact_for(node)
       fact && !%w[unbound_local rest_element].include?(fact.origin) ? fact : ValueFact.unknown(:captured_local)
+    end
+
+    def read_implicit_it
+      return unbound_local(IT_PARAMETER) if @parameters&.type == :it_parameters_node && !@block_scopes&.any?
+
+      ValueFact.unknown(:block_local)
     end
 
     def unbound_local(name)
@@ -678,7 +686,7 @@ module Necropsy
     end
 
     def evaluate_unsupported(node)
-      return @locals.fetch(:it) if node.type == :it_local_variable_read_node && @locals.key?(:it)
+      return @locals.fetch(IT_PARAMETER) { read_implicit_it } if node.type == :it_local_variable_read_node
 
       written_names = local_writes(node)
       written_names.each { |name| @locals[name] = ValueFact.unknown(node.type) }
@@ -722,7 +730,7 @@ module Necropsy
       when :numbered_parameters_node
         :_1 if block.parameters.maximum == 1
       when :it_parameters_node
-        :it
+        IT_PARAMETER
       when :block_parameters_node
         parameters = block.parameters.parameters
         parameter = parameters&.requireds&.first
