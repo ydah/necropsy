@@ -153,7 +153,7 @@ module Necropsy
     end
 
     def readable_container?
-      kind == :container && (exact || origin == 'container_write')
+      kind == :container && !summary.nil? && (exact || origin == 'container_write')
     end
 
     def conversion_source?

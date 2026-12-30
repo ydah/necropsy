@@ -1038,13 +1038,16 @@ module Necropsy
         return uncertain_join(:atom_budget, facts)
       end
 
+      summary = joined_summary(facts)
+      return uncertain_join(:mixed_join, facts) if kinds.first == :container && !summary
+
       fact = ValueFact.new(
         kind: kinds.first,
         values: values,
         exact: true,
         nilable: facts.any?(&:nilable),
         origin: :branch_join,
-        summary: joined_summary(facts)
+        summary: summary
       )
       mutable_kind?(fact.kind) ? track_joined_fact(fact, facts) : fact
     end

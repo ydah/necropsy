@@ -196,4 +196,19 @@ RSpec.describe 'conversions of destructured method parameters' do
       Consumer.new.forward([Callback.new, Other.new])
     RUBY
   end
+
+  it 'continues past reads and argument passing on a mixed array and hash' do
+    report = analyze(<<~RUBY)
+      class Consumer
+        def self.run((target, _)) = [1].map(&target)
+      end
+      value = ARGV.empty? ? [Callback.new] : {}
+      value[0]
+      value.tap {}
+      Consumer.run(value)
+      Consumer.run([value, nil])
+      Consumer.run([Callback.new, nil])
+    RUBY
+    expect(statuses(report)).not_to have_key('Callback#to_proc')
+  end
 end

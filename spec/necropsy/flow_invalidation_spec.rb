@@ -261,4 +261,11 @@ RSpec.describe 'Invalidation of reflective flow facts' do
       end
     end
   end
+
+  it 'widens a branch that can produce either an array or a hash' do
+    result = flow('value = condition ? [Item.new] : {}; value')
+
+    expect(result.return_fact).to have_attributes(kind: :unknown, exact: false)
+    expect(Necropsy::ValueFact.new(kind: :container)).not_to be_readable_container
+  end
 end
