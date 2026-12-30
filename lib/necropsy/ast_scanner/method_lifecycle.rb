@@ -7,7 +7,7 @@ module Necropsy
     }.freeze
     METHOD_LIFECYCLE_NAMES = METHOD_LIFECYCLE_HOOKS.values.flat_map { |name| [name, "singleton_#{name}"] }.to_set.freeze
     MethodLifecycleEvent = Data.define(:operation, :owner, :kind, :name, :order, :eager, :definite, :location, :definition_id, :origin)
-    MethodLifecycleIndex = Data.define(:hooks, :eager, :tables, :owners, :core, :optional)
+    MethodLifecycleIndex = Data.define(:hooks, :eager, :tables, :owners, :core, :optional, :kind)
     private_constant :METHOD_LIFECYCLE_HOOKS, :METHOD_LIFECYCLE_NAMES, :MethodLifecycleEvent, :MethodLifecycleIndex
 
     private
@@ -29,6 +29,26 @@ module Necropsy
       @method_lifecycle_relations[group] = [context.relative_file, @method_lifecycle_events.length]
     end
 
+    def record_object_singleton_callback(node, context, owner, receiver_kind)
+      if owner && receiver_kind == :instance && (!node.receiver || node.receiver.is_a?(Prism::SelfNode))
+        return record_method_lifecycle_event(context, node, :add, owner, :relative_object, nil)
+      end
+
+      fact = context.flow_result&.fact_for(node.receiver)
+      if fact&.exact_class_object? || fact&.exact_instance_types?
+        owners = fact.values
+        receiver_kind = fact.exact_class_object? ? :constant : :instance
+      elsif owner && %i[constant instance].include?(receiver_kind)
+        owners = [owner]
+      else
+        return
+      end
+      kind = receiver_kind == :constant ? :singleton_method : :object_method
+      owners.each do |name|
+        record_method_lifecycle_event(context, node, :add, name, kind, nil)
+      end
+    end
+
     def record_method_lifecycle_callbacks
       return unless @method_lifecycle_events.any? { |event| METHOD_LIFECYCLE_NAMES.include?(event.name) }
 
@@ -47,14 +67,23 @@ module Necropsy
       eager = changes.select(&:eager).group_by { |event| [event.owner, event.kind, event.name, event.location.fetch(:file)] }
       tables = Hash.new { |cache, key| cache[key] = method_lifecycle_tables(*key) }
       messages = changes.to_set(&:name)
-      index = MethodLifecycleIndex.new(hooks, eager, tables, {}, {}, {})
+      index = MethodLifecycleIndex.new(hooks, eager, tables, {}, {}, {}, :singleton_method)
+      instances = nil
       @method_lifecycle_events.each do |event|
         message = METHOD_LIFECYCLE_HOOKS.fetch(event.operation)
-        message = "singleton_#{message}" if event.kind == :singleton_method
+        message = "singleton_#{message}" unless event.kind == :instance_method
         next unless messages.include?(message)
 
-        method_lifecycle_targets(event, message, index).each do |id|
-          emit_lifecycle_callback(event.origin, event.owner, event.location, message, definition_id: id)
+        if event.kind == :relative_object
+          emit_lifecycle_callback(event.origin, event.owner, event.location, message, receiver_kind: :self)
+          next
+        end
+
+        object = event.kind == :object_method
+        instances ||= index.with(kind: :instance_method, owners: {}, core: {}) if object
+        method_lifecycle_targets(event, message, object ? instances : index).each do |id|
+          emit_lifecycle_callback(event.origin, event.owner, event.location, message,
+                                  definition_id: id, receiver_kind: object ? :instance : :constant)
         end
       end
     end
@@ -108,7 +137,13 @@ module Necropsy
     end
 
     def core_lifecycle_tables(mod, test, message, index)
-      core = mod ? %w[Module Object Kernel BasicObject] : %w[Class Module Object Kernel BasicObject]
+      core = if index.kind == :instance_method
+               %w[Object Kernel BasicObject]
+             elsif mod
+               %w[Module Object Kernel BasicObject]
+             else
+               %w[Class Module Object Kernel BasicObject]
+             end
       core.flat_map { |name| index.tables[[name, test, :instance_method]] }
           .select { |name, kind| index.hooks.key?([name, kind, message]) }
     end
@@ -116,7 +151,7 @@ module Necropsy
     def each_method_lifecycle_table(owner, message, test, index, core, &)
       seen = Set.new
       while owner && seen.add?(owner)
-        index.tables[[owner, test]].each(&)
+        index.tables[[owner, test, index.kind]].each(&)
         parent = resolve_candidate_group(Array(class_data.dig(owner, :superclass_candidates)))
         owner = next_method_lifecycle_owner(parent, message, test, index)
       end
@@ -130,7 +165,7 @@ module Necropsy
 
       visited = Set.new
       while owner && !cache.key?([owner, message, test]) && visited.add?(owner)
-        if index.tables[[owner, test]].any? { |name, kind| index.hooks.key?([name, kind, message]) }
+        if index.tables[[owner, test, index.kind]].any? { |name, kind| index.hooks.key?([name, kind, message]) }
           cache[[owner, message, test]] = owner
           break
         end
@@ -142,7 +177,7 @@ module Necropsy
       target
     end
 
-    def method_lifecycle_tables(owner, test, kind = :singleton_method)
+    def method_lifecycle_tables(owner, test, kind)
       singleton = kind == :singleton_method
       [
         *method_lifecycle_mixins(owner, singleton ? :singleton_prepends : :prepends, test, [], Set.new),

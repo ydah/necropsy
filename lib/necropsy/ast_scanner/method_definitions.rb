@@ -187,6 +187,7 @@ module Necropsy
       owner, receiver_kind = singleton_definition_receiver(node, context)
       method_name ||= literal_argument(node, index: 0)
       unless owner && method_name && receiver_kind == :constant
+        record_object_singleton_callback(node, context, owner, receiver_kind)
         body_owner = owner if receiver_kind == :constant
         details = unresolved_body_details(block, context, :dynamic_define_singleton_method, method_name, body_owner)
         record_semantic_blocker(

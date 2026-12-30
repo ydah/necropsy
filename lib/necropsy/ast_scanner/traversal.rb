@@ -220,6 +220,7 @@ module Necropsy
       owner, receiver_kind = singleton_definition_receiver(node, context) if node.receiver
       if !owner || receiver_kind == :instance
         visit(node.receiver, context) if node.receiver
+        record_object_singleton_callback(node, context, owner, receiver_kind) if node.receiver
         details = unresolved_body_details(node, context, :dynamic_singleton_method, node.name.to_s)
         record_semantic_blocker(
           :dynamic_singleton_definition,
@@ -354,7 +355,7 @@ module Necropsy
       }
     end
 
-    def emit_lifecycle_callback(origin, receiver, location, message, definition_id: nil)
+    def emit_lifecycle_callback(origin, receiver, location, message, definition_id: nil, receiver_kind: :constant)
       metadata = {
         'original_message' => origin.to_s, 'implicit_from' => origin.to_s, 'implicit_private_dispatch' => true,
         'arguments' => { 'complete' => true, 'positional_count' => 1, 'keywords' => [] }
@@ -364,7 +365,7 @@ module Necropsy
       call_site_emitter.emit_at(
         **location,
         role: :call, message: message, append: true,
-        receiver_kind: receiver == :self ? :self : :constant, receiver_name: receiver == :self ? nil : receiver,
+        receiver_kind: receiver == :self ? :self : receiver_kind, receiver_name: receiver == :self ? nil : receiver,
         metadata: metadata
       )
     end

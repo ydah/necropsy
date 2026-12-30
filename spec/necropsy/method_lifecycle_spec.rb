@@ -13,6 +13,74 @@ RSpec.describe 'Ruby method lifecycle callbacks' do
     report.graph.call_sites.select { |site| site.metadata['implicit_private_dispatch'] && site.message.match?(/method_(added|removed|undefined)\z/) }
   end
 
+  ['def item.run = 1', 'item.define_singleton_method(:run) { 1 }', 'item.install'].each do |operation|
+    it "calls the object's singleton hook for #{operation}" do
+      source = <<~RUBY
+        Events = []
+        module Recorder
+          private def singleton_method_added(name) = register(name)
+          private def register(name) = Events << name
+        end
+        class Host
+          include Recorder
+          def install = define_singleton_method(:run) { 1 }
+        end
+        class Other
+          def singleton_method_added(name) = :unrelated
+        end
+        item = Host.new
+        #{operation}
+        Events
+      RUBY
+      expect(Module.new.module_eval(source)).to eq([:run])
+      report = analyze('bin/run.rb' => source)
+      expect(findings(report).keys).not_to include('Recorder#singleton_method_added', 'Recorder#register')
+      expect(findings(report)).to include('Other#singleton_method_added' => :unreachable)
+      expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+    end
+  end
+
+  it 'respects when the receiver acquires a hook on its instances' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Host; end
+      item = Host.new
+      def item.before = 1
+      class Host
+        def singleton_method_added(name) = name
+      end
+      def item.after = 2
+    RUBY
+    expect(callbacks(report).map { |site| [site.receiver_kind, site.receiver_name, site.line] }).to eq([[:instance, 'Host', 7]])
+  end
+
+  it 'protects a possible subclass callback when the installer is inherited' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Parent
+        def install = define_singleton_method(:run) { 1 }
+      end
+      class Child < Parent
+        def singleton_method_added(name) = register(name)
+        private def register(name) = name
+      end
+      Child.new.install
+    RUBY
+    expect(findings(report)).to include('Child#singleton_method_added' => :blocked, 'Child#register' => :blocked)
+    expect(Necropsy::GraphSelfCheck.new(report).validate!).to be(true)
+  end
+
+  it 'dispatches the class hook for a local alias even when the method name is unknown' do
+    report = analyze('bin/run.rb' => <<~RUBY)
+      class Host
+        def self.singleton_method_added(name) = :hook
+      end
+      target = Host
+      target.define_singleton_method(ARGV.first) { 1 }
+    RUBY
+    expect(callbacks(report).map { |site| [site.receiver_kind, site.receiver_name, site.line] }).to eq(
+      [[:constant, 'Host', 2], [:constant, 'Host', 5]]
+    )
+  end
+
   it 'dispatches callbacks for Class.new and Module.new definitions' do
     source = <<~RUBY
       Events = []
