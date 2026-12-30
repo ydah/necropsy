@@ -256,4 +256,33 @@ RSpec.describe 'Kernel String conversion' do
       expect(report.actionable_candidates.map { |finding| finding.node.symbol_id }).not_to include('Value#to_s')
     end
   end
+
+  [
+    ['value = Left.new; Factory.optional&.wrap(value = Right.new); value', %w[Left Right]],
+    ['value = Unused.new; (value = Left.new)&.equal?(value = Right.new); value', %w[Right]],
+    ['Factory.optional&.wrap(Left.new)&.itself', %w[Left]],
+    ['Factory.optional&.wrap([Left.new])&.first', %w[Left]],
+    ['Factory.optional&.wrap(Left.new) || Right.new', %w[Left Right]]
+  ].each do |operation, used|
+    it "keeps the possible converters after #{operation}" do
+      report = analyze(<<~RUBY, "String((#{operation}))")
+        class Left
+          private def to_s = 'left'
+        end
+        class Right
+          private def to_s = 'right'
+        end
+        class Unused
+          private def to_s = 'unused'
+        end
+        module Factory
+          def self.optional = ARGV.first && self
+          def self.wrap(value) = value
+        end
+      RUBY
+
+      candidates = report.actionable_candidates.filter_map { |finding| finding.node.owner if finding.node.name == 'to_s' }
+      expect(candidates).to match_array(%w[Left Right Unused] - used)
+    end
+  end
 end

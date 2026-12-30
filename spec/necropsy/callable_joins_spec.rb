@@ -133,6 +133,9 @@ RSpec.describe 'conversions after invoking a conditionally selected lambda' do
     'while ARGV.any?; def fn.call = Right.new; break; end',
     'until ARGV.empty?; def fn.call = Right.new; break; end',
     'for x in ARGV; def fn.call = Right.new; end',
+    'ARGV.first&.equal?(fn.define_singleton_method(:call) { Right.new })',
+    'ARGV.first&.equal?(def fn.call = Right.new)',
+    'ARGV.first&.equal?(ARGV.last&.equal?(def fn.call = Right.new))',
     'case ARGV; in [x]; def fn.call = Right.new; else; nil; end',
     'while ARGV.any?; fn.define_singleton_method(:call) { Right.new }; break; end'
   ].each do |control_flow|
@@ -199,5 +202,11 @@ RSpec.describe 'conversions after invoking a conditionally selected lambda' do
 
     expect(ids).to include('Left#to_s', 'Right#to_s')
     expect(ids).not_to include('Unused#to_s')
+  end
+
+  it 'restores definite declarations after a conditional argument' do
+    ids = candidates('fn = -> { Left.new }; ARGV.first&.equal?(def fn.call = Right.new); def fn.call = Unused.new; fn.call')
+
+    expect(ids.grep(/#to_s\z/)).to contain_exactly('Left#to_s', 'Right#to_s')
   end
 end

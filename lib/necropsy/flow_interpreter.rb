@@ -401,7 +401,7 @@ module Necropsy
       @possible_override = true
       count_local_visits(locals)
       @locals = locals.dup
-      value = evaluate(branch)
+      value = block_given? ? yield : evaluate(branch)
       [value, @locals, transfer?(value) ? value.kind : nil]
     ensure
       @locals = previous
@@ -512,8 +512,23 @@ module Necropsy
       lambda = invoked_lambda(node)
       receiver_fact = evaluate(node.receiver) if node.receiver && !lambda
       return receiver_fact if transfer?(receiver_fact)
-      return receiver_fact if node.safe_navigation? && receiver_fact&.kind == :nil && receiver_fact.exact
 
+      if node.safe_navigation? && receiver_fact
+        return receiver_fact if receiver_fact.kind == :nil && receiver_fact.exact
+
+        if (node.arguments || node.block) && (!receiver_fact.exact || receiver_fact.nilable)
+          result, locals, transfer = evaluate_branch(node) { evaluate_invocation(node, receiver_fact, lambda) }
+          return nil_fact if transfer
+
+          @locals = join_locals([@locals, locals], uncertain: false)
+          return result
+        end
+      end
+
+      evaluate_invocation(node, receiver_fact, lambda)
+    end
+
+    def evaluate_invocation(node, receiver_fact, lambda)
       arguments = Array(node.arguments&.arguments)
       bindings = @yielded_arguments&.delete(node)
       arguments.each do |argument|
