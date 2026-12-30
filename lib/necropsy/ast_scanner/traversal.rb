@@ -575,6 +575,7 @@ module Necropsy
         return
       end
 
+      call_sites << build_call_site(node, context, reflective: false) if @overridden_sends.include?(node.name)
       sites = build_call_sites(node, context).compact
       record_instantiation(node, context, sites.first)
       record_symbol_reference(node, context)

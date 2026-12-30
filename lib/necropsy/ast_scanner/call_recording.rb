@@ -5,7 +5,7 @@ module Necropsy
     private
 
     def build_call_sites(node, context)
-      if DYNAMIC_SENDS.include?(node.name) && !literal_argument(node, index: 0)
+      if unresolved_dynamic_dispatch?(node)
         messages = finite_message_names(node, context)
         return messages.map { |message| build_call_site(node, context, message_override: message) } unless messages.empty?
       end
@@ -98,7 +98,12 @@ module Necropsy
       selector = node.arguments&.arguments&.first
       if selector.is_a?(Prism::SplatNode) && selector.expression.is_a?(Prism::ArrayNode)
         selector = @collection_flow.expanded_arguments(node, context) { |kind| return [] if kind == :positional }.first
-        return [literal_value(selector)] if literal_name?(selector)
+        return [] unless literal_name?(selector)
+
+        name = method_name_literal(selector)
+        return [] if REFLECTIVE_METHOD_CHANGES.include?(name) || SYMBOL_REFERENCE_CALLS.include?(name) || METHOD_PRESENCE_QUERIES.key?(name)
+
+        return [literal_value(selector)]
       end
       finite_argument_names(selector, context)
     end

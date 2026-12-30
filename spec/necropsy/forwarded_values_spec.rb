@@ -178,4 +178,35 @@ RSpec.describe 'parameter values forwarded into implicit conversions' do
     expect(findings).to include('Callback#to_proc' => :unreachable)
     expect([nil, :blocked]).to include(findings['Other#to_proc'])
   end
+
+  %w[send __send__ public_send].each do |dispatch|
+    [
+      'DISPATCH(*[:public_send, :wrapped, cb])',
+      'DISPATCH(*[:method, :wrapped]).call(cb)',
+      "name = 'take'; DISPATCH(*[name, (name.replace('wrapped'); cb)])"
+    ].each do |operation|
+      it "retains the eventual target of #{dispatch} via #{operation}" do
+        body = operation.sub('DISPATCH', dispatch)
+        findings = analyze("def wrapped(cb) = take(cb); def start(cb); #{body}; end")
+        expect([nil, :blocked]).to include(findings['Consumer#wrapped'])
+      end
+    end
+
+    ['def DISPATCH(_name, value) = wrapped(value)', 'define_method(:DISPATCH) { |_name, value| wrapped(value) }',
+     'def dispatch_to(_name, value) = wrapped(value); alias DISPATCH dispatch_to',
+     'if ARGV.empty?; def DISPATCH(_name, value) = wrapped(value); end',
+     'def self.install; define_method(:DISPATCH) { |_name, value| wrapped(value) }; end; install'].each do |definition|
+      it "retains the implementation and its argument for #{definition.sub('DISPATCH', dispatch)}" do
+        body = <<~RUBY
+          def wrapped(cb) = take(cb)
+          #{definition.sub('DISPATCH', dispatch)}
+          def start(cb) = #{dispatch}(*[:absent, cb])
+        RUBY
+        findings = analyze(body)
+        ["Consumer##{dispatch}", 'Consumer#wrapped', 'Callback#to_proc'].each do |id|
+          expect([nil, :blocked]).to include(findings[id])
+        end
+      end
+    end
+  end
 end
